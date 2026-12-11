@@ -865,7 +865,7 @@ void Telnet::insert_char(int ch) // Insert character at point.
             // Go to the start of the next line and insert a character.
             echo("\r\n\033[@"); // XXX ANSI!
             wrap += width;      // Find wrapped character.
-            echo(wrap < free ? *wrap : Space); // Echo wrapped character.
+            echo(wrap < free ? (unsigned char) *wrap : Space); // Echo wrapped character.
          }
          if (EndLine() > PointLine()) { // Move cursor back to point.
             int columns = 1 - PointColumn();
@@ -881,7 +881,7 @@ void Telnet::insert_char(int ch) // Insert character at point.
          *point++ = ch;
          echo(ch);
          if (!PointColumn()) {  // Force line wrapping.
-            echo(point[1]);
+            echo((unsigned char) *point);
             echo(Backspace);
          }
       }
@@ -934,7 +934,7 @@ void Telnet::delete_char()      // Delete character at point.
             // Go to the end of the current line.
             echo_print("\r\033[%dC", width - 1); // XXX ANSI!
             wrap += width;      // Find wrapped character.
-            echo(wrap < free ? *wrap : Space); // Echo wrapped character.
+            echo(wrap < free ? (unsigned char) *wrap : Space); // Echo wrapped character.
             // Force line wrap and delete a character.
             echo(" \010\033[P"); // XXX ANSI!
          }
@@ -960,15 +960,14 @@ void Telnet::transpose_chars()  // Exchange two characters at point.
       output(Bell);
    } else {
       if (AtEnd()) backward_char();
+      backward_char();          // Move back to the first character.
       char tmp  = point[0];
-      point[0]  = point[-1];
-      point[-1] = tmp;
-      echo(Backspace);
-      echo(point[-1]);
-      echo(point[0]);
-      point++;
+      point[0]  = point[1];
+      point[1]  = tmp;
+      echo((unsigned char) *point++);
+      echo((unsigned char) *point++);
       if (!PointColumn()) {     // Force line wrapping.
-         echo(AtEnd() ? Space : point[1]);
+         echo(AtEnd() ? Space : (unsigned char) *point);
          echo(Backspace);
       }
    }
@@ -1006,7 +1005,7 @@ void Telnet::upcase_word()      // Upcase word at point.
       echo(*point++);
    }
    if (!PointColumn()) {        // Force line wrapping.
-      echo(AtEnd() ? Space : point[1]);
+      echo(AtEnd() ? Space : (unsigned char) *point);
       echo(Backspace);
    }
 }
@@ -1019,7 +1018,7 @@ void Telnet::downcase_word()    // Downcase word at point.
       echo(*point++);
    }
    if (!PointColumn()) {        // Force line wrapping.
-      echo(AtEnd() ? Space : point[1]);
+      echo(AtEnd() ? Space : (unsigned char) *point);
       echo(Backspace);
    }
 }
@@ -1036,7 +1035,7 @@ void Telnet::capitalize_word()  // Capitalize word at point.
       echo(*point++);
    }
    if (!PointColumn()) {        // Force line wrapping.
-      echo(AtEnd() ? Space : point[1]);
+      echo(AtEnd() ? Space : (unsigned char) *point);
       echo(Backspace);
    }
 }
