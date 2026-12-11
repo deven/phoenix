@@ -259,6 +259,7 @@ void Telnet::PrintMessage(OutputType type, Timestamp time, Name *from,
          }
       }
       output(Colon);
+      break;
    default:
       Log("Internal error! (%s:%d)\n", __FILE__, __LINE__);
       break;
