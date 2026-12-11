@@ -413,8 +413,8 @@ void Telnet::set_NAWS(CallbackFuncPtr callback, int state)
 
 Telnet::Telnet(int lfd)         // Telnet constructor.
 {
-   SetWidth(0);                    // Set default terminal width.
-   SetHeight(0);                   // Set default terminal height.
+   width         = default_width;  // Set default terminal width.
+   height        = default_height; // Set default terminal height.
    NAWS_width    = 0;              // No NAWS subnegotiation yet.
    NAWS_height   = 0;              // No NAWS subnegotiation yet.
    type          = TelnetFD;       // Identify as a Telnet FD.
