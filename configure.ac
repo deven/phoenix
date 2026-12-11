@@ -67,9 +67,12 @@ if test "$GCC" = yes; then
   # Use "gcc" driver instead of "g++" driver, since libstdc++ is not needed.
   CXX="$CC"
 
-  # Add "-Wall" option to enable all warnings and -Werror to make them fatal.
-  CFLAGS="$CFLAGS -Wall -Werror"
-  CXXFLAGS="$CXXFLAGS -Wall -Werror"
+  # Enable all common warnings, plus extra and pedantic warnings, and also
+  # warnings for implicit fallthrough between switch cases (not enabled by
+  # "-Wextra" for Clang), then use "-Werror" to make all warnings fatal.
+  WARNINGS="-Wall -Wextra -Wpedantic -Wimplicit-fallthrough -Werror"
+  CFLAGS="$CFLAGS $WARNINGS"
+  CXXFLAGS="$CXXFLAGS $WARNINGS"
 
   # Add "-fno-exceptions" option to disable exceptions, if supported.
   if test "$ax_cv_cxx_exceptions" = yes; then

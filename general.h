@@ -11,6 +11,18 @@
 #ifndef _GENERAL_H
 #define _GENERAL_H 1
 
+// Mark an intentional fallthrough to the next case of a switch statement.
+#if __cplusplus >= 201703L
+#define FALLTHROUGH [[fallthrough]]
+#elif defined(__has_attribute)
+#if __has_attribute(fallthrough)
+#define FALLTHROUGH __attribute__((fallthrough))
+#endif
+#endif
+#ifndef FALLTHROUGH
+#define FALLTHROUGH
+#endif
+
 // Class declarations.
 class Block;
 class Discussion;

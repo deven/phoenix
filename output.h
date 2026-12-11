@@ -35,7 +35,7 @@ public:
              time(when) { }
    virtual ~OutputObj() { }             // destructor
 
-   virtual void output(Telnet *telnet) { abort(); }
+   virtual void output(Telnet * /* telnet */) { abort(); }
 };
 
 class Text: public OutputObj {

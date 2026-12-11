@@ -42,8 +42,8 @@ void *operator new     (size_t s)          { return malloc(s); }
 void *operator new[]   (size_t s)          { return malloc(s); }
 void  operator delete  (void *p)           { free(p); }
 void  operator delete[](void *p)           { free(p); }
-void  operator delete  (void *p, size_t s) { free(p); }
-void  operator delete[](void *p, size_t s) { free(p); }
+void  operator delete  (void *p, size_t)   { free(p); }
+void  operator delete[](void *p, size_t)   { free(p); }
 
 // XXX class Log?
 void OpenLog()                    // Open log file.

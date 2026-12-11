@@ -957,7 +957,7 @@ void Session::DoNuke(char *args)    // Do !nuke command.
    }
 }
 
-void Session::DoBye(char *args)     // Do /bye command.
+void Session::DoBye(char * /* args */) // Do /bye command.
 {
    Close();                     // Close session.
 }
@@ -1102,12 +1102,12 @@ void Session::DoDisplay(char *args) // Do /display command.
    }
 }
 
-void Session::DoClear(char *args)   // Do /clear command.
+void Session::DoClear(char * /* args */) // Do /clear command.
 {
    output("\033[H\033[J");      // XXX ANSI!
 }
 
-void Session::DoDetach(char *args)  // Do /detach command.
+void Session::DoDetach(char * /* args */) // Do /detach command.
 {
    if (priv > 0) {
       ResetIdle();
@@ -1120,7 +1120,7 @@ void Session::DoDetach(char *args)  // Do /detach command.
    }
 }
 
-void Session::DoHowMany(char *args) // Do /howmany command.
+void Session::DoHowMany(char * /* args */) // Do /howmany command.
 {
    int here = 0, away = 0, busy = 0, gone = 0, attached = 0, detached = 0,
       total = 0;
@@ -1634,7 +1634,7 @@ void Session::DoWhat(char *args)    // Do /what command.
    }
 }
 
-void Session::DoDate(char *args)    // Do /date command.
+void Session::DoDate(char * /* args */) // Do /date command.
 {
    Timestamp t;
 
@@ -1832,7 +1832,7 @@ void Session::DoGone(char *args)    // Do /gone command.
    EnqueueOthers(new GoneNotify(name_obj));
 }
 
-void Session::DoUnidle(char *args)  // Do /unidle idle time reset.
+void Session::DoUnidle(char * /* args */) // Do /unidle idle time reset.
 {
    if (!ResetIdle(1)) output("Your idle time has been reset.\n");
 }

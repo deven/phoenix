@@ -1395,7 +1395,7 @@ void Telnet::InputReady()       // Telnet stream can input data.
             break;
          case Escape:
             switch (n) {
-            case '\[':
+            case '[':
             case 'O':
                state = CSI;
                break;
@@ -2006,7 +2006,7 @@ void Telnet::InputReady()       // Telnet stream can input data.
                   break;
                case Return:
                   state = Return;
-                  // fall through...
+                  FALLTHROUGH;
                case Newline:
                   accept_input();
                   break;
