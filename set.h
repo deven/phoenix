@@ -30,7 +30,7 @@ public:
 template <class Type>
 boolean Set<Type>::In(Type *ptr) {
    ListIter<Type> i(l);
-   while (i++) if (i == ptr) return true;
+   while (++i) if (i == ptr) return true;
    return false;
 }
 

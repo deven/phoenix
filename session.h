@@ -101,7 +101,7 @@ public:
    }
    void EnqueueOthers(OutputObj *out) {     // Enqueue output to others.
       ListIter<Session> session(sessions);
-      while (session++) if (session != this) session->Enqueue(out);
+      while (++session) if (session != this) session->Enqueue(out);
    }
    void AcknowledgeOutput(void) {           // Output acknowledgement.
       Pending.Acknowledge();

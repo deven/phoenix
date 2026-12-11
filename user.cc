@@ -38,7 +38,7 @@ void User::SetReserved(const char *names)
 User *User::GetUser(const char *login)
 {
    ListIter<User> u(users);
-   while (u++) if (!strcasecmp(~u->user, login)) return u;
+   while (++u) if (!strcasecmp(~u->user, login)) return u;
    return NULL;
 }
 
@@ -89,9 +89,9 @@ const char *User::FindReserved(const char *name, User *&user)
    UpdateAll();                 // Update user accounts.
 
    ListIter<User> u(users);
-   while (u++) {
+   while (++u) {
       ListIter<StringObj> reserved(u->reserved);
-      while (reserved++) {
+      while (++reserved) {
          if (!strcasecmp(~*reserved, name)) {
             user = u;
             return ~*reserved;

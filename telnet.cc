@@ -193,7 +193,7 @@ void Telnet::PrintMessage(OutputType type, Timestamp time, Name *from,
          flag = true;
       } else {
          SetIter<Discussion> discussion(to->discussions);
-         while (discussion++) {
+         while (++discussion) {
             if (discussion->members.In(session) && !discussion->Public) {
                flag = true;
                break;
@@ -233,7 +233,7 @@ void Telnet::PrintMessage(OutputType type, Timestamp time, Name *from,
          boolean first = true;
 
          SetIter<Session> s(to->sessions);
-         while (s++) {
+         while (++s) {
             if (first) {
                first = false;
             } else {
@@ -248,7 +248,7 @@ void Telnet::PrintMessage(OutputType type, Timestamp time, Name *from,
             first = true;
 
             SetIter<Discussion> discussion(to->discussions);
-            while (discussion++) {
+            while (++discussion) {
                if (first) {
                   first = false;
                } else {
@@ -740,7 +740,7 @@ void Telnet::previous_line()    // Go to previous input line.
 {
    // Go to previous history input line.
    erase_line();
-   if (history--) {
+   if (--history) {
       InsertString(*((StringObj *) history));
    } else {
       output(Bell);
@@ -751,7 +751,7 @@ void Telnet::next_line()        // Go to next input line.
 {
    // Go to next history input line.
    erase_line();
-   if (history++) {
+   if (++history) {
       InsertString(*((StringObj *) history));
    } else {
       output(Bell);
@@ -762,7 +762,7 @@ void Telnet::yank()             // Yank from kill-ring.
 {
    // Handle previous yanks.
    Yank = KillRing;
-   if (Yank--) {
+   if (--Yank) {
       InsertString(*((StringObj *) Yank));
    } else {
       output(Bell);

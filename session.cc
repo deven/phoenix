@@ -52,7 +52,7 @@ void Session::Close(boolean drain) // Close session.
 
    // Quit all discussions. (silently)
    ListIter<Discussion> d(discussions);
-   while (d++) {
+   while (++d) {
       if (d->members.In(this)) d->Quit(this);
    }
 
@@ -180,13 +180,13 @@ void Session::announce(const char *format, ...) // Print to all sessions.
    va_end(ap);
 
    ListIter<Session> session(sessions);
-   while (session++) {
+   while (++session) {
       session->output(~msg);
       session->EnqueueOutput();
    }
 
    session = inits;
-   while (session++) {
+   while (++session) {
       session->output(~msg);
       session->EnqueueOutput();
    }
@@ -235,7 +235,7 @@ boolean Session::FindSendable(const char *sendlist, Session *&session,
          return true;
       }
 
-      while (s++) {
+      while (++s) {
          if (!strcasecmp(~s->name, sendlist)) {
             session = s;
             sessionmatches.Add(session);
@@ -250,7 +250,7 @@ boolean Session::FindSendable(const char *sendlist, Session *&session,
    }
 
    if (do_discussions) {
-      while (d++) {
+      while (++d) {
          if (member && !d->members.In(this)) continue;
          if (!strcasecmp(~d->name, sendlist)) {
             discussion = d;
@@ -316,8 +316,8 @@ void Session::PrintSessions(Set<Session> &sessions)
 {
    SetIter<Session> session(sessions);
 
-   output(~session++->name);
-   while (session++) {
+   output(~(++session)->name);
+   while (++session) {
       output(", ");
       output(~session->name);
    }
@@ -328,8 +328,8 @@ void Session::PrintDiscussions(Set<Discussion> &discussions)
 {
    SetIter<Discussion> discussion(discussions);
 
-   output(~discussion++->name);
-   while (discussion++) {
+   output(~(++discussion)->name);
+   while (++discussion) {
       output(", ");
       output(~discussion->name);
    }
@@ -379,14 +379,14 @@ void Session::PrintReservedNames()  // Print user's reserved names.
 {
    ListIter<StringObj> reserved(user->reserved);
 
-   if (reserved++) {
+   if (++reserved) {
       telnet->print("\nYour default (reserved) name is \"%s\".\n", ~*reserved);
       int left = user->reserved.Count();
       if (--left > 0) {
          String other;
          other.append("\nYou also have \"");
          other.append(*++reserved);
-         while (--left > 1 && reserved++) {
+         while (--left > 1 && ++reserved) {
             other.append("\", \"");
             other.append(*reserved);
          }
@@ -1126,7 +1126,7 @@ void Session::DoHowMany(char *args) // Do /howmany command.
       total = 0;
 
    ListIter<Session> s(sessions);
-   while (s++) {
+   while (++s) {
       switch (s->away) {
       case Here:
          here++;
@@ -1234,7 +1234,7 @@ boolean Session::GetWhoSet(char *args, Set<Session> &who, String &errors,
    sendlist->Expand(who, NULL);
 
    ListIter<Session> s(sessions);
-   while (s++) {
+   while (++s) {
       idle = (now - s->idle_since) / 60;
       boolean is_active = ((s->away == Here && (idle < (s-> telnet ? 60 : 10))) ||
                            (s->away == Away && s->telnet && (idle < 10)));
@@ -1314,7 +1314,7 @@ void Session::DoWho(char *args)     // Do /who command.
 
    // Scan users for long idle times.
    SetIter<Session> session(who);
-   while (session++) {
+   while (++session) {
       days = (now - session->idle_since) / 86400;
       if (!days) continue;
       tmp = days;
@@ -1328,7 +1328,7 @@ void Session::DoWho(char *args)     // Do /who command.
          "                              --------%*s  ----  ----\n", extend, "",
          extend, "");
 
-   while (session++) {
+   while (++session) {
       if (session->telnet) {
          output(Space);
       } else {
@@ -1414,7 +1414,7 @@ void Session::DoWhy(char *args)     // Do /why command.
 
    // Scan users for long idle times.
    SetIter<Session> session(who);
-   while (session++) {
+   while (++session) {
       days = (now - session->idle_since) / 86400;
       if (!days) continue;
       tmp = days;
@@ -1428,7 +1428,7 @@ void Session::DoWhy(char *args)     // Do /why command.
          "      FD  Priv\n ----                              --------%*s"
          "  ----  ----  ----      --  ----\n", extend, "", extend, "");
 
-   while (session++) {
+   while (++session) {
       if (session->telnet) {
          output(Space);
       } else {
@@ -1519,7 +1519,7 @@ void Session::DoIdle(char *args)    // Do /idle command.
 
    // Output data about each user.
    SetIter<Session> session(who);
-   while (session++) {
+   while (++session) {
       if (session->telnet) {
          output(Space);
       } else {
@@ -1579,12 +1579,12 @@ void Session::DoWhat(char *args)    // Do /what command.
    // Handle arguments.
    if (!*args) {
       ListIter<Discussion> disc(discussions);
-      while (disc++) sendlist->discussions.Add((Discussion *) disc);
+      while (++disc) sendlist->discussions.Add((Discussion *) disc);
    }
 
    // Scan users for long idle times.
    SetIter<Discussion> discussion(sendlist->discussions);
-   while (discussion++) {
+   while (++discussion) {
       days = (now - discussion->idle_since) / 86400;
       if (!days) continue;
       tmp = days;
@@ -1596,7 +1596,7 @@ void Session::DoWhat(char *args)    // Do /what command.
    print("\n Name            Users%*s  Idle  Title\n ----            -----%*s"
          "  ----  -----\n", extend, "", extend, "");
 
-   while (discussion++) {
+   while (++discussion) {
       output(Space);
       print("%-15.15s%c%3d%c ", ~discussion->name,
             discussion->name.length() > 15 ? '+' : ' ',
@@ -2589,7 +2589,7 @@ void Session::SendMessage(Sendlist *sendlist, const char *msg)
    output("(message sent to ");
    SetIter<Session> session(sendlist->sessions);
    first = true;
-   while (session++) {
+   while (++session) {
       if (first) {
          first = false;
       } else {
@@ -2646,7 +2646,7 @@ void Session::SendMessage(Sendlist *sendlist, const char *msg)
       PrintDiscussions(sendlist->discussions);
 
       SetIter<Discussion> discussion(sendlist->discussions);
-      while (discussion++) discussion->idle_since = now;
+      while (++discussion) discussion->idle_since = now;
    }
 
    if (count > 1) {
@@ -2664,7 +2664,7 @@ void Session::SendMessage(Sendlist *sendlist, const char *msg)
 
    last_message = new Message(PrivateMessage, name_obj, sendlist, msg);
    session      = recipients;
-   while (session++) session->Enqueue((Message *) last_message);
+   while (++session) session->Enqueue((Message *) last_message);
 }
 
 // Exit if shutting down and no users are left.

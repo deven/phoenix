@@ -22,13 +22,13 @@ Discussion::Discussion(Session *s, const char *Name, const char *Title, boolean 
 
 Name *Discussion::Allowed(Session *session) {
    SetIter<Name> name(allowed);
-   while (name++) if (!strcasecmp(~name->name, ~session->name)) return name;
+   while (++name) if (!strcasecmp(~name->name, ~session->name)) return name;
    return NULL;
 }
 
 Name *Discussion::Denied(Session *session) {
    SetIter<Name> name(denied);
-   while (name++) if (!strcasecmp(~name->name, ~session->name)) return name;
+   while (++name) if (!strcasecmp(~name->name, ~session->name)) return name;
    return NULL;
 }
 
@@ -38,7 +38,7 @@ boolean Discussion::IsCreator(Session *session) {
 
 Name *Discussion::IsModerator(Session *session) {
    SetIter<Name> name(moderators);
-   while (name++) if (!strcasecmp(~name->name, ~session->name)) return name;
+   while (++name) if (!strcasecmp(~name->name, ~session->name)) return name;
    return NULL;
 }
 
@@ -53,7 +53,7 @@ boolean Discussion::Permitted(Session *session) {
 
 void Discussion::EnqueueOthers(OutputObj *out, Session *sender) {
    SetIter<Session> session(members);
-   while (session++) if (session != sender) session->Enqueue(out);
+   while (++session) if (session != sender) session->Enqueue(out);
 }
 
 void Discussion::Destroy(Session *session) {
@@ -166,7 +166,7 @@ void Discussion::Depermit(Session *session, char *args) {
             if (Public) {
                Public = false;
                SetIter<Session> s(members);
-               while (s++) if (!Allowed(s)) allowed.Add(s->name_obj);
+               while (++s) if (!Allowed(s)) allowed.Add(s->name_obj);
                session->EnqueueOthers(new PrivateNotify(this, session));
                session->print("You have made discussion %s private.\n", ~name);
             } else {

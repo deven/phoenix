@@ -58,13 +58,13 @@ Sendlist &Sendlist::set(Session &sender, char *sendlist, boolean multi,
             SetIter<Session> session(sessionmatches);
 
             if (multi) {
-               while (session++) sessions.Add((Session *) session);
+               while (++session) sessions.Add((Session *) session);
             } else {
                errors.sprintf("%s\"%s\" matches %d name%s: ", ~errors, ~tmp,
                               sessionmatches.Count(),
                               sessionmatches.Count() == 1 ? "" : "s");
-               errors.append(session++->name);
-               while (session++) {
+               errors.append((++session)->name);
+               while (++session) {
                   errors.append(", ");
                   errors.append(session->name);
                }
@@ -79,7 +79,7 @@ Sendlist &Sendlist::set(Session &sender, char *sendlist, boolean multi,
             SetIter<Discussion> discussion(discussionmatches);
 
             if (multi) {
-               while (discussion++) discussions.Add((Discussion *) discussion);
+               while (++discussion) discussions.Add((Discussion *) discussion);
             } else {
                if (!sessionmatches.Count()) {
                   errors.sprintf("%s\"%s\" matches ", ~errors, ~tmp);
@@ -87,8 +87,8 @@ Sendlist &Sendlist::set(Session &sender, char *sendlist, boolean multi,
                errors.sprintf("%s%d discussion%s: ", ~errors,
                               discussionmatches.Count(),
                               discussionmatches.Count() == 1 ? "" : "s");
-               errors.append(discussion++->name);
-               while (discussion++) {
+               errors.append((++discussion)->name);
+               while (++discussion) {
                   errors.append(", ");
                   errors.append(discussion->name);
                }
@@ -97,7 +97,7 @@ Sendlist &Sendlist::set(Session &sender, char *sendlist, boolean multi,
          }
          if (!sessionmatches.Count() && !discussionmatches.Count()) {
             ListIter<StringObj> nonmatch(nonmatches);
-            while (nonmatch++) {
+            while (++nonmatch) {
                if (tmp == *nonmatch) break;
             }
             if (!nonmatch) nonmatches.AddTail(new StringObj(tmp));
@@ -115,7 +115,7 @@ Sendlist &Sendlist::set(Session &sender, char *sendlist, boolean multi,
 
       errors.append("No names matched \"");
       errors.append(*++nonmatch);
-      while (--left > 1 && nonmatch++) {
+      while (--left > 1 && ++nonmatch) {
          errors.append("\", \"");
          errors.append(*nonmatch);
       }
@@ -135,12 +135,12 @@ int Sendlist::Expand(Set<Session> &who, Session *sender)
    who.Reset();
 
    SetIter<Session> session(sessions);
-   while (session++) who.Add((Session *) session);
+   while (++session) who.Add((Session *) session);
 
    SetIter<Discussion> discussion(discussions);
-   while (discussion++) {
+   while (++discussion) {
       session = discussion->members;
-      while (session++) if (session != sender) who.Add((Session *) session);
+      while (++session) if (session != sender) who.Add((Session *) session);
    }
 
    return who.Count();
