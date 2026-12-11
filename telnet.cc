@@ -1049,8 +1049,8 @@ void Telnet::InputReady()       // Telnet stream can input data.
 {
    char                 buf[BufSize];
    Block               *block;
-   register const char *from, *from_end;
-   register int         n;
+   const char          *from, *from_end;
+   int                  n;
 
    if (fd == -1) return;
    n = read(fd, buf, BufSize);
@@ -2032,7 +2032,7 @@ void Telnet::InputReady()       // Telnet stream can input data.
 void Telnet::OutputReady()      // Telnet stream can output data.
 {
    Block       *block;
-   register int n;
+   int          n;
 
    if (fd == -1) return;
 

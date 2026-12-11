@@ -31,7 +31,7 @@ struct timeval *EventQueue::Execute()
    static struct timeval tv;
    Pointer<Event>        event;
 
-   while (event = (Event *) queue.First()) {
+   while ((event = (Event *) queue.First())) {
       Timestamp now;
 
       if (event->time <= now) {
