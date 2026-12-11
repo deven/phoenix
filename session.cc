@@ -2502,12 +2502,14 @@ char *message_start(char *line, String &sendlist,
             if (*p == Quote) {
                break;
             } else if (*p == Backslash) {
-               if (*++p) sendlist.append(*p);
+               if (!*++p) break;
+               sendlist.append(*p);
             } else {
                sendlist.append(*p);
             }
          }
-         break;
+         if (!*p) p--;          // Don't skip past the end of an unterminated
+         break;                 // quote.
       case Underscore:
          sendlist.append(UnquotedUnderscore);
          break;
