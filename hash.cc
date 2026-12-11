@@ -49,12 +49,13 @@ void Hash::Delete(const char *key)
 {
    int                hash = HashFunction(key);
    Pointer<HashEntry> entry(bucket[hash]);
+   if (!entry) return;
    if (entry->key == key) {
       bucket[hash] = entry->next;
       count--;
    } else {
       while (entry->next) {
-         if (entry->key == key) {
+         if (entry->next->key == key) {
             entry->next = entry->next->next;
             count--;
             return;
