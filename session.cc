@@ -1892,11 +1892,11 @@ void Session::DoCreate(char *args)  // Do /create command.
 
 void Session::DoDestroy(char *args) // Do /destroy command.
 {
-   if (!*args) {
+   char *name = getword(args, Comma);
+   if (!name) {
       output("Usage: /destroy <disc>[,<disc>...]\n");
       return;
    }
-   char           *name = getword(args, Comma);
    Set<Discussion> matches, matches2;
    Discussion     *discussion = FindDiscussion(name, matches);
 
@@ -1913,11 +1913,11 @@ void Session::DoDestroy(char *args) // Do /destroy command.
 
 void Session::DoJoin(char *args)    // Do /join command.
 {
-   if (!*args) {
+   char *name = getword(args, Comma);
+   if (!name) {
       output("Usage: /join <disc>[,<disc>...]\n");
       return;
    }
-   char           *name = getword(args, Comma);
    Set<Discussion> matches;
    Discussion     *discussion = FindDiscussion(name, matches);
 
@@ -1930,11 +1930,11 @@ void Session::DoJoin(char *args)    // Do /join command.
 
 void Session::DoQuit(char *args)    // Do /quit command.
 {
-   if (!*args) {
+   char *name = getword(args, Comma);
+   if (!name) {
       output("Usage: /quit <disc>[,<disc>...]\n");
       return;
    }
-   char           *name = getword(args, Comma);
    Set<Discussion> matches, matches2;
    Discussion     *discussion = FindDiscussion(name, matches);
 
