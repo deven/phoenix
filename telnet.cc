@@ -661,7 +661,7 @@ void Telnet::InsertString(String &s) // Insert string at point.
       data = tmp;
    } else {
       if (mark >= point) mark += slen;
-      for (p = free + slen; p > point; p--) *p = *(p - slen);
+      memmove(point + slen, point, free - point);
       for (p = s; *p; p++) *point++ = *p;
       free += slen;
    }
