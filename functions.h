@@ -24,10 +24,10 @@ typedef void (Telnet::*CallbackFuncPtr)();
 
 // Function prototypes.
 void  OpenLog     ();
-void  Log         (const char *format, ...);
-void  warn        (const char *format, ...);
-void  error       (const char *format, ...);
-void  crash       (const char *format, ...);
+void  Log         (const char *format, ...) PRINTF_FORMAT(1, 2);
+void  warn        (const char *format, ...) PRINTF_FORMAT(1, 2);
+void  error       (const char *format, ...) PRINTF_FORMAT(1, 2);
+void  crash       (const char *format, ...) PRINTF_FORMAT(1, 2);
 void  quit        (int);
 int   SystemUptime();                   // Get system uptime, if available.
 void  trim        (char *&input);

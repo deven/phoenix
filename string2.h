@@ -17,6 +17,8 @@ extern "C" {
 #include <string.h>
 };
 
+#include "general.h"
+
 class String {
 private:
    static const size_t Extra        = 128;
@@ -60,8 +62,8 @@ public:
    String &prepend (const char *s, size_t n);
    String &prepend (char c);
    void    trim    ();
-   String &vsprintf(const char *format, va_list ap);
-   String &sprintf (const char *format, ...);
+   String &vsprintf(const char *format, va_list ap) PRINTF_FORMAT(2, 0);
+   String &sprintf (const char *format, ...) PRINTF_FORMAT(2, 3);
    int operator ==(const String &s) {
       return len == s.len && !strncmp(str, s.str, len);
    }

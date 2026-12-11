@@ -144,11 +144,13 @@ public:
    void output    (int byte);                   // queue output byte
    void output    (const char *buf);            // queue output data
    void output    (const char *buf, int len);   // queue output (w/length)
-   void print     (const char *format, ...);    // formatted write
+   void print     (const char *format, ...)     // formatted write
+      PRINTF_FORMAT(2, 3);
    void echo      (int byte);                   // echo output byte
    void echo      (const char *buf);            // echo output data
    void echo      (const char *buf, int len);   // echo output data (w/length)
-   void echo_print(const char *format, ...);    // formatted echo
+   void echo_print(const char *format, ...)     // formatted echo
+      PRINTF_FORMAT(2, 3);
    void command   (const char *buf);            // queue command data
    void command   (const char *buf, int len);   // queue command data (w/length)
    void command   (int byte);                        // Queue command byte.

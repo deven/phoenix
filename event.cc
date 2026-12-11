@@ -12,9 +12,9 @@
 void ShutdownEvent::ShutdownWarning(char *by, time_t when)
 {
    final = false;
-   Log("Shutdown requested by %s in %d seconds.", by, when);
+   Log("Shutdown requested by %s in %d seconds.", by, (int) when);
    Session::announce("\a>>> This server will shutdown in %d seconds... <<<\n\a",
-                     when);
+                     (int) when);
 }
 
 void ShutdownEvent::FinalWarning()
@@ -46,9 +46,9 @@ boolean ShutdownEvent::Execute()
 void RestartEvent::RestartWarning(char *by, time_t when)
 {
    final = false;
-   Log("Restart requested by %s in %d seconds.", by, when);
+   Log("Restart requested by %s in %d seconds.", by, (int) when);
    Session::announce("\a>>> This server will restart in %d seconds... <<<\n\a",
-                     when);
+                     (int) when);
 }
 
 void RestartEvent::FinalWarning()

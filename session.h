@@ -88,8 +88,10 @@ public:
       if (!buf) return;                           // return if no data
       while (*buf) Output.out(*((const unsigned char *) buf++));
    }
-   void print(const char *format, ...);           // Print formatted output.
-   static void announce(const char *format, ...); // Print to all sessions.
+   // Print formatted output.
+   void print(const char *format, ...) PRINTF_FORMAT(2, 3);
+   // Print to all sessions.
+   static void announce(const char *format, ...) PRINTF_FORMAT(1, 2);
 
    void EnqueueOutput(void) {                     // Enqueue output buffer.
       const char *buf = Output.GetData();

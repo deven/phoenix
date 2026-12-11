@@ -23,6 +23,13 @@
 #define FALLTHROUGH
 #endif
 
+// Check arguments of functions with printf-style format strings.
+#ifdef __GNUC__
+#define PRINTF_FORMAT(f, a) __attribute__((format(printf, f, a)))
+#else
+#define PRINTF_FORMAT(f, a)
+#endif
+
 // Class declarations.
 class Block;
 class Discussion;
