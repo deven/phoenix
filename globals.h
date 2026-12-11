@@ -20,4 +20,7 @@ extern Pointer<Event> Shutdown;     // Pointer to Shutdown event, if any.
 extern Timestamp ServerStartTime;   // time server started
 extern int       ServerStartUptime; // system uptime when server started
 
+extern int     ServerPort;          // TCP port server is listening on
+extern boolean ServerDebug;         // server running in debug mode?
+
 #endif // globals.h

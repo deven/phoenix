@@ -32,6 +32,8 @@ Pointer<Event> Shutdown;          // Pointer to Shutdown event, if any.
 FILE          *logfile = NULL;    // log file
 Timestamp      ServerStartTime;   // time server started
 int            ServerStartUptime; // system uptime when server started
+int            ServerPort;        // TCP port server is listening on
+boolean        ServerDebug;       // server running in debug mode?
 
 // XXX Should logfile use non-blocking code instead?
 
@@ -192,6 +194,7 @@ static char usage[] = "Usage: %s [--cron] [--debug] [--port %d]\n";
 int main(int argc, char **argv)   // main program
 {
    int     pid;                   // server process number
+   int     fd;                    // file descriptor for /dev/null
    int     port  = 0;             // TCP port to use
    int     opts  = 1;             // option parsing flag
    int     arg;                   // current argument
@@ -228,6 +231,10 @@ int main(int argc, char **argv)   // main program
    // Use configured default port if not specified.
    if (!port) port = PORT;
 
+   // Save port and debug mode for restarting server.
+   ServerPort  = port;
+   ServerDebug = debug;
+
    // If --cron option was given, check if the listening port is busy.
    if (cron && Listen::PortBusy(port)) exit(0);
 
@@ -259,9 +266,16 @@ int main(int argc, char **argv)   // main program
          switch (pid = fork()) {
          case 0:
             setsid();
-            close(0);
-            close(1);
-            close(2);
+
+            // Redirect stdin, stdout and stderr to /dev/null.  (Closing them
+            // would allow the file descriptors to be reused, which would make
+            // a restarted server close its own log file and listening port.)
+            if ((fd = open("/dev/null", O_RDWR)) != -1) {
+               dup2(fd, 0);
+               dup2(fd, 1);
+               dup2(fd, 2);
+               if (fd > 2) close(fd);
+            }
             Log("Started Phoenix server, version %s.", VERSION);
             Log("Listening for connections on TCP port %d. (pid %d)", port,
                 getpid());
@@ -288,7 +302,7 @@ int main(int argc, char **argv)   // main program
       }
    }
 #else
-   Log("Started Phoenix server, version %s. (pid %d)"), VERSION, getpid());
+   Log("Started Phoenix server, version %s. (pid %d)", VERSION, getpid());
    Log("Listening for connections on TCP port %d.", port);
 #endif
 

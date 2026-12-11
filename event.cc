@@ -64,7 +64,16 @@ void RestartEvent::RestartServer()
    Log("Restarting server.");
    if (logfile) fclose(logfile);
    FD::CloseAll();
-   execl(SERVER_PATH, SERVER_PATH, (const char *) NULL);
+
+   // Restart server with the same port and debug mode.
+   char port[16];
+   snprintf(port, sizeof(port), "%d", ServerPort);
+   if (ServerDebug) {
+      execl(SERVER_PATH, SERVER_PATH, "--debug", "--port", port,
+            (const char *) NULL);
+   } else {
+      execl(SERVER_PATH, SERVER_PATH, "--port", port, (const char *) NULL);
+   }
    error(SERVER_PATH);
 }
 
