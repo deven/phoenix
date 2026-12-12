@@ -273,7 +273,10 @@ void Discussion::Appoint(Session *session, char *args) {
                               ~s->name, ~name);
             } else {
                moderators.Add(s->name_obj);
-               EnqueueOthers(new AppointNotify(this, session, s), session);
+               Pointer<OutputObj> out(new AppointNotify(this, session, s));
+               EnqueueOthers(out, session);
+               // Also notify the session if it isn't a member.
+               if (s != session && !members.In(s)) s->Enqueue(out);
                session->print("You have appointed %s as a moderator of "
                               "discussion %s.\n", ~s->name, ~name);
             }
@@ -305,7 +308,10 @@ void Discussion::Unappoint(Session *session, char *args) {
          if ((s = session->FindSession(user, matches))) {
             if ((n = IsModerator(s))) {
                moderators.Remove(n);
-               EnqueueOthers(new UnappointNotify(this, session, s), session);
+               Pointer<OutputObj> out(new UnappointNotify(this, session, s));
+               EnqueueOthers(out, session);
+               // Also notify the session if it isn't a member.
+               if (s != session && !members.In(s)) s->Enqueue(out);
                session->print("You have unappointed %s as a moderator of "
                               "discussion %s.\n", ~s->name, ~name);
             } else {
