@@ -839,7 +839,7 @@ void Session::SetBlurb(char *newblurb) // Set a new blurb.
    } else {
       blurb = "";
    }
-   name_obj = new Name(this, name, blurb);
+   name_obj = new Name(name, blurb);
 }
 
 void Session::DoRestart(char *args) // Do !restart command.
@@ -2074,7 +2074,7 @@ void Session::DoRename(char *args)  // Do /rename command.
    EnqueueOthers(new RenameNotify(name, args));
    print("You have changed your name to \"%s\".\n", args);
    name     = args;
-   name_obj = new Name(this, name, blurb);
+   name_obj = new Name(name, blurb);
 }
 
 void Session::DoAlso(char *args)    // Do /also command.
