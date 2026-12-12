@@ -1903,20 +1903,26 @@ void Session::DoCreate(char *args)  // Do /create command.
 void Session::DoDestroy(char *args) // Do /destroy command.
 {
    char *name = getword(args, Comma);
-   if (!name) {
+   if (!name && !*args) {
       output("Usage: /destroy <disc>[,<disc>...]\n");
       return;
    }
-   Set<Discussion> matches, matches2;
-   Discussion     *discussion = FindDiscussion(name, matches);
 
-   if (discussion) {
-      discussion->Destroy(this);
-   } else {
-      if ((discussion = FindDiscussion(name, matches2, true))) {
+   // Process each discussion name, skipping empty names.
+   for (; name || *args; name = getword(args, Comma)) {
+      if (!name) continue;
+
+      Set<Discussion> matches, matches2;
+      Discussion     *discussion = FindDiscussion(name, matches);
+
+      if (discussion) {
          discussion->Destroy(this);
       } else {
-         DiscussionMatches(name, matches);
+         if ((discussion = FindDiscussion(name, matches2, true))) {
+            discussion->Destroy(this);
+         } else {
+            DiscussionMatches(name, matches);
+         }
       }
    }
 }
@@ -1924,37 +1930,49 @@ void Session::DoDestroy(char *args) // Do /destroy command.
 void Session::DoJoin(char *args)    // Do /join command.
 {
    char *name = getword(args, Comma);
-   if (!name) {
+   if (!name && !*args) {
       output("Usage: /join <disc>[,<disc>...]\n");
       return;
    }
-   Set<Discussion> matches;
-   Discussion     *discussion = FindDiscussion(name, matches);
 
-   if (discussion) {
-      discussion->Join(this);
-   } else {
-      DiscussionMatches(name, matches);
+   // Process each discussion name, skipping empty names.
+   for (; name || *args; name = getword(args, Comma)) {
+      if (!name) continue;
+
+      Set<Discussion> matches;
+      Discussion     *discussion = FindDiscussion(name, matches);
+
+      if (discussion) {
+         discussion->Join(this);
+      } else {
+         DiscussionMatches(name, matches);
+      }
    }
 }
 
 void Session::DoQuit(char *args)    // Do /quit command.
 {
    char *name = getword(args, Comma);
-   if (!name) {
+   if (!name && !*args) {
       output("Usage: /quit <disc>[,<disc>...]\n");
       return;
    }
-   Set<Discussion> matches, matches2;
-   Discussion     *discussion = FindDiscussion(name, matches);
 
-   if (discussion) {
-      discussion->Quit(this);
-   } else {
-      if ((discussion = FindDiscussion(name, matches2, true))) {
+   // Process each discussion name, skipping empty names.
+   for (; name || *args; name = getword(args, Comma)) {
+      if (!name) continue;
+
+      Set<Discussion> matches, matches2;
+      Discussion     *discussion = FindDiscussion(name, matches);
+
+      if (discussion) {
          discussion->Quit(this);
       } else {
-         DiscussionMatches(name, matches);
+         if ((discussion = FindDiscussion(name, matches2, true))) {
+            discussion->Quit(this);
+         } else {
+            DiscussionMatches(name, matches);
+         }
       }
    }
 }
