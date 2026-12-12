@@ -146,11 +146,12 @@ int Sendlist::Expand(Set<Session> &who, Session *sender)
    return who.Count();
 }
 
-// Return a copy of the sendlist without any sessions that have signed off or
-// discussions that have been destroyed since the sendlist was created, which
-// are described in "departed", or NULL if there are none.  (The sendlist
-// itself is not modified, since it may be shared with queued messages.)
-Sendlist *Sendlist::WithoutDeparted(String &departed)
+// Return a copy of the sendlist without any sessions that have signed off,
+// discussions that have been destroyed, or discussions that the sender is no
+// longer a member of, since the sendlist was created, which are described in
+// "departed", or NULL if there are none.  (The sendlist itself is not
+// modified, since it may be shared with queued messages.)
+Sendlist *Sendlist::WithoutDeparted(Session *sender, String &departed)
 {
    Sendlist *copy = new Sendlist;
    boolean   changed = false;
@@ -171,13 +172,18 @@ Sendlist *Sendlist::WithoutDeparted(String &departed)
 
    SetIter<Discussion> discussion(discussions);
    while (++discussion) {
-      if (!discussion->destroyed) {
-         copy->discussions.Add(discussion);
-      } else {
+      if (discussion->destroyed) {
          departed.append("Discussion ");
          departed.append(discussion->name);
          departed.append(" no longer exists.\n");
          changed = true;
+      } else if (!discussion->members.In(sender)) {
+         departed.append("You are not a member of discussion ");
+         departed.append(discussion->name);
+         departed.append(".\n");
+         changed = true;
+      } else {
+         copy->discussions.Add(discussion);
       }
    }
 

@@ -25,7 +25,7 @@ public:
    Sendlist &set(Session &sender, char *sendlist, boolean multi = false,
                  boolean do_sessions = true, boolean do_discussions = true);
    int Expand(Set<Session> &who, Session *sender);
-   Sendlist *WithoutDeparted(String &departed);
+   Sendlist *WithoutDeparted(Session *sender, String &departed);
 };
 
 #endif // sendlist.h
