@@ -108,16 +108,14 @@ HashEntry &Hash::operator [](const char *key)
 HashEntry *HashIter::operator ++() {
    if (entry) {
       if ((entry = entry->next)) return entry;
-      while (++bucket < Hash::Size) {
-         if ((entry = array->bucket[bucket])) return entry;
-      }
-      bucket = 0;
+      bucket++;                 // Continue with the next bucket.
    } else {
-      bucket = 0;
-      while (++bucket < Hash::Size) {
-         if ((entry = array->bucket[bucket])) return entry;
-      }
-      bucket = 0;
+      bucket = 0;               // Start with the first bucket.
    }
+   while (bucket < Hash::Size) {
+      if ((entry = array->bucket[bucket])) return entry;
+      bucket++;
+   }
+   bucket = 0;
    return entry;
 }
