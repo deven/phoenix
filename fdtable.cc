@@ -103,10 +103,12 @@ void FDTable::Select(struct timeval *timeout)
 
 void FDTable::InputReady(int fd)    // Input is ready on file descriptor fd.
 {
-   if (array[fd]) array[fd]->InputReady();
+   Pointer<FD> FD(array[fd]);       // Keep FD object until finished.
+   if (FD) FD->InputReady();
 }
 
 void FDTable::OutputReady(int fd)   // Output is ready on file descriptor fd.
 {
-   if (array[fd]) array[fd]->OutputReady();
+   Pointer<FD> FD(array[fd]);       // Keep FD object until finished.
+   if (FD) FD->OutputReady();
 }

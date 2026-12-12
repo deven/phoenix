@@ -1096,7 +1096,8 @@ void Telnet::InputReady()       // Telnet stream can input data.
    default:
       from     = buf;
       from_end = buf + n;
-      while (from < from_end) {
+      // Stop processing input if the connection is closed.
+      while (from < from_end && fd != -1) {
          // Make sure there's room for more in the buffer.
          if (free >= end) {
             n         = end - data;
@@ -1950,7 +1951,7 @@ void Telnet::InputReady()       // Telnet stream can input data.
          default:               // Normal data.
             state = 0;
             from--;             // Backup to current input character.
-            while (!state && from < from_end && free < end) {
+            while (!state && from < from_end && free < end && fd != -1) {
                switch (n = *((const unsigned char *) from++)) {
                case TelnetIAC:
                   state = TelnetIAC;
