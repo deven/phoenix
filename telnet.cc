@@ -306,6 +306,13 @@ void Telnet::Welcome()
    if (RBin == TelnetDoDont) return;
    if (Echo == TelnetWillWont) return;
 
+   // Only welcome once, even if other option negotiations finish later.
+   if (LSGA_callback == &Telnet::Welcome) LSGA_callback = NULL;
+   if (RSGA_callback == &Telnet::Welcome) RSGA_callback = NULL;
+   if (LBin_callback == &Telnet::Welcome) LBin_callback = NULL;
+   if (RBin_callback == &Telnet::Welcome) RBin_callback = NULL;
+   if (Echo_callback == &Telnet::Welcome) Echo_callback = NULL;
+
 #ifdef GUEST_ACCESS
    // Announce guest account.
    output("A \"guest\" account is available.\n\n");
