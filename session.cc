@@ -2666,8 +2666,14 @@ void Session::SendMessage(Sendlist *sendlist, const char *msg)
    boolean      first, flag;
 
    // Remove users who have signed off and discussions that have been
-   // destroyed since the sendlist was created.
-   sendlist->RemoveDeparted(departed);
+   // destroyed since the sendlist was created, also updating the default
+   // and last sendlists, so the same departures aren't reported again.
+   Pointer<Sendlist> remaining(sendlist->WithoutDeparted(departed));
+   if (remaining) {
+      if (default_sendlist == sendlist) default_sendlist = remaining;
+      if (last_sendlist == sendlist) last_sendlist = remaining;
+      sendlist = remaining;
+   }
    count = sendlist->Expand(recipients, this);
 
    if (!count) {
