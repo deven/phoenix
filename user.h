@@ -28,7 +28,7 @@ public:
 
    void         SetReserved (const char *names);
    static User *GetUser     (const char *login);
-   static void  Update      (const char *login, const char *pass,
+   static User *Update      (const char *login, const char *pass,
                              const char *name, const char *defblurb, int p);
    static void  UpdateAll   ();
    const char  *FindReserved(const char *name, User *&user);

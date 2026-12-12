@@ -42,7 +42,7 @@ User *User::GetUser(const char *login)
    return NULL;
 }
 
-void User::Update(const char *login, const char *pass, const char *names, const char *defblurb, int p)
+User *User::Update(const char *login, const char *pass, const char *names, const char *defblurb, int p)
 {
    User *u = GetUser(login);
    if (!u) u = new User(login, pass, names, defblurb, p);
@@ -50,6 +50,7 @@ void User::Update(const char *login, const char *pass, const char *names, const 
    u->SetReserved(names);
    u->blurb = defblurb;
    u->priv  = p;
+   return u;
 }
 
 void User::UpdateAll()          // Update all user entries from password file.
@@ -57,11 +58,11 @@ void User::UpdateAll()          // Update all user entries from password file.
    static time_t last = 0;
    struct stat st;
    char buf[BufSize], *username, *password, *names, *priv, *p;
+   Set<User> found;             // Users found in password file.
 
-   if (!stat("passwd", &st)) {
-      if (st.st_mtime == last) return;
-      last = st.st_mtime;
-   }
+   // Skip update if password file is unchanged.
+   if (stat("passwd", &st)) st.st_mtime = 0;
+   if (st.st_mtime && st.st_mtime == last) return;
 
    FILE *pw = fopen("passwd", "r");
    if (pw) {
@@ -73,9 +74,27 @@ void User::UpdateAll()          // Update all user entries from password file.
          while (*p) if (*p == ':') { *p++ = 0; names = p; break; } else p++;
          while (*p) if (*p == ':') { *p++ = 0; priv = p; break; } else p++;
          if (!priv) continue;
-         Update(username, password, names, NULL, priv ? atoi(priv) : 0);
+         found.Add(Update(username, password, names, NULL,
+                          priv ? atoi(priv) : 0));
       }
       fclose(pw);
+
+#ifdef GUEST_ACCESS
+      // Keep the "guest" account.
+      User *guest = GetUser("guest");
+      if (guest) found.Add(guest);
+#endif
+
+      // Remove any users no longer in the password file.
+      Set<User>      gone;
+      ListIter<User> u(users);
+      while (++u) if (!found.In(u)) gone.Add(u);
+      SetIter<User> g(gone);
+      while (++g) users.Remove(g);
+
+      // Save modification time, unless the file could still be modified
+      // again within the same second.
+      last = st.st_mtime < time(NULL) ? st.st_mtime : 0;
    }
 
 #ifdef GUEST_ACCESS
