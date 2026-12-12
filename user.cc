@@ -19,6 +19,14 @@ User::User(const char *login, const char *pass, const char *names, const char *b
    users.AddTail(this);
 }
 
+// Add a reserved name (trimmed), unless it's empty.
+static void AddReserved(List<StringObj> &reserved, const char *name, size_t n)
+{
+   Pointer<StringObj> obj(new StringObj(name, n));
+   obj->trim();
+   if (obj->length()) reserved.AddTail(obj);
+}
+
 void User::SetReserved(const char *names)
 {
    reserved.Reset();
@@ -26,13 +34,11 @@ void User::SetReserved(const char *names)
       const char *name = names;
       for (const char *p = name; *p; p++) {
          if (*p == ',') {
-            reserved.AddTail(new StringObj(name, p - name));
-            reserved.Last()->trim();
+            AddReserved(reserved, name, p - name);
             name = p + 1;
          }
       }
-      reserved.AddTail(new StringObj(name));
-      reserved.Last()->trim();
+      AddReserved(reserved, name, strlen(name));
    }
 }
 
