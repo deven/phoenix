@@ -185,9 +185,10 @@ void Discussion::Depermit(Session *session, char *args) {
                   } else {
                      denied.Add(s->name_obj);
                      if (members.In(s)) {
-                        members.Remove(s);
+                        // Notify members, including the removed member.
                         EnqueueOthers(new DepermitNotify(this, session, false,
                                                          s), session);
+                        members.Remove(s);
                         session->print("You have depermitted and removed "
                                        "%s from discussion %s.\n", ~s->name,
                                        ~name);
@@ -201,9 +202,10 @@ void Discussion::Depermit(Session *session, char *args) {
                   if ((n = Allowed(s))) {
                      allowed.Remove(n);
                      if (members.In(s)) {
-                        members.Remove(s);
+                        // Notify members, including the removed member.
                         EnqueueOthers(new DepermitNotify(this, session, false,
                                                          s), session);
+                        members.Remove(s);
                         session->print("You have depermitted and removed "
                                        "%s from discussion %s.\n", ~s->name,
                                        ~name);
