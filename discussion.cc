@@ -52,6 +52,7 @@ boolean Discussion::Permitted(Session *session) {
 }
 
 void Discussion::EnqueueOthers(OutputObj *out, Session *sender) {
+   Pointer<OutputObj> hold(out); // Delete output if unused.
    SetIter<Session> session(members);
    while (++session) if (session != sender) session->Enqueue(out);
 }

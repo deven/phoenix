@@ -102,7 +102,8 @@ public:
       Pending.Enqueue(telnet, out);
    }
    void EnqueueOthers(OutputObj *out) {     // Enqueue output to others.
-      ListIter<Session> session(sessions);
+      Pointer<OutputObj> hold(out);         // Delete output if unused.
+      ListIter<Session>  session(sessions);
       while (++session) if (session != this) session->Enqueue(out);
    }
    void AcknowledgeOutput(void) {           // Output acknowledgement.
