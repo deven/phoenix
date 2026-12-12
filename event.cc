@@ -29,6 +29,7 @@ void ShutdownEvent::ShutdownServer()
 {
    Log("Server down.");
    if (logfile) fclose(logfile);
+   logfile = NULL;
    exit(0);
 }
 
@@ -62,8 +63,7 @@ void RestartEvent::FinalWarning()
 void RestartEvent::RestartServer()
 {
    Log("Restarting server.");
-   if (logfile) fclose(logfile);
-   FD::CloseAll();
+   FD::CloseAll();              // (The log file will be closed by execl().)
 
 #ifdef HAVE_PSELECT
    // Unblock SIGQUIT and SIGTERM for the new server process.  (See main().)

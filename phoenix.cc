@@ -58,6 +58,7 @@ void OpenLog()                    // Open log file.
                     tm->tm_sec);
    if (!(logfile = fopen(~filename, "a"))) error("OpenLog(): %s", ~filename);
    setvbuf(logfile, NULL, _IOLBF, 0);
+   fcntl(fileno(logfile), F_SETFD, FD_CLOEXEC); // Close log file on exec.
    unlink("log");
    if (symlink(~filename, "log") == -1) error("OpenLog(): log -> %s", ~filename);
    fprintf(stderr, "Logging on \"%s\".\n", ~filename);
