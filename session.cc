@@ -507,6 +507,12 @@ boolean Session::CheckNameAvailability(const char *name, boolean double_check,
       return false;
    }
 
+   if (!strcasecmp(name, "default")) {
+      output("The keyword \"default\" is reserved.  Choose another name.\n");
+      SetInputFunction(&Session::EnteredName, "Enter name: "); // Name prompt.
+      return false;
+   }
+
    if (!strcasecmp(name, "A")) {
       output("\"A\" is a reserved discussion name.  Choose another name.\n");
       SetInputFunction(&Session::EnteredName, "Enter name: "); // Name prompt.
@@ -1927,6 +1933,10 @@ void Session::DoCreate(char *args)  // Do /create command.
       output("The keyword \"me\" is reserved.  (not created)\n");
       return;
    }
+   if (match(name, "default")) {
+      output("The keyword \"default\" is reserved.  (not created)\n");
+      return;
+   }
    if ((reserved = user->FindReserved(name, u))) {
       print("\"%s\" is %s reserved name. (not created)\n", reserved,
             user == u ? "your" : "a");
@@ -2127,6 +2137,10 @@ void Session::DoRename(char *args)  // Do /rename command.
    }
    if (match(args, "me")) {
       output("The keyword \"me\" is reserved.  (name unchanged)\n");
+      return;
+   }
+   if (match(args, "default")) {
+      output("The keyword \"default\" is reserved.  (name unchanged)\n");
       return;
    }
    if (match(args, "A")) {
