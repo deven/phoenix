@@ -1734,11 +1734,48 @@ void Session::DoSignal(char *args)  // Do /signal command.
    }
 }
 
+// Convert a typed sendlist to internal form, handling backslashes, quotes,
+// underscores and commas.
+static void ParseSendlist(const char *args, String &slist)
+{
+   const char *p;
+
+   for (p = args; *p; p++) {
+      switch (*p) {
+      case Backslash:
+         if (p[1]) p++;
+         slist.append(*p);
+         break;
+      case Quote:
+         while (*++p) {
+            if (*p == Quote) {
+               break;
+            } else if (*p == Backslash) {
+               if (!*++p) break;
+               slist.append(*p);
+            } else {
+               slist.append(*p);
+            }
+         }
+         if (!*p) p--;       // Don't skip past the end of an unterminated
+         break;              // quote.
+      case Underscore:
+         slist.append(UnquotedUnderscore);
+         break;
+      case Comma:
+         slist.append(Separator);
+         break;
+      default:
+         slist.append(*p);
+         break;
+      }
+   }
+}
+
 void Session::DoSend(char *args)    // Do /send command.
 {
    Pointer<Sendlist> sendlist;
    String slist;
-   char *p;
 
    if (!*args) {                // Display current sendlist.
       if (default_sendlist) {
@@ -1752,36 +1789,7 @@ void Session::DoSend(char *args)    // Do /send command.
       output("Your default sendlist has been turned off.\n");
       return;
    } else {                     // Set new sendlist.
-      for (p = args; *p; p++) {
-         switch (*p) {
-         case Backslash:
-            if (p[1]) p++;
-            slist.append(*p);
-            break;
-         case Quote:
-            while (*++p) {
-               if (*p == Quote) {
-                  break;
-               } else if (*p == Backslash) {
-                  if (!*++p) break;
-                  slist.append(*p);
-               } else {
-                  slist.append(*p);
-               }
-            }
-            if (!*p) p--;       // Don't skip past the end of an unterminated
-            break;              // quote.
-         case Underscore:
-            slist.append(UnquotedUnderscore);
-            break;
-         case Comma:
-            slist.append(Separator);
-            break;
-         default:
-            slist.append(*p);
-            break;
-         }
-      }
+      ParseSendlist(args, slist);
       sendlist = new Sendlist(*this, slist);
       if (sendlist->errors) {
          output("\a\a");
@@ -2155,7 +2163,9 @@ void Session::DoAlso(char *args)    // Do /also command.
       return;
    }
 
-   sendlist = new Sendlist(*this, args);
+   String slist;
+   ParseSendlist(args, slist);
+   sendlist = new Sendlist(*this, slist);
 
    SendMessage(sendlist, last_message->text);
 }
@@ -2179,7 +2189,10 @@ void Session::DoOops(char *args)    // Do /oops command.
          return;
       }
 
-      Pointer<Sendlist> sendlist(new Sendlist(*this, args));
+      String slist;
+      ParseSendlist(args, slist);
+
+      Pointer<Sendlist> sendlist(new Sendlist(*this, slist));
       String            text = last_message->text;
 
       SendMessage(last_message->to, oops_text);
