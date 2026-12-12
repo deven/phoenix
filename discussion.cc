@@ -125,7 +125,7 @@ void Discussion::Permit(Session *session, char *args) {
             if ((s = session->FindSession(user, matches))) {
                if (Public) {
                   if ((n = Denied(s))) {
-                     denied.Remove(n);
+                     do denied.Remove(n); while ((n = Denied(s))); // All.
                      s->Enqueue(new PermitNotify(this, session, true));
                      session->print("You have repermitted %s to discussion "
                                     "%s.\n", ~s->name, ~name);
@@ -140,7 +140,7 @@ void Discussion::Permit(Session *session, char *args) {
                   }
                } else {
                   if ((n = Denied(s))) {
-                     denied.Remove(n);
+                     do denied.Remove(n); while ((n = Denied(s))); // All.
                      allowed.Add(s->name_obj);
                      s->Enqueue(new PermitNotify(this, session, true));
                      session->print("You have repermitted %s to discussion "
@@ -205,7 +205,7 @@ void Discussion::Depermit(Session *session, char *args) {
                // (A session may be denied already, but still be a member,
                // if another session for the same user was depermitted.)
                if (Public) {
-                  if ((n = Allowed(s))) allowed.Remove(n);
+                  while ((n = Allowed(s))) allowed.Remove(n);
                   if (Denied(s)) {
                      if (members.In(s)) {
                         RemoveMember(session, s);
@@ -225,7 +225,7 @@ void Discussion::Depermit(Session *session, char *args) {
                   }
                } else {
                   if ((n = Allowed(s))) {
-                     allowed.Remove(n);
+                     do allowed.Remove(n); while ((n = Allowed(s))); // All.
                      if (members.In(s)) {
                         RemoveMember(session, s);
                      } else {
@@ -318,7 +318,7 @@ void Discussion::Unappoint(Session *session, char *args) {
          matches.Reset();       // Only use matches for this name.
          if ((s = session->FindSession(user, matches))) {
             if ((n = IsModerator(s))) {
-               moderators.Remove(n);
+               do moderators.Remove(n); while ((n = IsModerator(s))); // All.
                Pointer<OutputObj> out(new UnappointNotify(this, session, s));
                EnqueueOthers(out, session);
                // Also notify the session if it isn't a member.
