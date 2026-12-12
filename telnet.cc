@@ -523,6 +523,10 @@ void Telnet::Close(boolean drain) // Close telnet connection.
 
 void Telnet::Closed()           // Connection is closed.
 {
+   // Cancel login timeout, if any.
+   if (LoginTimeout) events.Dequeue(LoginTimeout);
+   LoginTimeout = 0;
+
    // Detach associated session.
    if (session) session->Detach(this, boolean(closing));
    session = NULL;
@@ -537,8 +541,8 @@ void Telnet::Closed()           // Connection is closed.
    close(fd);                   // Close connection.
    NoReadSelect();              // Don't select closed connections!
    NoWriteSelect();
-   Command.~OutputBuffer();     // Destroy command output buffer.
-   Output .~OutputBuffer();     // Destroy data output buffer.
+   Command.Reset();             // Free command output buffer.
+   Output .Reset();             // Free data output buffer.
    count--;                     // Decrement connection count.
    fd = -1;                     // Connection is closed.
 }

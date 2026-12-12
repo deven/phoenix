@@ -21,9 +21,12 @@ public:
       head = tail = NULL;
    }
    ~OutputBuffer() {                    // destructor
+      Reset();
+   }
+   void Reset() {                       // Free any remaining blocks in queue.
       Block *block;
 
-      while (head) {                    // Free any remaining blocks in queue.
+      while (head) {
          block = head;
          head  = block->next;
          delete block;

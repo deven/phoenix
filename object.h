@@ -40,6 +40,7 @@ public:
    int DeleteReference() {              // Delete a reference to object.
       if (--RefCnt == 0) {              // Decrement reference count.
          RefCnt = -1;                   // Flag object to be destroyed.
+         return 0;                      // Return zero to delete object.
       }
       return RefCnt;                    // Return reference count.
    }

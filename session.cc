@@ -44,6 +44,8 @@ void Session::init_defaults()
 
 void Session::Close(boolean drain) // Close session.
 {
+   Pointer<Session> self(this); // Don't delete session until finished.
+
    inits.Remove(this);
    sessions.Remove(this);
 
@@ -150,6 +152,8 @@ void Session::InitInputFunction() // Initialize input function to Login.
 
 void Session::Input(char *line) // Process an input line.
 {
+   Pointer<Session> self(this); // Don't delete session until finished.
+
    Pending.Dequeue();           // Dequeue all acknowledged output.
    if (InputFunc) {             // If available, call immediately.
       (this->*InputFunc)(line);
