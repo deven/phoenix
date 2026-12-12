@@ -792,58 +792,65 @@ int Session::ResetIdle(int min)    // Reset/return idle time, maybe report.
    return idle;
 }
 
+// Parse a number for SetIdle(), returning false if the number is too large.
+static boolean ParseIdleNumber(char *&args, int &num)
+{
+   for (num = 0; *args && isdigit(*args); args++) {
+      if (num > 9999999) return false; // Limit numbers to 8 digits.
+      num = num * 10 + *args - '0';
+   }
+   return true;
+}
+
 void Session::SetIdle(char *args)   // Set idle time.
 {
    Timestamp now;
+   time_t    when;
    int       num, idle, days, hours, minutes;
+   boolean   ok;
 
    days = hours = minutes = 0;
    idle = (now - idle_since) / 60;
 
    while (*args && isspace(*args)) args++;
    if (isdigit(*args)) {
-      for (num = 0; *args && isdigit(*args); args++) {
-         num *= 10;
-         num += *args - '0';
-      }
+      ok = ParseIdleNumber(args, num);
       while (*args && isspace(*args)) args++;
-      if (*args == 'd' || *args == 'D') {
+      if (ok && (*args == 'd' || *args == 'D')) {
          days = num;
          args++;
          while (*args && isspace(*args)) args++;
-         for (num = 0; *args && isdigit(*args); args++) {
-            num *= 10;
-            num += *args - '0';
-         }
+         ok = ParseIdleNumber(args, num);
          while (*args && isspace(*args)) args++;
       }
-      if (*args == ':') {
+      if (ok && *args == ':') {
          hours = num;
          args++;
          while (*args && isspace(*args)) args++;
-         for (num = 0; *args && isdigit(*args); args++) {
-            num *= 10;
-            num += *args - '0';
-         }
+         ok = ParseIdleNumber(args, num);
          while (*args && isspace(*args)) args++;
       }
-      if (*args) {              // Anything else is an error.
+      if (ok && *args) {        // Anything else is an error.
          output("Syntax error in time specification.  Format: <d>d<hh>:<mm>"
                 "\n");
          return;
       }
       minutes = num;
-      num = now - ((days * 24 + hours) * 60 + minutes) * 60;
+      when    = now - (((time_t) days * 24 + hours) * 60 + minutes) * 60;
+      if (!ok || when < 0) {
+         output("Time specification too large.\n");
+         return;
+      }
    } else {
       output("Syntax error in time specification.  Format: <d>d<hh>:<mm>\n");
       return;
    }
 
-   if (num < login_time && priv < 50) {
+   if (when < login_time && priv < 50) {
       output("Sorry, you can't be idle longer than you've been signed on.\n");
       return;
    } else {
-      idle_since = num;
+      idle_since = when;
       if (idle_since < login_time) login_time = idle_since;
    }
 
