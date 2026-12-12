@@ -2019,8 +2019,10 @@ void Session::DoDestroy(char *args) // Do /destroy command.
    }
 
    // Process each discussion name, skipping empty names.
+   int count = 0;
    for (; name || *args; name = getword(args, Comma)) {
       if (!name) continue;
+      count++;
 
       Set<Discussion> matches, matches2;
       Discussion     *discussion = FindDiscussion(name, matches);
@@ -2035,6 +2037,8 @@ void Session::DoDestroy(char *args) // Do /destroy command.
          }
       }
    }
+
+   if (!count) output("Usage: /destroy <disc>[,<disc>...]\n");
 }
 
 void Session::DoJoin(char *args)    // Do /join command.
@@ -2046,8 +2050,10 @@ void Session::DoJoin(char *args)    // Do /join command.
    }
 
    // Process each discussion name, skipping empty names.
+   int count = 0;
    for (; name || *args; name = getword(args, Comma)) {
       if (!name) continue;
+      count++;
 
       Set<Discussion> matches;
       Discussion     *discussion = FindDiscussion(name, matches);
@@ -2058,6 +2064,8 @@ void Session::DoJoin(char *args)    // Do /join command.
          DiscussionMatches(name, matches);
       }
    }
+
+   if (!count) output("Usage: /join <disc>[,<disc>...]\n");
 }
 
 void Session::DoQuit(char *args)    // Do /quit command.
@@ -2069,8 +2077,10 @@ void Session::DoQuit(char *args)    // Do /quit command.
    }
 
    // Process each discussion name, skipping empty names.
+   int count = 0;
    for (; name || *args; name = getword(args, Comma)) {
       if (!name) continue;
+      count++;
 
       Set<Discussion> matches, matches2;
       Discussion     *discussion = FindDiscussion(name, matches);
@@ -2085,6 +2095,8 @@ void Session::DoQuit(char *args)    // Do /quit command.
          }
       }
    }
+
+   if (!count) output("Usage: /quit <disc>[,<disc>...]\n");
 }
 
 void Session::DoPermit(char *args)  // Do /permit command.

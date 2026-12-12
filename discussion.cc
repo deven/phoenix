@@ -108,10 +108,12 @@ void Discussion::Permit(Session *session, char *args) {
       String names;
       char  *next;
       ParseSendlist(args, names);
+      int count = 0;
       for (user = names; user; user = next) {
          if ((next = strchr(user, Separator))) *next++ = 0;
          trim(user);
          if (!*user) continue;  // Skip empty names.
+         count++;
          matches.Reset();       // Only use matches for this name.
          if (match(user, "others", 6)) {
             if (Public) {
@@ -160,6 +162,9 @@ void Discussion::Permit(Session *session, char *args) {
             }
          }
       }
+      if (!count) {
+         session->output("Usage: /permit <disc> <person>[,<person>...]\n");
+      }
    } else {
       session->print("You are not a moderator of discussion %s.\n", ~name);
    }
@@ -185,10 +190,12 @@ void Discussion::Depermit(Session *session, char *args) {
       String names;
       char  *next;
       ParseSendlist(args, names);
+      int count = 0;
       for (user = names; user; user = next) {
          if ((next = strchr(user, Separator))) *next++ = 0;
          trim(user);
          if (!*user) continue;  // Skip empty names.
+         count++;
          matches.Reset();       // Only use matches for this name.
          if (match(user, "others", 6)) {
             if (Public) {
@@ -258,6 +265,9 @@ void Discussion::Depermit(Session *session, char *args) {
             }
          }
       }
+      if (!count) {
+         session->output("Usage: /depermit <disc> <person>[,<person>...]\n");
+      }
    } else {
       session->print("You are not a moderator of discussion %s.\n", ~name);
    }
@@ -273,10 +283,12 @@ void Discussion::Appoint(Session *session, char *args) {
       String names;
       char  *next;
       ParseSendlist(args, names);
+      int count = 0;
       for (user = names; user; user = next) {
          if ((next = strchr(user, Separator))) *next++ = 0;
          trim(user);
          if (!*user) continue;  // Skip empty names.
+         count++;
          matches.Reset();       // Only use matches for this name.
          if ((s = session->FindSession(user, matches))) {
             if (IsModerator(s)) {
@@ -295,6 +307,9 @@ void Discussion::Appoint(Session *session, char *args) {
             session->SessionMatches(user, matches);
          }
       }
+      if (!count) {
+         session->output("Usage: /appoint <disc> <person>[,<person>...]\n");
+      }
    } else {
       session->print("You are not a moderator of discussion %s.\n", ~name);
    }
@@ -311,10 +326,12 @@ void Discussion::Unappoint(Session *session, char *args) {
       String names;
       char  *next;
       ParseSendlist(args, names);
+      int count = 0;
       for (user = names; user; user = next) {
          if ((next = strchr(user, Separator))) *next++ = 0;
          trim(user);
          if (!*user) continue;  // Skip empty names.
+         count++;
          matches.Reset();       // Only use matches for this name.
          if ((s = session->FindSession(user, matches))) {
             if ((n = IsModerator(s))) {
@@ -332,6 +349,9 @@ void Discussion::Unappoint(Session *session, char *args) {
          } else {
             session->SessionMatches(user, matches);
          }
+      }
+      if (!count) {
+         session->output("Usage: /unappoint <disc> <person>[,<person>...]\n");
       }
    } else {
       session->print("You are not a moderator of discussion %s.\n", ~name);
