@@ -16,6 +16,7 @@ public:
    String        name;
    String        title;
    boolean       Public;
+   boolean       destroyed;   // Has discussion been destroyed?
    Pointer<Name> creator;
    Set<Session>  members;
    Set<Name>     moderators;

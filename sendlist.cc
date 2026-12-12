@@ -145,3 +145,27 @@ int Sendlist::Expand(Set<Session> &who, Session *sender)
 
    return who.Count();
 }
+
+// Remove sessions that have signed off and discussions that have been
+// destroyed since the sendlist was created, describing them in "departed".
+void Sendlist::RemoveDeparted(String &departed)
+{
+   SetIter<Session> session(sessions);
+   while (++session) {
+      if (!session->SignedOn) {
+         departed.append(session->name);
+         departed.append(" is no longer signed on.\n");
+         session.Remove();
+      }
+   }
+
+   SetIter<Discussion> discussion(discussions);
+   while (++discussion) {
+      if (discussion->destroyed) {
+         departed.append("Discussion ");
+         departed.append(discussion->name);
+         departed.append(" no longer exists.\n");
+         discussion.Remove();
+      }
+   }
+}

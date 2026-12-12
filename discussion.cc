@@ -10,9 +10,10 @@
 #include "phoenix.h"
 
 Discussion::Discussion(Session *s, const char *Name, const char *Title, boolean ispublic) {
-   name   = Name;
-   title  = Title;
-   Public = ispublic;
+   name      = Name;
+   title     = Title;
+   Public    = ispublic;
+   destroyed = false;
    if (s) {
       creator = s->name_obj;
       members.Add(s);
@@ -60,6 +61,7 @@ void Discussion::EnqueueOthers(OutputObj *out, Session *sender) {
 void Discussion::Destroy(Session *session) {
    if (IsCreator(session) || IsModerator(session)) {
       Session::RemoveDiscussion(this);
+      destroyed = true;
       session->EnqueueOthers(new DestroyNotify(this, session));
       session->print("You have destroyed discussion %s.\n", ~name);
    } else {

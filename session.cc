@@ -2621,13 +2621,20 @@ void Session::SendMessage(Sendlist *sendlist, const char *msg)
 {
    Set<Session> recipients;
    Timestamp    now;
-   int          count = sendlist->Expand(recipients, this);
+   String       departed;
+   int          count;
    boolean      first, flag;
 
+   // Remove users who have signed off and discussions that have been
+   // destroyed since the sendlist was created.
+   sendlist->RemoveDeparted(departed);
+   count = sendlist->Expand(recipients, this);
+
    if (!count) {
-      if (sendlist->errors) {
+      if (sendlist->errors || departed) {
          output("\a\a");
          output(~sendlist->errors);
+         output(~departed);
       }
       output("(message not sent)\n");
       return;
@@ -2713,9 +2720,10 @@ void Session::SendMessage(Sendlist *sendlist, const char *msg)
       output(".)\n");
    }
 
-   if (sendlist->errors) {
+   if (sendlist->errors || departed) {
       output("\a\a");
       output(~sendlist->errors);
+      output(~departed);
    }
 
    last_message = new Message(PrivateMessage, name_obj, sendlist, msg);
