@@ -233,7 +233,14 @@ int main(int argc, char **argv)   // main program
          debug = true;
       } else if (opts && !strcmp(argv[arg], "--port")) {
          if (++arg < argc && argv[arg]) {
-            port = atoi(argv[arg]);
+            char *end;
+            long  num = strtol(argv[arg], &end, 10);
+            if (*end || num < 1 || num > 65535) {
+               fprintf(stderr, "%s: invalid port number \"%s\"\n", argv[0],
+                       argv[arg]);
+               exit(1);
+            }
+            port = num;
          } else {
             fprintf(stderr, usage, argv[0], PORT);
             exit(1);
