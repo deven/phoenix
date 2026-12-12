@@ -91,6 +91,13 @@ void Session::Close(boolean drain) // Close session.
 
    if (user) user->sessions.Remove(this); // Disassociate from user.
    user = NULL;
+
+   // Release saved messages, sendlists and pending output, which could refer
+   // to other sessions (and to this one), forming reference cycles.
+   last_message     = NULL;
+   default_sendlist = NULL;
+   last_sendlist    = NULL;
+   Pending.Reset();
 }
 
 void Session::Transfer(Telnet *t) // Transfer session to telnet connection.

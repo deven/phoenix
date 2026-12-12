@@ -36,7 +36,10 @@ public:
       Acknowledged = Sent = 0;
    }
    ~OutputStream() {                 // destructor
-      while (head) {                 // Free any remaining output in queue.
+      Reset();
+   }
+   void Reset() {                    // Free any remaining output in queue.
+      while (head) {
          OutputStreamObject *out = head;
          head                    = out->next;
          delete out;
