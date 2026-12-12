@@ -21,10 +21,13 @@ AC_ARG_ENABLE(port,
    AC_DEFINE_UNQUOTED(PORT, $enableval, [Define TCP port number to listen on.  (TELNET protocol default is 23.)]),
    AC_DEFINE(PORT, 9999, [Define TCP port number to listen on.  (TELNET protocol default is 23.)])
 )
-AC_ARG_ENABLE(port,
+AC_ARG_ENABLE(guest,
    [  --disable-guest         disable guest access], [],
-   AC_DEFINE(GUEST_ACCESS, 1, [Define to enable guest access.])
+   [enable_guest=yes]
 )
+if test "$enable_guest" != no; then
+   AC_DEFINE(GUEST_ACCESS, 1, [Define to enable guest access.])
+fi
 
 # Get canonical host-system type.
 AC_CANONICAL_HOST
