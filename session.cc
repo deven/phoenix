@@ -492,8 +492,10 @@ void Session::Password(char *line) // Process password prompt response.
    // Look up account again, in case it was changed or removed.
    if (user) user = User::GetUser(~user->user);
 
-   // Check against encrypted password.
-   if (!user || strcmp(crypt(line, user->password), user->password)) {
+   // Check against encrypted password.  (crypt() may return NULL if the
+   // encrypted password is invalid.)
+   const char *encrypted = user ? crypt(line, user->password) : NULL;
+   if (!encrypted || strcmp(encrypted, user->password)) {
       telnet->output("Login incorrect.\n");
       if (++attempts >= MaxLoginAttempts) {
          Close();
