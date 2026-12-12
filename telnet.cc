@@ -203,16 +203,23 @@ void Telnet::PrintMessage(OutputType type, Timestamp time, Name *from,
 
       // Print message header.
       if (flag) {
-         session->reply_sendlist = from->name;
-
-         // Quote reply sendlist if necessary.
-         for (p = session->reply_sendlist; *p; p++) {
-            if (*p == Space || *p == Comma || *p == Colon || *p == Semicolon ||
-               *p == Underscore) {
-               session->reply_sendlist.prepend(Quote);
-               session->reply_sendlist.append(Quote);
-               break;
+         // Quote reply sendlist if necessary, escaping any quotes and
+         // backslashes in the name.
+         boolean quote = false;
+         session->reply_sendlist = "";
+         for (p = ~from->name; *p; p++) {
+            if (*p == Quote || *p == Backslash) {
+               session->reply_sendlist.append(Backslash);
+               quote = true;
+            } else if (*p == Space || *p == Comma || *p == Colon ||
+                       *p == Semicolon || *p == Underscore) {
+               quote = true;
             }
+            session->reply_sendlist.append(*p);
+         }
+         if (quote) {
+            session->reply_sendlist.prepend(Quote);
+            session->reply_sendlist.append(Quote);
          }
 
          if (session->SignalPrivate) output(Bell);
