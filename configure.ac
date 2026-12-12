@@ -89,11 +89,14 @@ if test "$GCC" = yes; then
     CXXFLAGS="$CXXFLAGS -fno-rtti"
   fi
 
-  # Add "-fno-threadsafe-statics" option to disable RTTI, if supported.
-  if test "$ac_cv_cxx_threadsafe-statics" = yes; then
-    CFLAGS="$CFLAGS -fno-threadsafe-statics"
-    CXXFLAGS="$CXXFLAGS -fno-threadsafe-statics"
-  fi
+  # Add "-fno-threadsafe-statics" option to disable thread-safe initialization
+  # of local static variables (unnecessary, since the server is single-threaded),
+  # if supported.  (This is a C++ option, so it's not added to CFLAGS.)
+  AC_LANG_PUSH([C++])
+  save_CXXFLAGS="$CXXFLAGS"
+  CXXFLAGS="$CXXFLAGS -fno-threadsafe-statics"
+  AC_COMPILE_IFELSE([AC_LANG_PROGRAM([], [])], [], [CXXFLAGS="$save_CXXFLAGS"])
+  AC_LANG_POP([C++])
 fi
 
 # Apply Cygwin-specific options only if running under Cygwin.
