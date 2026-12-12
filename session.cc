@@ -1272,6 +1272,32 @@ void Session::ListItem(boolean &flag, String &last, const char *str)
    }
 }
 
+// Find the next comma which isn't quoted or escaped with a backslash, the
+// same way as ParseSendlist().  Returns NULL if there isn't one.
+static char *FindUnquotedComma(char *p)
+{
+   for (; *p; p++) {
+      switch (*p) {
+      case Backslash:
+         if (p[1]) p++;
+         break;
+      case Quote:
+         while (*++p) {
+            if (*p == Quote) {
+               break;
+            } else if (*p == Backslash) {
+               if (!*++p) break;
+            }
+         }
+         if (!*p) return NULL;  // Unterminated quote.
+         break;
+      case Comma:
+         return p;
+      }
+   }
+   return NULL;
+}
+
 // Get sessions for /who arguments.
 boolean Session::GetWhoSet(char *args, Set<Session> &who, String &errors,
                            String &msg)
@@ -1297,7 +1323,7 @@ boolean Session::GetWhoSet(char *args, Set<Session> &who, String &errors,
    here = away = busy = gone = attached = detached = active = inactive =
       doidle = unidle = privileged = guests = false;
    while (*args) {
-      mark = strchr(args, Comma);
+      mark = FindUnquotedComma(args); // Commas may be quoted in names.
       if (mark) *mark = 0;
 
       // Check for categorical keywords (which may be separated by spaces);
