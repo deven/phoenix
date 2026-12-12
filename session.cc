@@ -903,6 +903,20 @@ void Session::SetBlurb(char *newblurb) // Set a new blurb.
    name_obj = new Name(this, name, blurb);
 }
 
+// Parse a number of seconds for !restart or !down, defaulting to 30 seconds.
+// Return false if the argument isn't a positive number.
+static boolean ParseSeconds(const char *args, int &seconds)
+{
+   seconds = 30;
+   if (!*args) return true;
+   for (seconds = 0; *args && isdigit(*args); args++) {
+      if (seconds > 9999999) return false; // Limit to 8 digits.
+      seconds = seconds * 10 + *args - '0';
+   }
+   while (*args && isspace(*args)) args++;
+   return boolean(!*args && seconds > 0);
+}
+
 void Session::DoRestart(char *args) // Do !restart command.
 {
    String who(name);
@@ -937,7 +951,10 @@ void Session::DoRestart(char *args) // Do !restart command.
       }
    } else {
       int seconds;
-      if (sscanf(args, "%d", &seconds) != 1) seconds = 30;
+      if (!ParseSeconds(args, seconds)) {
+         output("Usage: !restart [<seconds>|!|cancel]\n");
+         return;
+      }
       if (Shutdown) events.Dequeue(Shutdown);
       announce("*** %s%s has restarted Phoenix! ***\n", ~name, ~blurb);
       events.Enqueue(Shutdown = new RestartEvent(who, seconds));
@@ -978,7 +995,10 @@ void Session::DoDown(char *args)    // Do !down command.
       }
    } else {
       int seconds;
-      if (sscanf(args, "%d", &seconds) != 1) seconds = 30;
+      if (!ParseSeconds(args, seconds)) {
+         output("Usage: !down [<seconds>|!|cancel]\n");
+         return;
+      }
       if (Shutdown) events.Dequeue(Shutdown);
       announce("*** %s%s has shut down Phoenix! ***\n", ~name, ~blurb);
       events.Enqueue(Shutdown = new ShutdownEvent(who, seconds));
