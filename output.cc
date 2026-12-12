@@ -78,9 +78,16 @@ void GoneNotify::output(Telnet *telnet)
                  time.stamp());
 }
 
+CreateNotify::CreateNotify(Discussion *d, time_t when):
+                           OutputObj(CreateOutput, NotificationClass, when)
+{
+   discussion = d;
+   Public     = d->Public;
+}
+
 void CreateNotify::output(Telnet *telnet)
 {
-   if (discussion->Public) {
+   if (Public) {
       telnet->print("*** %s%s has created discussion %s, \"%s\". [%s] ***\n",
                     ~discussion->creator->name, ~discussion->creator->blurb,
                     ~discussion->name, ~discussion->title, time.stamp());
@@ -163,11 +170,12 @@ PermitNotify::PermitNotify(Discussion *d, Session *s, boolean flag,
    discussion  = d;
    name        = s->name_obj;
    is_explicit = flag;
+   Public      = d->Public;
 }
 
 void PermitNotify::output(Telnet *telnet)
 {
-   if (discussion->Public) {
+   if (Public) {
       if (is_explicit) {
          telnet->print("*** %s%s has repermitted you to discussion %s. "
                        "[%s] ***\n", ~name->name, ~name->blurb,
@@ -198,14 +206,18 @@ DepermitNotify::DepermitNotify(Discussion *d, Session *s, boolean flag,
    discussion  = d;
    name        = s->name_obj;
    is_explicit = flag;
-   if (who) removed = who->name_obj;
+   Public      = d->Public;
+   if (who) {
+      removed         = who->name_obj;
+      removed_session = who;
+   }
 }
 
 void DepermitNotify::output(Telnet *telnet)
 {
-   if (discussion->Public) {
+   if (Public) {
       if (removed) {
-         if (removed->name == telnet->session->name) {
+         if (removed_session == telnet->session) {
             telnet->print("*** %s%s has depermitted and removed you from "
                           "discussion %s. [%s] ***\n", ~name->name,
                           ~name->blurb, ~discussion->name, time.stamp());
@@ -226,7 +238,7 @@ void DepermitNotify::output(Telnet *telnet)
                        ~name->blurb, ~discussion->name, time.stamp());
       } else {
          if (removed) {
-            if (removed->name == telnet->session->name) {
+            if (removed_session == telnet->session) {
                telnet->print("*** %s%s has depermitted and removed you from "
                              "private discussion %s. [%s] ***\n", ~name->name,
                              ~name->blurb, ~discussion->name, time.stamp());
@@ -249,13 +261,14 @@ AppointNotify::AppointNotify(Discussion *d, Session *s1, Session *s2,
                              OutputObj(AppointOutput, NotificationClass, when)
 {
    discussion = d;
-   appointer  = s1->name_obj;
-   appointee  = s2->name_obj;
+   appointer         = s1->name_obj;
+   appointee         = s2->name_obj;
+   appointee_session = s2;
 }
 
 void AppointNotify::output(Telnet *telnet)
 {
-   if (appointee->name == telnet->session->name) {
+   if (appointee_session == telnet->session) {
       telnet->print("*** %s%s has appointed you as a moderator of discussion "
                     "%s. [%s] ***\n", ~appointer->name, ~appointer->blurb,
                     ~discussion->name, time.stamp());
@@ -273,13 +286,14 @@ UnappointNotify::UnappointNotify(Discussion *d, Session *s1, Session *s2,
                                  when)
 {
    discussion  = d;
-   unappointer = s1->name_obj;
-   unappointee = s2->name_obj;
+   unappointer         = s1->name_obj;
+   unappointee         = s2->name_obj;
+   unappointee_session = s2;
 }
 
 void UnappointNotify::output(Telnet *telnet)
 {
-   if (unappointee->name == telnet->session->name) {
+   if (unappointee_session == telnet->session) {
       telnet->print("*** %s%s has unappointed you as a moderator of "
                     "discussion %s. [%s] ***\n", ~unappointer->name,
                     ~unappointer->blurb, ~discussion->name, time.stamp());

@@ -156,9 +156,9 @@ public:
 class CreateNotify: public OutputObj {
 protected:
    Pointer<Discussion> discussion;
+   boolean             Public;      // Was discussion public at the time?
 public:
-   CreateNotify(Discussion *d, time_t when = 0):
-      OutputObj(CreateOutput, NotificationClass, when), discussion(d) { }
+   CreateNotify(Discussion *d, time_t when = 0);
 
    void output(Telnet *telnet);
 };
@@ -218,6 +218,7 @@ protected:
    Pointer<Discussion> discussion;
    Pointer<Name>       name;
    boolean             is_explicit;
+   boolean             Public;      // Was discussion public at the time?
 public:
    PermitNotify(Discussion *d, Session *s, boolean flag, time_t when = 0);
 
@@ -229,7 +230,9 @@ protected:
    Pointer<Discussion> discussion;
    Pointer<Name>       name;
    boolean             is_explicit;
+   boolean             Public;      // Was discussion public at the time?
    Pointer<Name>       removed;
+   Pointer<Session>    removed_session; // Session removed, if any.
 public:
    DepermitNotify(Discussion *d, Session *s, boolean flag, Session *who,
                   time_t when = 0);
@@ -242,6 +245,7 @@ protected:
    Pointer<Discussion> discussion;
    Pointer<Name>       appointer;
    Pointer<Name>       appointee;
+   Pointer<Session>    appointee_session; // Session appointed.
 public:
    AppointNotify(Discussion *d, Session *s1, Session *s2, time_t when = 0);
 
@@ -253,6 +257,7 @@ protected:
    Pointer<Discussion> discussion;
    Pointer<Name>       unappointer;
    Pointer<Name>       unappointee;
+   Pointer<Session>    unappointee_session; // Session unappointed.
 public:
    UnappointNotify(Discussion *d, Session *s1, Session *s2, time_t when = 0);
 
