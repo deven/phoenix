@@ -18,7 +18,7 @@ void Telnet::LogCaller()        // Log calling host and port.
 
    if (!getpeername(fd, (struct sockaddr *) &saddr, &saddrlen)) {
       Log("Accepted connection on fd #%d from %s port %d.", fd,
-          inet_ntoa(saddr.sin_addr), saddr.sin_port);
+          inet_ntoa(saddr.sin_addr), ntohs(saddr.sin_port));
    } else {
       warn("Telnet::LogCaller(): getpeername()");
    }
