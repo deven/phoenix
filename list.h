@@ -65,7 +65,7 @@ public:
 template <class Type>
 boolean List<Type>::In(Type *ptr) {
    ListIter<Type> i(this);
-   while (i++) if (i == ptr) return true;
+   while (++i) if (i == ptr) return true;
    return false;
 }
 
