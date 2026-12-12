@@ -74,7 +74,7 @@ String::String(int n)
 String::String(unsigned int n)
 {
    str = new char[NumberLength];
-   ::sprintf(str, "%ud", n);
+   ::sprintf(str, "%u", n);
    len   = strlen(str);
    extra = NumberLength - len - 1;
 }
@@ -90,7 +90,7 @@ String::String(long n)
 String::String(unsigned long n)
 {
    str = new char[NumberLength];
-   ::sprintf(str, "%lud", n);
+   ::sprintf(str, "%lu", n);
    len   = strlen(str);
    extra = NumberLength - len - 1;
 }
@@ -166,7 +166,7 @@ String &String::operator =(unsigned int n)
       str   = new char[NumberLength];
       extra = NumberLength - 1;
    }
-   ::sprintf(str, "%ud", n);
+   ::sprintf(str, "%u", n);
    len    = strlen(str);
    extra -= len;
    return *this;
@@ -196,7 +196,7 @@ String &String::operator =(unsigned long n)
       str   = new char[NumberLength];
       extra = NumberLength - 1;
    }
-   ::sprintf(str, "%lud", n);
+   ::sprintf(str, "%lu", n);
    len    = strlen(str);
    extra -= len;
    return *this;
@@ -498,6 +498,12 @@ String &String::vsprintf(const char *format, va_list ap)
             }
          }
 
+         // Stop if the format string ends in the middle of the escape.
+         if (!*p) {
+            append("<ERROR: incomplete escape %>");
+            break;
+         }
+
          // Check type of format % escape.
          switch (*p) {
          case 'c':
@@ -512,16 +518,18 @@ String &String::vsprintf(const char *format, va_list ap)
          case 'd':
             // Numeric (%d) escape.  (Ignores precision.)
             tmp = va_arg(ap, int);
-            if (left_justify) append(tmp);
+            s   = tmp;
+            if (left_justify) append(s);
             if (width_specified && width > tmp.length()) {
                width -= tmp.length();
                if (zero_padding && !left_justify) {
+                  if (*s == '-') append(*s++); // Sign goes before padding.
                   while (width-- > 0) append('0');
                } else {
                   while (width-- > 0) append(' ');
                }
             }
-            if (!left_justify) append(tmp);
+            if (!left_justify) append(s);
             break;
          case 's':
             // String (%s) escape.  (Uses precision to limit string length.)
