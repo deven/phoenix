@@ -104,7 +104,14 @@ void Discussion::Permit(Session *session, char *args) {
    Name        *n;
 
    if (IsCreator(session) || IsModerator(session)) {
-      while ((user = getword(args, Comma))) {
+      // Parse names the same way as /send, and process each name.
+      String names;
+      char  *next;
+      ParseSendlist(args, names);
+      for (user = names; user; user = next) {
+         if ((next = strchr(user, Separator))) *next++ = 0;
+         trim(user);
+         if (!*user) continue;  // Skip empty names.
          matches.Reset();       // Only use matches for this name.
          if (match(user, "others", 6)) {
             if (Public) {
@@ -165,7 +172,14 @@ void Discussion::Depermit(Session *session, char *args) {
    Name        *n;
 
    if (IsCreator(session) || IsModerator(session)) {
-      while ((user = getword(args, Comma))) {
+      // Parse names the same way as /send, and process each name.
+      String names;
+      char  *next;
+      ParseSendlist(args, names);
+      for (user = names; user; user = next) {
+         if ((next = strchr(user, Separator))) *next++ = 0;
+         trim(user);
+         if (!*user) continue;  // Skip empty names.
          matches.Reset();       // Only use matches for this name.
          if (match(user, "others", 6)) {
             if (Public) {
@@ -244,7 +258,14 @@ void Discussion::Appoint(Session *session, char *args) {
    char        *user;
 
    if (IsCreator(session) || IsModerator(session) || session->priv >= 50) {
-      while ((user = getword(args, Comma))) {
+      // Parse names the same way as /send, and process each name.
+      String names;
+      char  *next;
+      ParseSendlist(args, names);
+      for (user = names; user; user = next) {
+         if ((next = strchr(user, Separator))) *next++ = 0;
+         trim(user);
+         if (!*user) continue;  // Skip empty names.
          matches.Reset();       // Only use matches for this name.
          if ((s = session->FindSession(user, matches))) {
             if (IsModerator(s)) {
@@ -272,7 +293,14 @@ void Discussion::Unappoint(Session *session, char *args) {
    Name        *n;
 
    if (IsCreator(session) || IsModerator(session)) {
-      while ((user = getword(args, Comma))) {
+      // Parse names the same way as /send, and process each name.
+      String names;
+      char  *next;
+      ParseSendlist(args, names);
+      for (user = names; user; user = next) {
+         if ((next = strchr(user, Separator))) *next++ = 0;
+         trim(user);
+         if (!*user) continue;  // Skip empty names.
          matches.Reset();       // Only use matches for this name.
          if ((s = session->FindSession(user, matches))) {
             if ((n = IsModerator(s))) {

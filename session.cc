@@ -977,7 +977,12 @@ void Session::DoNuke(char *args)    // Do !nuke command.
 
    if (!(drain = boolean(*args != '!'))) args++;
 
-   if ((session = FindSession(args, matches))) {
+   // Parse name the same way as /send.
+   String target;
+   ParseSendlist(args, target);
+   target.trim();
+
+   if ((session = FindSession(target, matches))) {
       // Nuke target session.  // XXX Should require confirmation!
       if (drain) {
          print("\"%s\" has been nuked.\n", ~session->name);
@@ -1002,7 +1007,7 @@ void Session::DoNuke(char *args)    // Do !nuke command.
       }
    } else {
       output("\a\a");
-      SessionMatches(args, matches);
+      SessionMatches(target, matches);
    }
 }
 
@@ -1289,7 +1294,7 @@ boolean Session::GetWhoSet(char *args, Set<Session> &who, String &errors,
             attached = true;
          } else {
             if (send) send.append(Separator);
-            send.append(args);
+            ParseSendlist(args, send); // Parse names the same way as /send.
             break;
          }
       }
@@ -1627,7 +1632,10 @@ void Session::DoIdle(char *args)    // Do /idle command.
 
 void Session::DoWhat(char *args)    // Do /what command.
 {
-   Pointer<Sendlist> sendlist(new Sendlist(*this, args, true, false, true));
+   String slist;
+   ParseSendlist(args, slist);  // Parse names the same way as /send.
+
+   Pointer<Sendlist> sendlist(new Sendlist(*this, slist, true, false, true));
    String            tmp;
    Timestamp         now;
    int               idle, days, hours, minutes;
@@ -1753,44 +1761,6 @@ void Session::DoSignal(char *args)  // Do /signal command.
          print("Signals are %s for public messages and %s for private "
                "messages.\n", SignalPublic ? "on" : "off",
                SignalPrivate ? "on" : "off");
-      }
-   }
-}
-
-// Convert a typed sendlist to internal form, handling backslashes, quotes,
-// underscores and commas.
-static void ParseSendlist(const char *args, String &slist)
-{
-   const char *p;
-
-   for (p = args; *p; p++) {
-      switch (*p) {
-      case Backslash:
-         if (p[1]) p++;
-         slist.append(*p);
-         break;
-      case Quote:
-         while (*++p) {
-            if (*p == Quote) {
-               break;
-            } else if (*p == Backslash) {
-               if (!*++p) break;
-               slist.append(*p);
-            } else {
-               slist.append(*p);
-            }
-         }
-         if (!*p) p--;       // Don't skip past the end of an unterminated
-         break;              // quote.
-      case Underscore:
-         slist.append(UnquotedUnderscore);
-         break;
-      case Comma:
-         slist.append(Separator);
-         break;
-      default:
-         slist.append(*p);
-         break;
       }
    }
 }

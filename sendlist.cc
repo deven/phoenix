@@ -9,6 +9,44 @@
 
 #include "phoenix.h"
 
+// Convert a typed sendlist to internal form, handling backslashes, quotes,
+// underscores and commas.
+void ParseSendlist(const char *args, String &slist)
+{
+   const char *p;
+
+   for (p = args; *p; p++) {
+      switch (*p) {
+      case Backslash:
+         if (p[1]) p++;
+         slist.append(*p);
+         break;
+      case Quote:
+         while (*++p) {
+            if (*p == Quote) {
+               break;
+            } else if (*p == Backslash) {
+               if (!*++p) break;
+               slist.append(*p);
+            } else {
+               slist.append(*p);
+            }
+         }
+         if (!*p) p--;       // Don't skip past the end of an unterminated
+         break;              // quote.
+      case Underscore:
+         slist.append(UnquotedUnderscore);
+         break;
+      case Comma:
+         slist.append(Separator);
+         break;
+      default:
+         slist.append(*p);
+         break;
+      }
+   }
+}
+
 Sendlist::Sendlist(Session &session, char *sendlist, boolean multi,
                    boolean do_sessions, boolean do_discussions)
 {
@@ -23,8 +61,9 @@ Sendlist &Sendlist::set(Session &sender, char *sendlist, boolean multi,
    Set<Session>    sessionmatches;
    Set<Discussion> discussionmatches;
    List<StringObj> nonmatches;
-   char           *start;
+   char           *start, *end;
    char           *separator;
+   char            saved;
 
    if (typed == sendlist) return *this; // Return if sendlist unchanged.
 
@@ -41,7 +80,17 @@ Sendlist &Sendlist::set(Session &sender, char *sendlist, boolean multi,
       discussionmatches.Reset();
       separator = strchr(start, Separator);
       if (separator) *separator = 0;
-      if (sender.FindSendable(start, session, sessionmatches, discussion,
+
+      // Ignore whitespace around names, and skip empty names.
+      while (*start && isspace(*start)) start++;
+      end = start + strlen(start);
+      while (end > start && isspace(end[-1])) end--;
+      saved = *end;
+      *end  = 0;
+
+      if (!*start) {
+         // Skip empty name.
+      } else if (sender.FindSendable(start, session, sessionmatches, discussion,
                               discussionmatches, boolean(!multi), false,
                               boolean(do_sessions), boolean(do_discussions))) {
          if (session) sessions.Add(session);
@@ -103,6 +152,7 @@ Sendlist &Sendlist::set(Session &sender, char *sendlist, boolean multi,
             if (!nonmatch) nonmatches.AddTail(new StringObj(tmp));
          }
       }
+      *end = saved;
       if (separator) {
          *separator = Separator;
          start      = separator + 1;

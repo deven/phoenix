@@ -11,6 +11,9 @@
 #ifndef _SENDLIST_H
 #define _SENDLIST_H 1
 
+// Convert a typed sendlist to internal form.
+void ParseSendlist(const char *args, String &slist);
+
 class Sendlist: public Object {
 public:
    String          errors;
