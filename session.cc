@@ -1209,7 +1209,7 @@ boolean Session::GetWhoSet(char *args, Set<Session> &who, String &errors,
    Timestamp now;
    char     *mark;
    int       idle;
-   int       count, lastcount = 0;
+   int       count;
    boolean   here, away, busy, gone, attached, detached, active, inactive,
       doidle, unidle, privileged, guests, everyone;
 
@@ -1222,39 +1222,58 @@ boolean Session::GetWhoSet(char *args, Set<Session> &who, String &errors,
       return true;
    }
 
-   if ((everyone = boolean(!*args))) lastcount = 1;
+   everyone = boolean(!*args);
    here = away = busy = gone = attached = detached = active = inactive =
       doidle = unidle = privileged = guests = false;
    while (*args) {
       mark = strchr(args, Comma);
       if (mark) *mark = 0;
-      here       = boolean(here || match(args, "here", 4));
-      away       = boolean(away || match(args, "away", 4));
-      busy       = boolean(busy || match(args, "busy", 4));
-      gone       = boolean(gone || match(args, "gone", 4));
-      attached   = boolean(attached || match(args, "attached", 8));
-      detached   = boolean(detached || match(args, "detached", 8));
-      active     = boolean(active || match(args, "active", 6));
-      inactive   = boolean(inactive || match(args, "inactive", 8));
-      doidle     = boolean(doidle || match(args, "idle", 4));
-      unidle     = boolean(unidle || match(args, "unidle", 6));
-      privileged = boolean(privileged || match(args, "privileged", 10));
-      guests     = boolean(guests || match(args, "guests", 6));
-      everyone   = boolean(everyone || match(args, "everyone", 8));
-      if (match(args, "all", 3)) {
-         active   = true;
-         attached = true;
+
+      // Check for categorical keywords (which may be separated by spaces);
+      // anything else is treated as a name, up to the next comma.
+      while (*args) {
+         while (*args && isspace(*args)) args++; // Skip leading whitespace.
+         if (!*args) break;
+
+         if (match(args, "here", 4)) {
+            here = true;
+         } else if (match(args, "away", 4)) {
+            away = true;
+         } else if (match(args, "busy", 4)) {
+            busy = true;
+         } else if (match(args, "gone", 4)) {
+            gone = true;
+         } else if (match(args, "attached", 8)) {
+            attached = true;
+         } else if (match(args, "detached", 8)) {
+            detached = true;
+         } else if (match(args, "active", 6)) {
+            active = true;
+         } else if (match(args, "inactive", 8)) {
+            inactive = true;
+         } else if (match(args, "idle", 4)) {
+            doidle = true;
+         } else if (match(args, "unidle", 6)) {
+            unidle = true;
+         } else if (match(args, "privileged", 10)) {
+            privileged = true;
+         } else if (match(args, "guests", 6)) {
+            guests = true;
+         } else if (match(args, "everyone", 8)) {
+            everyone = true;
+         } else if (match(args, "all", 3)) {
+            active   = true;
+            attached = true;
+         } else {
+            if (send) send.append(Separator);
+            send.append(args);
+            break;
+         }
       }
-      count = here + away + busy + gone + attached + detached + active +
-         inactive + doidle + unidle + privileged + guests + everyone;
-      if (count == lastcount) {
-         if (send) send.append(Separator);
-         send.append(args);
-         args = strchr(args, 0);
-      }
-      lastcount = count;
-      if (mark) args = mark + 1;
+      args = mark ? mark + 1 : strchr(args, 0);
    }
+   count = here + away + busy + gone + attached + detached + active +
+      inactive + doidle + unidle + privileged + guests + everyone;
 
    Pointer<Sendlist> sendlist(new Sendlist(*this, send, true));
    sendlist->Expand(who, NULL);
@@ -1283,7 +1302,7 @@ boolean Session::GetWhoSet(char *args, Set<Session> &who, String &errors,
    }
 
    if (!who.Count()) {
-      if (lastcount) {
+      if (count) {
          boolean flag = false;
          String  last;
 
@@ -1315,7 +1334,7 @@ boolean Session::GetWhoSet(char *args, Set<Session> &who, String &errors,
 
    errors = sendlist->errors;
 
-   if (lastcount) {
+   if (count) {
       if (sessions.Count() - who.Count() == 1) {
          msg = "(There is 1 other person signed on.)\n";
       } else if (sessions.Count() > who.Count()) {
