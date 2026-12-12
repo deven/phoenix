@@ -127,8 +127,23 @@ void crash(const char *format, ...)     // XXX print error message and crash
    exit(-1);
 }
 
+// Signal received by quit(), if any.
+static volatile sig_atomic_t QuitSignal = 0;
+
+// Since it's unsafe to do anything more in a signal handler, just save the
+// signal number for HandleQuitSignal() to handle in the main loop.
 void quit(int sig)                // received SIGQUIT or SIGTERM
 {
+   QuitSignal = sig;
+}
+
+void HandleQuitSignal()           // Handle SIGQUIT or SIGTERM, if received.
+{
+   int sig = QuitSignal;
+
+   if (!sig) return;
+   QuitSignal = 0;
+
    if (Shutdown) {
       Log("Additional shutdown signal %d received.", sig);
    } else {
@@ -323,8 +338,19 @@ int main(int argc, char **argv)   // main program
    signal(SIGQUIT, quit);
    signal(SIGTERM, quit);
 
+#ifdef HAVE_PSELECT
+   // Block SIGQUIT and SIGTERM, except while waiting in FDTable::Select(),
+   // so they can't be missed between HandleQuitSignal() and pselect().
+   sigset_t signals;
+   sigemptyset(&signals);
+   sigaddset(&signals, SIGQUIT);
+   sigaddset(&signals, SIGTERM);
+   sigprocmask(SIG_BLOCK, &signals, NULL);
+#endif
+
    // Main loop.
    while(1) {
+      HandleQuitSignal();
       Session::CheckShutdown();
       FD::Select(events.Execute());
    }

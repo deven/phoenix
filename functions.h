@@ -29,6 +29,7 @@ void  warn        (const char *format, ...) PRINTF_FORMAT(1, 2);
 void  error       (const char *format, ...) PRINTF_FORMAT(1, 2);
 void  crash       (const char *format, ...) PRINTF_FORMAT(1, 2);
 void  quit        (int);
+void  HandleQuitSignal();
 int   SystemUptime();                   // Get system uptime, if available.
 void  trim        (char *&input);
 char *getword     (char *&input, char separator = 0);

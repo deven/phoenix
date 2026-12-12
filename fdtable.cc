@@ -81,7 +81,26 @@ void FDTable::Select(struct timeval *timeout)
    fd_set wfds  = writefds;             // copy of writefds to pass to select()
    int    found;                        // number of file descriptors found
 
+#ifdef HAVE_PSELECT
+   struct timespec  ts;                 // timeout to pass to pselect()
+   struct timespec *tsp = NULL;         // pointer to timeout, if any
+   sigset_t         mask;               // signal mask to use while waiting
+
+   if (timeout) {
+      ts.tv_sec  = timeout->tv_sec;
+      ts.tv_nsec = timeout->tv_usec * 1000;
+      tsp        = &ts;
+   }
+
+   // Allow SIGQUIT and SIGTERM only while waiting.  (See main().)
+   sigprocmask(SIG_BLOCK, NULL, &mask);
+   sigdelset(&mask, SIGQUIT);
+   sigdelset(&mask, SIGTERM);
+
+   found = pselect(used, &rfds, &wfds, 0, tsp, &mask);
+#else
    found = select(used, &rfds, &wfds, 0, timeout);
+#endif
 
    if (found == -1) {
       if (errno == EINTR) return;

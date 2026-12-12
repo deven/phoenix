@@ -65,6 +65,15 @@ void RestartEvent::RestartServer()
    if (logfile) fclose(logfile);
    FD::CloseAll();
 
+#ifdef HAVE_PSELECT
+   // Unblock SIGQUIT and SIGTERM for the new server process.  (See main().)
+   sigset_t signals;
+   sigemptyset(&signals);
+   sigaddset(&signals, SIGQUIT);
+   sigaddset(&signals, SIGTERM);
+   sigprocmask(SIG_UNBLOCK, &signals, NULL);
+#endif
+
    // Restart server with the same port and debug mode.
    char port[16];
    snprintf(port, sizeof(port), "%d", ServerPort);
