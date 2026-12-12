@@ -143,6 +143,7 @@ int List<Type>::PriorityEnqueue(Type *ptr, int (*compare)(Type *, Type *)) {
          node->next       = scan;
          node->prev->next = node;
          node->next->prev = node;
+         count++;
          return pos;
       }
    }
