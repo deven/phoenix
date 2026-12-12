@@ -523,9 +523,11 @@ void Telnet::Close(boolean drain) // Close telnet connection.
 
 void Telnet::Closed()           // Connection is closed.
 {
-   // Cancel login timeout, if any.
+   // Cancel login and close timeouts, if any.
    if (LoginTimeout) events.Dequeue(LoginTimeout);
    LoginTimeout = 0;
+   if (CloseTimeout) events.Dequeue(CloseTimeout);
+   CloseTimeout = 0;
 
    // Detach associated session.
    if (session) session->Detach(this, boolean(closing));
@@ -2157,6 +2159,13 @@ void Telnet::OutputReady()      // Telnet stream can output data.
    if (closing && !outstanding) {
       Closed();
       return;
+   }
+
+   // If closing, only TIMING-MARK replies are still awaited.  Don't wait for
+   // them forever, since raw TCP clients never reply.
+   if (closing && !CloseTimeout) {
+      CloseTimeout = new CloseTimeoutEvent(this, CloseTimeoutTime);
+      events.Enqueue(CloseTimeout);
    }
 
    // We are NOT going to do the Go Ahead thing, it isn't worth the problems.

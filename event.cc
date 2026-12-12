@@ -103,3 +103,9 @@ boolean LoginTimeoutEvent::Execute()
    telnet->Close();
    return false;
 }
+
+boolean CloseTimeoutEvent::Execute()
+{
+   telnet->Closed();            // Stop waiting for TIMING-MARK replies.
+   return false;
+}
