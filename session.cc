@@ -816,6 +816,11 @@ void Session::SetIdle(char *args)   // Set idle time.
          }
          while (*args && isspace(*args)) args++;
       }
+      if (*args) {              // Anything else is an error.
+         output("Syntax error in time specification.  Format: <d>d<hh>:<mm>"
+                "\n");
+         return;
+      }
       minutes = num;
       num = now - ((days * 24 + hours) * 60 + minutes) * 60;
    } else {
