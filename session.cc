@@ -1028,13 +1028,15 @@ void Session::DoNuke(char *args)    // Do !nuke command.
 
       if (session->telnet) {
          Pointer<Telnet> telnet(session->telnet);
-         session->telnet = NULL;
          Log("%s (%s) on fd %d has been nuked by %s (%s).", ~session->name,
              ~session->user->user, telnet->fd, ~name, ~user->user);
          telnet->UndrawInput();
          telnet->print("\a\a\a*** You have been nuked by %s%s. ***\n", ~name,
                        ~blurb);
          telnet->RedrawInput();
+         // Detach the session (unintentionally), notifying others, or close
+         // the session if it can't be detached, then close the connection.
+         session->Detach(telnet, false);
          telnet->Close(drain);
       } else {
          Log("%s (%s), detached, has been nuked by %s (%s).", ~session->name,
