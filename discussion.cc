@@ -103,6 +103,7 @@ void Discussion::Permit(Session *session, char *args) {
 
    if (IsCreator(session) || IsModerator(session)) {
       while ((user = getword(args, Comma))) {
+         matches.Reset();       // Only use matches for this name.
          if (match(user, "others", 6)) {
             if (Public) {
                session->print("Discussion %s is already public.\n", ~name);
@@ -163,6 +164,7 @@ void Discussion::Depermit(Session *session, char *args) {
 
    if (IsCreator(session) || IsModerator(session)) {
       while ((user = getword(args, Comma))) {
+         matches.Reset();       // Only use matches for this name.
          if (match(user, "others", 6)) {
             if (Public) {
                Public = false;
@@ -239,6 +241,7 @@ void Discussion::Appoint(Session *session, char *args) {
 
    if (IsCreator(session) || IsModerator(session) || session->priv >= 50) {
       while ((user = getword(args, Comma))) {
+         matches.Reset();       // Only use matches for this name.
          if ((s = session->FindSession(user, matches))) {
             if (IsModerator(s)) {
                session->print("%s is already a moderator of discussion %s.\n",
@@ -266,6 +269,7 @@ void Discussion::Unappoint(Session *session, char *args) {
 
    if (IsCreator(session) || IsModerator(session)) {
       while ((user = getword(args, Comma))) {
+         matches.Reset();       // Only use matches for this name.
          if ((s = session->FindSession(user, matches))) {
             if ((n = IsModerator(s))) {
                moderators.Remove(n);
