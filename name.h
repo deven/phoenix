@@ -15,14 +15,16 @@ class Name: public Object {
 public:
    Pointer<User>    user;       // User owning this session.
    unsigned long    session_id; // ID of session this name refers to.
+   boolean          reserved;   // Is this one of the user's reserved names?
    String           name;       // Current name (pseudo) for this session.
    String           blurb;      // Current blurb for this session.
 
    // constructor
    Name(Session *s, String &n, String &b);
 
-   // Check if this name refers to the same user (registered users) or the
-   // same session (guests) as the given session, regardless of renaming.
+   // Check if this name refers to the same session as the given session
+   // (regardless of renaming), or to another session of the same user under
+   // the same reserved name.
    boolean Matches(Session *s);
 };
 

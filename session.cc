@@ -15,16 +15,25 @@ List<Discussion> Session::discussions;
 Hash             Session::defaults;
 
 Name::Name(Session *s, String &n, String &b): user(s->user),
-           session_id(s->id), name(n), blurb(b) { }
+           session_id(s->id), name(n), blurb(b)
+{
+   User *u;
+
+   reserved = boolean(user && user->FindReserved(~n, u) && user == u);
+}
 
 boolean Name::Matches(Session *s) // Check if name refers to same user.
 {
-   // Registered users are identified by account, guests by session.
-   if (user && strcasecmp(~user->user, "guest")) {
-      return boolean(user == s->user);
-   } else {
-      return boolean(session_id == s->id);
-   }
+   // A name always refers to its own session, even after renaming.
+   if (session_id == s->id) return true;
+
+   // One of a user's reserved names also refers to the user's other sessions
+   // while they are using the same reserved name.  (Not other names, even if
+   // also reserved by the user, since that would reveal which names belong to
+   // the same user.  Guests have no reserved names.)
+   return boolean(reserved && user == s->user && s->name_obj &&
+                  s->name_obj->reserved && !strcasecmp(~name,
+                                                       ~s->name_obj->name));
 }
 
 Session::Session(Telnet *t)     // constructor
