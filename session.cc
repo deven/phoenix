@@ -1759,17 +1759,18 @@ void Session::DoSend(char *args)    // Do /send command.
             slist.append(*p);
             break;
          case Quote:
-            while (*p) {
+            while (*++p) {
                if (*p == Quote) {
                   break;
                } else if (*p == Backslash) {
-                  if (*++p) slist.append(*p);
+                  if (!*++p) break;
+                  slist.append(*p);
                } else {
                   slist.append(*p);
                }
-               p++;
             }
-            break;
+            if (!*p) p--;       // Don't skip past the end of an unterminated
+            break;              // quote.
          case Underscore:
             slist.append(UnquotedUnderscore);
             break;
