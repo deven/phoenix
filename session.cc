@@ -489,6 +489,12 @@ boolean Session::CheckNameAvailability(const char *name, boolean double_check,
       return false;
    }
 
+   if (!strcasecmp(name, "A")) {
+      output("\"A\" is a reserved discussion name.  Choose another name.\n");
+      SetInputFunction(&Session::EnteredName, "Enter name: "); // Name prompt.
+      return false;
+   }
+
    if ((reserved = user->FindReserved(name, u)) && user != u) {
       telnet->print("\"%s\" is%s a reserved name.  Choose another.\n",
          reserved, double_check ? " now" : "");
@@ -602,7 +608,7 @@ void Session::EnteredBlurb(char *input) // Process blurb prompt response.
 
    // Make sure discussion A exists.
    if (!FindSendable("A", session, sessionmatches, discussion,
-                     discussionmatches, false, true)) {
+                     discussionmatches, false, true, false, true)) {
       // Silently create the discussion, with logging. (no creator)
       discussion = new Discussion(NULL, "A", "General Discussion", true);
       discussions.AddHead(discussion);
@@ -2052,6 +2058,10 @@ void Session::DoRename(char *args)  // Do /rename command.
    }
    if (match(args, "me")) {
       output("The keyword \"me\" is reserved.  (name unchanged)\n");
+      return;
+   }
+   if (match(args, "A")) {
+      output("\"A\" is a reserved discussion name.  (name unchanged)\n");
       return;
    }
    if ((reserved = user->FindReserved(args, u)) && user != u) {
