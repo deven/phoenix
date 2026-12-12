@@ -67,8 +67,12 @@ void User::UpdateAll()          // Update all user entries from password file.
    FILE *pw = fopen("passwd", "r");
    if (pw) {
       while (fgets(buf, BufSize, pw)) {
-         if (buf[0] == '#') continue;
-         p        = username = buf;
+         // Read the rest of the line, if it didn't fit in the buffer.
+         String line(buf);
+         while (!strchr(buf, '\n') && fgets(buf, BufSize, pw)) line.append(buf);
+
+         p        = username = line;
+         if (*username == '#') continue;
          password = names    = priv = NULL;
          while (*p) if (*p == ':') { *p++ = 0; password = p; break; } else p++;
          while (*p) if (*p == ':') { *p++ = 0; names = p; break; } else p++;
