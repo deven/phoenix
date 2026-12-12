@@ -2201,6 +2201,17 @@ void Session::DoOops(char *args)    // Do /oops command.
 
       Pointer<Sendlist> sendlist(new Sendlist(*this, slist));
       String            text = last_message->text;
+      Set<Session>      recipients;
+
+      // Don't send the /oops text unless the message can be resent.
+      if (!sendlist->Expand(recipients, this)) {
+         if (sendlist->errors) {
+            output("\a\a");
+            output(~sendlist->errors);
+         }
+         output("(message not sent)\n");
+         return;
+      }
 
       SendMessage(last_message->to, oops_text);
       SendMessage(sendlist, text);
