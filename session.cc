@@ -2469,14 +2469,15 @@ char *message_start(char *line, String &sendlist,
       // Only compare initial non-whitespace characters.
       for (i = 0; line[i]; i++) if (isspace(line[i])) break;
 
-      // Just special-case a few smileys...
-      if (!strncmp(line, ":-)", i) || !strncmp(line, ":-(", i) ||
-          !strncmp(line, ":-P", i) || !strncmp(line, ";-)", i) ||
-          !strncmp(line, ":_)", i) || !strncmp(line, ":_(", i) ||
-          !strncmp(line, ":)",  i) || !strncmp(line, ":(",  i) ||
-          !strncmp(line, ":P",  i) || !strncmp(line, ";)",  i)) {
-         sendlist = "default";
-         return line;
+      // Just special-case a few smileys... (The smiley must match exactly.)
+      static const char *smileys[] = {
+         ":-)", ":-(", ":-P", ";-)", ":_)", ":_(", ":)", ":(", ":P", ";)", NULL
+      };
+      for (const char **smiley = smileys; *smiley; smiley++) {
+         if (i == (int) strlen(*smiley) && !strncmp(line, *smiley, i)) {
+            sendlist = "default";
+            return line;
+         }
       }
    }
 
