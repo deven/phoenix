@@ -2570,7 +2570,8 @@ must be prefixed with a dollar sign.  (e.g. \"idle\" is a system variable\n\
 with a predefined purpose, and \"$idle\" is a user variable with no such\n\
 predefined purpose.)\n\n\
 Known system variables:\n\n\
-   uptime   idle     time_format\n");
+   uptime   idle     time_format\n\
+   width    height   echo\n");
       }
    } else if (match(args, "/display", 2) || match(args, "display")) {
       if (match(args, "uptime")) {
@@ -2595,7 +2596,8 @@ user variables must be prefixed with a dollar sign.  (e.g. \"idle\" is a\n\
 system variable with a predefined purpose, and \"$idle\" is a user variable\n\
 with no such predefined purpose.)\n\n\
 Known system variables:\n\n\
-   uptime   idle     time_format\n");
+   uptime   idle     time_format\n\
+   width    height   echo     version\n");
       }
    } else if (match(args, "/also", 3) || match(args, "also")) {
       output("\

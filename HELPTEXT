@@ -256,6 +256,7 @@ predefined purpose.)
 Known system variables:
 
    uptime   idle     time_format
+   width    height   echo
 [/set uptime,set uptime]
 Server uptime is a readonly system variable and cannot be set.
 [/set idle,set idle]
@@ -285,6 +286,7 @@ with no such predefined purpose.)
 Known system variables:
 
    uptime   idle     time_format
+   width    height   echo     version
 [/display uptime,display uptime]
 The "/display uptime" command will display how long the server has been
 running, and may also display how long the machine has been running.
