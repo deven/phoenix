@@ -267,30 +267,27 @@ template <class Type>
 void ListIter<Type>::Remove() {
    if (!ptr) return;
 
-   if (!ptr->prev) {
-      list->RemHead();
-      return;
-   }
-
-   if (!ptr->next) {
-      list->RemTail();
-      return;
-   }
-
+   // Move back to the node the iterator came from, so that continuing in the
+   // same direction will reach the node after the removed node.
    Pointer<NodeType> node(ptr);
-   ptr = last;
-   if (ptr == node->prev) {
-      last = node->prev;
-   } else if (ptr == node->next) {
-      last = node->next;
+   if (last == node->prev) {
+      ptr = node->prev;         // Iterating forward.
+   } else if (last == node->next) {
+      ptr = node->next;         // Iterating backward.
    } else {
-      last = NULL;
+      ptr = NULL;
    }
-   list->count--;
-   node->prev->next = node->next;
-   node->next->prev = node->prev;
-   node->next       = node->prev = NULL;
-   return;
+
+   if (!node->prev) {
+      list->RemHead();
+   } else if (!node->next) {
+      list->RemTail();
+   } else {
+      list->count--;
+      node->prev->next = node->next;
+      node->next->prev = node->prev;
+      node->next       = node->prev = NULL;
+   }
 }
 
 template <class Type>
