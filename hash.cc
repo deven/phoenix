@@ -36,7 +36,7 @@ void Hash::Store(const char *key, const char *value)
    bucket[hash] = entry;
    count++;
    while (entry->next) {
-      if (entry->key == key) {
+      if (entry->next->key == key) {
          entry->next = entry->next->next;
          count--;
          return;
