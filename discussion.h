@@ -33,6 +33,7 @@ public:
    boolean IsCreator  (Session *session);
    Name   *IsModerator(Session *session);
    boolean Permitted  (Session *session);
+   void    RemoveMember(Session *session, Session *s);
    void    EnqueueOthers(OutputObj *out, Session *sender);
    void    Destroy    (Session *session);
    void    Join       (Session *session);

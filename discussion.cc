@@ -165,6 +165,15 @@ void Discussion::Permit(Session *session, char *args) {
    }
 }
 
+// Remove a depermitted member, notifying the members (including the removed
+// member).
+void Discussion::RemoveMember(Session *session, Session *s) {
+   EnqueueOthers(new DepermitNotify(this, session, false, s), session);
+   members.Remove(s);
+   session->print("You have depermitted and removed %s from discussion %s.\n",
+                  ~s->name, ~name);
+}
+
 void Discussion::Depermit(Session *session, char *args) {
    Set<Session> matches;
    Session     *s;
@@ -193,21 +202,21 @@ void Discussion::Depermit(Session *session, char *args) {
             }
          } else {
             if ((s = session->FindSession(user, matches))) {
+               // (A session may be denied already, but still be a member,
+               // if another session for the same user was depermitted.)
                if (Public) {
                   if ((n = Allowed(s))) allowed.Remove(n);
                   if (Denied(s)) {
-                     session->print("%s is already depermitted from "
-                                    "discussion %s.\n", ~s->name, ~name);
+                     if (members.In(s)) {
+                        RemoveMember(session, s);
+                     } else {
+                        session->print("%s is already depermitted from "
+                                       "discussion %s.\n", ~s->name, ~name);
+                     }
                   } else {
                      denied.Add(s->name_obj);
                      if (members.In(s)) {
-                        // Notify members, including the removed member.
-                        EnqueueOthers(new DepermitNotify(this, session, false,
-                                                         s), session);
-                        members.Remove(s);
-                        session->print("You have depermitted and removed "
-                                       "%s from discussion %s.\n", ~s->name,
-                                       ~name);
+                        RemoveMember(session, s);
                      } else {
                         s->Enqueue(new DepermitNotify(this, session, false, 0));
                         session->print("You have depermitted %s from "
@@ -218,28 +227,30 @@ void Discussion::Depermit(Session *session, char *args) {
                   if ((n = Allowed(s))) {
                      allowed.Remove(n);
                      if (members.In(s)) {
-                        // Notify members, including the removed member.
-                        EnqueueOthers(new DepermitNotify(this, session, false,
-                                                         s), session);
-                        members.Remove(s);
-                        session->print("You have depermitted and removed "
-                                       "%s from discussion %s.\n", ~s->name,
-                                       ~name);
+                        RemoveMember(session, s);
                      } else {
                         s->Enqueue(new DepermitNotify(this, session, false, 0));
                         session->print("You have depermitted %s from "
                                        "discussion %s.\n", ~s->name, ~name);
                      }
                   } else if (Denied(s)) {
-                     session->print("%s is already explicitly depermitted "
-                                    "from private discussion %s.\n", ~s->name,
-                                    ~name);
+                     if (members.In(s)) {
+                        RemoveMember(session, s);
+                     } else {
+                        session->print("%s is already explicitly depermitted "
+                                       "from private discussion %s.\n",
+                                       ~s->name, ~name);
+                     }
                   } else {
                      denied.Add(s->name_obj);
-                     s->Enqueue(new DepermitNotify(this, session, true, 0));
-                     session->print("You have explicitly depermitted %s "
-                                    "from private discussion %s.\n", ~s->name,
-                                    ~name);
+                     if (members.In(s)) {
+                        RemoveMember(session, s);
+                     } else {
+                        s->Enqueue(new DepermitNotify(this, session, true, 0));
+                        session->print("You have explicitly depermitted %s "
+                                       "from private discussion %s.\n",
+                                       ~s->name, ~name);
+                     }
                   }
                }
             } else {
