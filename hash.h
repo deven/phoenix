@@ -57,7 +57,10 @@ public:
    Hash(): count(0) { }
 
    int        Count() { return count; }
-   void       Reset() { for (int i = 0; i < Size; i++) bucket[i] = 0; }
+   void       Reset() {
+      for (int i = 0; i < Size; i++) bucket[i] = 0;
+      count = 0;
+   }
    boolean    Known      (String &key)                { return Known(~key); }
    boolean    Known      (const char *key);
    void       Store      (String &key, String &value) { Store(~key, ~value); }
