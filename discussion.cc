@@ -22,23 +22,23 @@ Discussion::Discussion(Session *s, const char *Name, const char *Title, boolean 
 
 Name *Discussion::Allowed(Session *session) {
    SetIter<Name> name(allowed);
-   while (++name) if (!strcasecmp(~name->name, ~session->name)) return name;
+   while (++name) if (name->Matches(session)) return name;
    return NULL;
 }
 
 Name *Discussion::Denied(Session *session) {
    SetIter<Name> name(denied);
-   while (++name) if (!strcasecmp(~name->name, ~session->name)) return name;
+   while (++name) if (name->Matches(session)) return name;
    return NULL;
 }
 
 boolean Discussion::IsCreator(Session *session) {
-   return boolean(creator && !strcasecmp(~creator->name, ~session->name));
+   return boolean(creator && creator->Matches(session));
 }
 
 Name *Discussion::IsModerator(Session *session) {
    SetIter<Name> name(moderators);
-   while (++name) if (!strcasecmp(~name->name, ~session->name)) return name;
+   while (++name) if (name->Matches(session)) return name;
    return NULL;
 }
 

@@ -14,11 +14,16 @@
 class Name: public Object {
 public:
    Pointer<User>    user;       // User owning this session.
+   unsigned long    session_id; // ID of session this name refers to.
    String           name;       // Current name (pseudo) for this session.
    String           blurb;      // Current blurb for this session.
 
    // constructor
-   Name(String &n, String &b): name(n), blurb(b) { }
+   Name(Session *s, String &n, String &b);
+
+   // Check if this name refers to the same user (registered users) or the
+   // same session (guests) as the given session, regardless of renaming.
+   boolean Matches(Session *s);
 };
 
 #endif // name.h

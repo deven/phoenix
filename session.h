@@ -39,6 +39,7 @@ public:
    boolean           SignedOn;         // Session signed on?
    boolean           closing;          // Session closing?
    int               attempts;         // login attempts
+   unsigned long     id;               // unique session ID
    int               priv;             // current privilege level
    String            name;             // current user name (pseudo)
    String            blurb;            // current user blurb

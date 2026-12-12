@@ -14,9 +14,25 @@ List<Session>    Session::sessions;
 List<Discussion> Session::discussions;
 Hash             Session::defaults;
 
+Name::Name(Session *s, String &n, String &b): user(s->user),
+           session_id(s->id), name(n), blurb(b) { }
+
+boolean Name::Matches(Session *s) // Check if name refers to same user.
+{
+   // Registered users are identified by account, guests by session.
+   if (user && strcasecmp(~user->user, "guest")) {
+      return boolean(user == s->user);
+   } else {
+      return boolean(session_id == s->id);
+   }
+}
+
 Session::Session(Telnet *t)     // constructor
 {
    if (!defaults.Count()) init_defaults(); // Initialize defaults if not done.
+   static unsigned long last_id = 0;
+
+   id            = ++last_id;   // Assign unique session ID.
    telnet        = t;           // Save Telnet pointer.
    InputFunc     = NULL;        // No input function.
    lines         = NULL;        // No pending input lines.
@@ -845,7 +861,7 @@ void Session::SetBlurb(char *newblurb) // Set a new blurb.
    } else {
       blurb = "";
    }
-   name_obj = new Name(name, blurb);
+   name_obj = new Name(this, name, blurb);
 }
 
 void Session::DoRestart(char *args) // Do !restart command.
@@ -2102,7 +2118,7 @@ void Session::DoRename(char *args)  // Do /rename command.
    EnqueueOthers(new RenameNotify(name, args));
    print("You have changed your name to \"%s\".\n", args);
    name     = args;
-   name_obj = new Name(name, blurb);
+   name_obj = new Name(this, name, blurb);
 }
 
 void Session::DoAlso(char *args)    // Do /also command.
