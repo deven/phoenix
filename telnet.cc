@@ -341,8 +341,14 @@ void Telnet::Welcome()
              "the network.\n\n");
    }
 
-   // Warn if about to shut down!
-   if (Shutdown) output("*** This server is about to shut down! ***\n\n");
+   // Warn if about to shut down or restart!
+   if (Shutdown) {
+      if (Shutdown->Type() == Restart_Event) {
+         output("*** This server is about to restart! ***\n\n");
+      } else {
+         output("*** This server is about to shut down! ***\n\n");
+      }
+   }
 
    // Initialize user input processing function, send login prompt.
    if (session) session->InitInputFunction();
