@@ -1174,6 +1174,12 @@ void Session::DoDetach(char * /* args */) // Do /detach command.
    }
 }
 
+// Return n as a percentage of total, rounded to the nearest integer.
+static int Percentage(int n, int total)
+{
+   return (n * 200 + total) / (total * 2);
+}
+
 void Session::DoHowMany(char * /* args */) // Do /howmany command.
 {
    int here = 0, away = 0, busy = 0, gone = 0, attached = 0, detached = 0,
@@ -1206,11 +1212,10 @@ void Session::DoHowMany(char * /* args */) // Do /howmany command.
    output("\nActive Users:\n\n  \"Here\"     \"Away\"     \"Busy\"     "
           "\"Gone\"    Attached   Detached    Total\n");
    print(" %3d %3d%%   %3d %3d%%   %3d %3d%%   %3d %3d%%   %3d %3d%%   "
-         "%3d %3d%%   %3d 100%%\n", here, (here * 1000 + 5) / (total * 10),
-         away, (away * 1000 + 5) / (total * 10), busy, (busy * 1000 + 5) /
-         (total * 10), gone, (gone * 1000 + 5) / (total * 10), attached,
-         (attached * 1000 + 5) / (total * 10), detached,
-         (detached * 1000 + 5) / (total * 10), total);
+         "%3d %3d%%   %3d 100%%\n", here, Percentage(here, total), away,
+         Percentage(away, total), busy, Percentage(busy, total), gone,
+         Percentage(gone, total), attached, Percentage(attached, total),
+         detached, Percentage(detached, total), total);
    print("\nDiscussions in use: %d\n\n", discussions.Count());
 }
 
