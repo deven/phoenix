@@ -147,13 +147,15 @@ void Session::SaveInputLine(const char *line) // Save input line.
 // Set input function and prompt.
 void Session::SetInputFunction(InputFuncPtr input, const char *prompt)
 {
-   Pointer<Line> l;
+   Pointer<Session> self(this); // Don't delete session until finished.
+   Pointer<Line>    l;
    InputFunc = input;
 
-   if (prompt) telnet->Prompt(prompt);
+   if (prompt && telnet) telnet->Prompt(prompt);
 
-   // Process lines as long as we still have a defined input function.
-   while (InputFunc != NULL && lines) {
+   // Process lines as long as we still have a defined input function and
+   // the session is still connected.
+   while (InputFunc != NULL && lines && telnet) {
       l     = lines;
       lines = l->next;
       (this->*InputFunc)(l->line);
