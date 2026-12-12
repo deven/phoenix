@@ -2537,7 +2537,12 @@ void Session::DoMessage(char *line) // Do message send.
    boolean           is_explicit = false; // Assume implicit sendlist.
 
    line = message_start(line, send, last_explicit, is_explicit);
-   trim(line);
+
+   // Remove trailing whitespace.  (Only a single leading space is removed,
+   // by message_start().)
+   char *end = line + strlen(line);
+   while (end > line && isspace(end[-1])) end--;
+   *end = 0;
 
    // Use last sendlist if none specified.
    if (!send) {
