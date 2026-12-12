@@ -10,6 +10,7 @@
 #include "phoenix.h"
 
 List<User> User::users;
+List<User> User::removed;
 
 User::User(const char *login, const char *pass, const char *names, const char *bl, int p): user(login),
    password(pass), blurb(bl), priv(p)
@@ -45,7 +46,18 @@ User *User::GetUser(const char *login)
 User *User::Update(const char *login, const char *pass, const char *names, const char *defblurb, int p)
 {
    User *u = GetUser(login);
-   if (!u) u = new User(login, pass, names, defblurb, p);
+   if (!u) {
+      // Reuse the user object if the user was removed from the password file
+      // and then restored, so existing sessions still refer to the same user.
+      ListIter<User> r(removed);
+      while (++r) if (!strcasecmp(~r->user, login)) break;
+      if ((u = r)) {
+         users.AddTail(u);
+         removed.Remove(u);
+      } else {
+         u = new User(login, pass, names, defblurb, p);
+      }
+   }
    u->password = pass;
    u->SetReserved(names);
    u->blurb = defblurb;
@@ -94,7 +106,10 @@ void User::UpdateAll()          // Update all user entries from password file.
       ListIter<User> u(users);
       while (++u) if (!found.In(u)) gone.Add(u);
       SetIter<User> g(gone);
-      while (++g) users.Remove(g);
+      while (++g) {
+         removed.AddTail(g);
+         users.Remove(g);
+      }
 
       // Save modification time, unless the file could still be modified
       // again within the same second.

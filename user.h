@@ -14,6 +14,7 @@
 // Data about a particular user.
 class User: public Object {
    static List<User> users;         // List of users in system.
+   static List<User> removed;       // Users removed from password file.
 public:
    static const int BufSize = 1024; // size of password input buffer
    List<Session>    sessions;       // sessions for this user
