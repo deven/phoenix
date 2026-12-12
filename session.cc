@@ -2154,19 +2154,20 @@ void Session::DoRename(char *args)  // Do /rename command.
    Set<Discussion> discussionmatches;
    const char     *reserved;
 
+   trim(args);
    if (!*args) {
       output("Usage: /rename <name>\n");
       return;
    }
-   if (match(args, "me")) {
+   if (!strcasecmp(args, "me")) {
       output("The keyword \"me\" is reserved.  (name unchanged)\n");
       return;
    }
-   if (match(args, "default")) {
+   if (!strcasecmp(args, "default")) {
       output("The keyword \"default\" is reserved.  (name unchanged)\n");
       return;
    }
-   if (match(args, "A")) {
+   if (!strcasecmp(args, "A")) {
       output("\"A\" is a reserved discussion name.  (name unchanged)\n");
       return;
    }
