@@ -23,6 +23,7 @@ public:
    FDTable();                          // constructor
    ~FDTable();                         // destructor
 
+   int Size() { return size; }         // Size of file descriptor table.
    void OpenListen(int port);          // Open a listening port.
    void OpenTelnet(int lfd);           // Open a telnet connection.
    Pointer<FD> Closed(int fd);         // Close fd, return pointer to FD object.

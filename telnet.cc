@@ -449,6 +449,14 @@ Telnet::Telnet(int lfd)         // Telnet constructor.
    fd = accept(lfd, NULL, NULL);   // Accept TCP connection.
    if (fd == -1) return;        // Return if failed.
 
+   // Reject connection if fd is too large for the file descriptor table.
+   if (fd >= fdtable.Size()) {
+      Log("Too many connections, rejected connection on fd #%d.", fd);
+      close(fd);
+      fd = -1;
+      return;
+   }
+
    count++;                     // Increment connection count.
 
    if (fcntl(fd, F_SETFD, 0) == -1) error("Telnet::Telnet(): fcntl()");
