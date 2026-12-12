@@ -473,6 +473,9 @@ void Session::Password(char *line) // Process password prompt response.
 
    User::UpdateAll();           // Update user accounts.
 
+   // Look up account again, in case it was changed or removed.
+   if (user) user = User::GetUser(~user->user);
+
    // Check against encrypted password.
    if (!user || strcmp(crypt(line, user->password), user->password)) {
       telnet->output("Login incorrect.\n");
