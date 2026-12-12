@@ -37,14 +37,20 @@
 #endif
 
 static char *usage = "Usage: %s [<password>]\n";
+#ifndef HAVE_CRYPT_GENSALT
 static char *key   = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789./";
+#endif
 
 int main(int argc, char **argv)
 {
    char *password = NULL;
+   char *setting, *hash, *p;
    int   opts     = 1;
    int   arg;
-   char  pw[256], salt[3];
+   char  pw[256];
+#ifndef HAVE_CRYPT_GENSALT
+   char  salt[3];
+#endif
 
    for (arg = 1; arg < argc && argv[arg]; arg++) {
       if (opts && !strcmp(argv[arg], "--")) {
@@ -66,21 +72,46 @@ int main(int argc, char **argv)
       }
    }
 
+#ifdef HAVE_CRYPT_GENSALT
+   /* Use the system's preferred hashing method with a random salt. */
+   setting = crypt_gensalt(NULL, 0, NULL, 0);
+   if (!setting) {
+      perror("crypt_gensalt");
+      exit(1);
+   }
+#else
    sleep(1);
    srandom(time(NULL));
    salt[0] = key[random() & 63];
    salt[1] = key[random() & 63];
    salt[2] = 0;
+   setting = salt;
+#endif
 
-   if (password) {
-      printf("%s\n", crypt(password, salt));
-   } else {
+   if (!password) {
       while (1) {
-         strcpy(pw, getpass("Enter password: "));
-         if (!strcmp(pw, "")) exit(0);
-         if (!strcmp(pw, getpass("Re-enter password to verify: "))) break;
+         p = getpass("Enter password: ");
+         if (!p || !*p) exit(0);
+         if (strlen(p) >= sizeof(pw)) {
+            fprintf(stderr, "Password too long.\n");
+            continue;
+         }
+         strcpy(pw, p);
+         p = getpass("Re-enter password to verify: ");
+         if (p && !strcmp(pw, p)) break;
       }
-      printf("Encrypted password: %s\n", crypt(pw, salt));
+      password = pw;
+   }
+
+   hash = crypt(password, setting);
+   if (!hash || *hash == '*') {
+      fprintf(stderr, "Unable to encrypt password.\n");
+      exit(1);
+   }
+   if (password == pw) {
+      printf("Encrypted password: %s\n", hash);
+   } else {
+      printf("%s\n", hash);
    }
 
    return 0;

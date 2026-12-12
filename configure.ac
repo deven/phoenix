@@ -59,7 +59,7 @@ AC_FUNC_ERROR_AT_LINE
 AC_FUNC_FORK
 AC_FUNC_MALLOC
 AC_FUNC_REALLOC
-AC_CHECK_FUNCS([getpass strerror])
+AC_CHECK_FUNCS([crypt_gensalt getpass strerror])
 AC_CHECK_FUNCS([crypt inet_ntoa memmove memset mkdir select socket strcasecmp strchr strncasecmp], [], [AC_MSG_ERROR([Required function $ac_func() not found!])])
 
 # Apply GCC-specific options only if GCC is in use.
