@@ -98,6 +98,7 @@ public:
    OutputBuffer     Command;       // pending command output
    int              outstanding;   // outstanding acknowledgement count
    unsigned char    state;         // input state
+   unsigned char    resume_state;  // input state to resume after telnet command
                                    // (0/\r/IAC/WILL/WONT/DO/DONT/SB)
    boolean          undrawn;       // input line undrawn for output?
    boolean          closing;       // connection closing?

@@ -442,6 +442,7 @@ Telnet::Telnet(int lfd)         // Telnet constructor.
    reply_to      = NULL;           // No last sender.
    undrawn       = false;          // Input line not undrawn.
    state         = 0;              // telnet input state = 0 (data)
+   resume_state  = 0;              // no input state to resume
    closing       = false;          // connection not closing
    CloseOnEOF    = true;           // close on EOF
    acknowledge   = false;          // Test TIMING-MARK option before use.
@@ -1131,6 +1132,17 @@ void Telnet::InputReady()       // Telnet stream can input data.
             data = tmp;
          }
          n = *((const unsigned char *) from++);
+
+         // Telnet commands can appear anywhere in the input, even in the
+         // middle of an editing sequence (such as an escape sequence or a
+         // compose sequence), so save the editing state to resume after the
+         // command.  (Telnet command states all use values from 240 to 255.)
+         if (n == TelnetIAC && state && state < TelnetSubnegotiationEnd) {
+            resume_state = state;
+            state        = TelnetIAC;
+            continue;
+         }
+
          switch (state) {
          case TelnetIAC:
             switch (n) {
@@ -1141,24 +1153,28 @@ void Telnet::InputReady()       // Telnet stream can input data.
                   Output.head = block->next;
                   delete block;
                }
-               Output.tail = NULL;
-               state       = 0;
+               Output.tail  = NULL;
+               state        = resume_state;
+               resume_state = 0;
                break;
             case TelnetAreYouThere:
                // Are we here?  Yes!  Queue confirmation to command queue,
                // to be output as soon as possible.
                command("\r\n[Yes]\r\n");
-               state = 0;
+               state        = resume_state;
+               resume_state = 0;
                break;
             case TelnetEraseCharacter:
                // Erase last input character.
                erase_char();
-               state = 0;
+               state        = resume_state;
+               resume_state = 0;
                break;
             case TelnetEraseLine:
                // Erase current input line.
                erase_line();
-               state = 0;
+               state        = resume_state;
+               resume_state = 0;
                break;
             case TelnetWill:
             case TelnetWont:
@@ -1169,13 +1185,15 @@ void Telnet::InputReady()       // Telnet stream can input data.
                state = n;
                break;
             case TelnetIAC:
-               // Escaped (doubled) TelnetIAC is data.
+               // Escaped (doubled) TelnetIAC is data.  (This abandons any
+               // interrupted editing sequence.)
                insert_char(TelnetIAC);
-               state = 0;
+               state = resume_state = 0;
                break;
             default:
                // Ignore any other telnet command.
-               state = 0;
+               state        = resume_state;
+               resume_state = 0;
                break;
             }
             break;
@@ -1262,7 +1280,8 @@ void Telnet::InputReady()       // Telnet stream can input data.
                if (state == TelnetWill) command(TelnetIAC, TelnetDont, n);
                break;
             }
-            state = 0;
+            state        = resume_state;
+            resume_state = 0;
             break;
          case TelnetDo:
          case TelnetDont:
@@ -1342,7 +1361,8 @@ void Telnet::InputReady()       // Telnet stream can input data.
                if (state == TelnetDo) command(TelnetIAC, TelnetWont, n);
                break;
             }
-            state = 0;
+            state        = resume_state;
+            resume_state = 0;
             break;
          case TelnetSubnegotiationBegin:
          case TelnetSubnegotiationEnd:
@@ -1365,8 +1385,9 @@ void Telnet::InputReady()       // Telnet stream can input data.
                      // Subnegotiation was unsuccessful; do nothing.
                      break;
                   }
-                  state = 0;
-                  sb_state = TelnetSB_Idle;
+                  state        = resume_state;
+                  resume_state = 0;
+                  sb_state     = TelnetSB_Idle;
                   break;
                } else {
                   // Return to subnegotiation sequence processing.
