@@ -243,10 +243,12 @@ int main(int argc, char **argv)   // main program
    ServerStartUptime = SystemUptime();
 
    // Change to LIBDIR (create if necessary).
-   if (chdir(LIBDIR) && errno == ENOENT && mkdir(LIBDIR, 0700)) {
-      error("mkdir(\"%s\", 0700)", LIBDIR);
+   if (chdir(LIBDIR)) {
+      if (errno == ENOENT && mkdir(LIBDIR, 0700)) {
+         error("mkdir(\"%s\", 0700)", LIBDIR);
+      }
+      if (chdir(LIBDIR)) error("chdir(\"%s\")", LIBDIR);
    }
-   if (chdir(LIBDIR)) error("chdir(\"%s\")", LIBDIR);
 
    // Create logs subdirectory (ignore errors since it may exist), open log.
    mkdir("logs", 0700);         // ignore errors
