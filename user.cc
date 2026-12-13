@@ -115,6 +115,11 @@ void User::UpdateAll()          // Update all user entries from password file.
       while (++g) {
          removed.AddTail(g);
          users.Remove(g);
+
+         // Close any detached sessions, which could never be reattached.
+         // (Not immediately, since sessions may be in use by the caller.)
+         ListIter<Session> s(g->sessions);
+         while (++s) if (!s->telnet) events.Enqueue(new RemovedUserEvent(s));
       }
 
       // Save modification time, unless the file could still be modified
@@ -126,6 +131,13 @@ void User::UpdateAll()          // Update all user entries from password file.
    // Create the "guest" account.
    Update("guest", NULL, NULL, NULL, 0);
 #endif
+}
+
+// Check if the user has been removed from the password file.
+boolean User::Removed()
+{
+   UpdateAll();                 // Update user accounts.
+   return boolean(!users.In(this));
 }
 
 const char *User::FindReserved(const char *name, User *&user)

@@ -14,7 +14,7 @@
 // Types of Event subclasses.
 enum EventType {
    Unknown_Event, Shutdown_Event, Restart_Event, Login_Timeout_Event,
-   Close_Timeout_Event
+   Close_Timeout_Event, Removed_User_Event
 };
 
 class Event: public Object {
@@ -99,6 +99,17 @@ public:
    CloseTimeoutEvent(Telnet *t, time_t when):
       Event(Close_Timeout_Event, when) {
       telnet = t;
+   }
+
+   boolean Execute();
+};
+
+class RemovedUserEvent: public Event {
+protected:
+   Pointer<Session> session;
+public:
+   RemovedUserEvent(Session *s): Event(Removed_User_Event, 0) {
+      session = s;
    }
 
    boolean Execute();

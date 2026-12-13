@@ -32,6 +32,7 @@ public:
    static User *Update      (const char *login, const char *pass,
                              const char *name, const char *defblurb, int p);
    static void  UpdateAll   ();
+   boolean      Removed     ();
    const char  *FindReserved(const char *name, User *&user);
    void         AddSession  (Session *s) { sessions.AddTail(s); }
 };

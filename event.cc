@@ -104,6 +104,20 @@ boolean LoginTimeoutEvent::Execute()
    return false;
 }
 
+// Close a detached session if its user has been removed from the password
+// file, since it could never be reattached.  (Check again, in case the user
+// was restored in the meantime.)
+boolean RemovedUserEvent::Execute()
+{
+   if (session->SignedOn && !session->telnet && session->user &&
+       session->user->Removed()) {
+      Log("Closing detached session %s (%s); account removed.",
+          ~session->name, ~session->user->user);
+      session->Close();
+   }
+   return false;
+}
+
 boolean CloseTimeoutEvent::Execute()
 {
    telnet->Closed();            // Stop waiting for TIMING-MARK replies.

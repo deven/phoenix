@@ -134,7 +134,10 @@ void Session::Attach(Telnet *t) // Attach session to telnet connection.
 void Session::Detach(Telnet *t, boolean intentional)
 {
    if (SignedOn && priv > 0) {
-      if (telnet == t) {
+      if (telnet == t && user->Removed()) {
+         // The session could never be reattached, so close it instead.
+         Close();
+      } else if (telnet == t) {
          if (intentional) {
             Log("Detach: %s (%s) on fd %d. (intentional)", ~name, ~user->user,
                 t->fd);
@@ -1203,7 +1206,10 @@ void Session::DoClear(char * /* args */) // Do /clear command.
 
 void Session::DoDetach(char * /* args */) // Do /detach command.
 {
-   if (priv > 0) {
+   if (priv > 0 && user->Removed()) {
+      output("Your account has been removed, so you cannot detach.  Use /bye "
+             "to sign off.\n");
+   } else if (priv > 0) {
       ResetIdle();
       output("You have been detached.\n");
       EnqueueOutput();
