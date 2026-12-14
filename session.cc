@@ -357,7 +357,8 @@ void Session::PrintSessions(Set<Session> &sessions)
 {
    SetIter<Session> session(sessions);
 
-   output(~(++session)->name);
+   if (!++session) return;      // Empty set.
+   output(~session->name);
    while (++session) {
       output(", ");
       output(~session->name);
@@ -369,7 +370,8 @@ void Session::PrintDiscussions(Set<Discussion> &discussions)
 {
    SetIter<Discussion> discussion(discussions);
 
-   output(~(++discussion)->name);
+   if (!++discussion) return;   // Empty set.
+   output(~discussion->name);
    while (++discussion) {
       output(", ");
       output(~discussion->name);
@@ -1851,7 +1853,7 @@ void Session::DoSend(char *args)    // Do /send command.
       if (default_sendlist) {
          output("You are sending to ");
       } else {
-         output("Your default sendlist is turned off.\n");
+         output("You have no default sendlist.\n");
          return;
       }
    } else if (!strcasecmp(args, "off")) { // Turn sendlist off.
@@ -2765,11 +2767,18 @@ void Session::SendMessage(Sendlist *sendlist, const char *msg)
    // Remove users who have signed off, and discussions that have been
    // destroyed or that you are no longer a member of, since the sendlist
    // was created, also updating the default and last sendlists, so the same
-   // departures aren't reported again.
+   // departures aren't reported again.  (If no recipients remain, turn off
+   // the default or last sendlist instead.)
    Pointer<Sendlist> remaining(sendlist->WithoutDeparted(this, departed));
    if (remaining) {
-      if (default_sendlist == sendlist) default_sendlist = remaining;
-      if (last_sendlist == sendlist) last_sendlist = remaining;
+      boolean empty = boolean(!remaining->sessions.Count() &&
+                              !remaining->discussions.Count());
+      if (default_sendlist == sendlist) {
+         default_sendlist = empty ? (Sendlist *) NULL : (Sendlist *) remaining;
+      }
+      if (last_sendlist == sendlist) {
+         last_sendlist = empty ? (Sendlist *) NULL : (Sendlist *) remaining;
+      }
       sendlist = remaining;
    }
    count = sendlist->Expand(recipients, this);
