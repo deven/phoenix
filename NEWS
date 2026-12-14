@@ -1,3 +1,84 @@
+2026-12-14 - Deven T. Corzine <deven@ties.org>
+
+* Version 1.0.1 released.
+
+* Fixed signing on with passwords, broken by the 2019 iterator refactoring.
+* Fixed crashes and memory corruption bugs, several of which could be
+  triggered remotely, some without signing on.
+* Fixed memory leaks; no reference-counted objects were ever being freed.
+* Fixed text left over from previous input lines (possibly including a
+  password) being sent as a message after an unterminated quote.
+* Fixed unsafe signal handling when shutting down.
+* Fixed server restarts when running as a daemon, and kept the same port and
+  debug mode when restarting.
+* Fixed invalid --port values being silently accepted.
+* Fixed !down and !restart treating invalid arguments (such as a misspelled
+  "cancel") as a 30-second shutdown or restart.
+* Fixed new connections being told the server was about to shut down when
+  it was about to restart.
+* Fixed line editing display errors at the end of screen lines.
+* Fixed telnet commands arriving in the middle of escape or compose sequences
+  being inserted into the input line.
+* Fixed connections from raw TCP clients sometimes never closing.
+* Fixed the welcome text and login prompt sometimes being sent more than once.
+* Fixed messages starting with a colon or semicolon being sent to the default
+  sendlist as if they started with a smiley.
+* Fixed extra leading spaces being removed from messages.
+* Fixed /join, /quit and /destroy only processing the first discussion named.
+* Fixed notifications reviewed later describing the state of a discussion
+  at the time they were reviewed, instead of when the event happened.
+* Fixed discussion permissions being lost when renaming, and gained by anyone
+  else who used the old name.
+* Permissions given to a session using a reserved name now also apply to
+  the user's later sessions using that name, but not to other names.
+* Fixed moderation commands acting on the wrong user when a later name in
+  the list matched nobody.
+* Fixed members removed from a discussion by /depermit not being told.
+* Fixed /depermit not removing members who had already been depermitted.
+* Fixed !nuke detaching registered users without notifying other users.
+* Fixed users who were not members of a discussion not being told when
+  appointed or unappointed as a moderator.
+* Fixed saved sendlists still sending to users who had signed off and to
+  discussions that had been destroyed.  A default or last sendlist left with
+  no recipients is now turned off.
+* Changed /send to say "You have no default sendlist." when there is none.
+* Fixed saved sendlists still sending to discussions the sender had quit or
+  been removed from.
+* Fixed /who, /idle and /why treating repeated keywords, or keywords after a
+  comma and a space, as names to match.
+* Fixed /who, /idle and /why splitting names at quoted or escaped commas.
+* Fixed quotes being ignored in /send sendlists, and fixed /also and /oops
+  not accepting lists of names.
+* Fixed names being parsed differently by different commands; all commands
+  now accept quotes, and underscores for spaces, as with /send.
+* Fixed commands given only empty names (such as "/join ,,,") silently
+  doing nothing; they now print a usage message.
+* Fixed /oops sending the /oops text, and losing the original message, when
+  the new sendlist matched nobody.
+* Fixed /set idle accepting time specifications followed by other text, and
+  allowing negative idle times.
+* Fixed replies to senders with quotes or backslashes in their names.
+* Reserved the name "A" for the default discussion, since a user named "A"
+  could prevent discussion A from being created.
+* Reserved the keyword "default", since messages to a user named "Default"
+  were sent to the default sendlist instead.
+* Fixed /rename rejecting names starting with a reserved keyword, such as
+  "me too".
+* Fixed /howmany truncating percentages instead of rounding them.
+* Fixed /help set and /help display not listing all system variables.
+* Accounts removed from the password file can no longer sign on.
+* Detached sessions of accounts removed from the password file are now
+  closed, and sessions of removed accounts can no longer detach.
+* Fixed sessions of an account removed from the password file and later
+  restored being unable to reattach or use their reserved names.
+* Fixed empty reserved names in the password file allowing signing on with
+  an empty name.
+* Fixed password file lines longer than 1023 characters being split.
+* Changed makepw to use the system's preferred password hashing method.
+* Fixed the --disable-guest configure option.
+* Cleaned up code to compile cleanly with GCC 16.2 and Clang 23.1, with extra
+  warnings enabled.
+
 2021-07-28 - Deven T. Corzine <deven@ties.org>
 
 * Version 1.0.0 released.
