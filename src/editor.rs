@@ -303,15 +303,19 @@ impl Editor {
 
             // Display the output at the front of the batch.
             let mut displaying = false; // input line undrawn for output?
-            let mut redraw_at = None; // when to redraw it, at the latest
+            let mut redraw_at = Instant::now(); // when to redraw it, unless there is more output first
             loop {
                 match batch.pop_front() {
                     Some(EditorMsg::Output(entries)) => {
                         for output in entries {
                             self.display_output(output, true, &mut displaying);
                         }
+                        redraw_at = Instant::now() + REDRAW_DELAY;
                     }
-                    Some(EditorMsg::Text(text)) => self.display_output(TextOutput::new(text).into(), false, &mut displaying),
+                    Some(EditorMsg::Text(text)) => {
+                        self.display_output(TextOutput::new(text).into(), false, &mut displaying);
+                        redraw_at = Instant::now() + REDRAW_DELAY;
+                    }
                     Some(EditorMsg::Delivered(count)) => self.delivered(count), // (This doesn't interrupt the output.)
                     Some(msg) => {
                         batch.push_front(msg);
@@ -321,9 +325,11 @@ impl Editor {
                         // There may be more on its way: one event can send several things, and not all of it comes
                         // from the same task.  Wait a moment for it, so that the input line is redrawn once for all of
                         // it.  (What has come so far is sent now; only the input line waits.)
+                        //
+                        // More output always starts the wait again, for as long as it keeps coming: a line redrawn in
+                        // the middle of it would be undrawn again before anyone could read it.  Input ends the wait.
                         self.flush_output(false);
-                        let until = *redraw_at.get_or_insert_with(|| Instant::now() + REDRAW_DELAY);
-                        match timeout_at(until, rx.recv()).await {
+                        match timeout_at(redraw_at, rx.recv()).await {
                             Ok(Some(msg)) => batch.push_back(msg),
                             _ => break,
                         }
