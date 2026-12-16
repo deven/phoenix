@@ -9,7 +9,8 @@
 
 use phoenix_cmc::user::{User, UserManager};
 use std::fs;
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, Instant, UNIX_EPOCH};
+use tokio::time;
 
 // Write a password file, modified at a time of its own, and read it.
 async fn read(manager: &UserManager, time: u64, passwd: &str) {
@@ -62,6 +63,19 @@ async fn accounts() {
     assert_eq!(reserved(&manager, "Bob"), None);
     assert_eq!(reserved(&manager, "bobby"), Some(("Bobby".to_string(), bob)));
     assert_eq!(reserved(&manager, "al"), Some(("Al".to_string(), alice)));
+
+    // A file of another size is read, even if it was modified at the same time.
+    read(&manager, 3, "bob:b:Bob:50\n").await;
+    assert!(manager.get_user("alice").is_none());
+
+    // A change is noticed without asking.
+    fs::write("passwd", "carol:c:Carol:0\n").unwrap();
+    let start = Instant::now();
+    while manager.get_user("carol").is_none() {
+        assert!(start.elapsed() < Duration::from_secs(10));
+        time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(manager.get_user("bob").is_none());
 
     fs::remove_dir_all(&dir).unwrap();
 }

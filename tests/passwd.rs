@@ -1,6 +1,6 @@
 // -*- Rust -*-
 //
-// Test that an unreadable password file is reported, and that the accounts are kept.
+// Test that an unreadable or incomplete password file is reported, and that the accounts are kept.
 //
 // Copyright 1992-2026 Deven T. Corzine <deven@ties.org>
 //
@@ -63,6 +63,37 @@ async fn unreadable_password_file() {
     manager.update_all().await;
     assert!(manager.get_user("alice").is_some());
     assert_eq!(errors(), [MISSING, MISSING, MISSING, DIRECTORY]);
+
+    // An empty file is reported, and the accounts are kept.
+    const EMPTY: &str = "File is empty.  (accounts not changed)";
+    fs::remove_dir("passwd").unwrap();
+    fs::write("passwd", "").unwrap();
+    manager.update_all().await;
+    manager.update_all().await;
+    assert!(manager.get_user("alice").is_some());
+    assert_eq!(errors(), [MISSING, MISSING, MISSING, DIRECTORY, EMPTY]);
+
+    // The same if the last line is incomplete.
+    const INCOMPLETE: &str = "Newline missing at end of file.  (accounts not changed)";
+    fs::write("passwd", "bob:x:Bob:0\ncarol:x:Carol:5").unwrap();
+    manager.update_all().await;
+    manager.update_all().await;
+    assert!(manager.get_user("alice").is_some());
+    assert!(manager.get_user("bob").is_none());
+    assert_eq!(errors(), [MISSING, MISSING, MISSING, DIRECTORY, EMPTY, INCOMPLETE]);
+
+    // Once it is complete, it is used.
+    fs::write("passwd", "bob:x:Bob:0\ncarol:x:Carol:50\n").unwrap();
+    manager.update_all().await;
+    assert!(manager.get_user("alice").is_none());
+    assert!(manager.get_user("bob").is_some());
+    assert_eq!(manager.get_user("carol").unwrap().priv_level(), 50);
+
+    // All accounts can still be removed.
+    fs::write("passwd", "# No accounts.\n").unwrap();
+    manager.update_all().await;
+    assert!(manager.get_user("bob").is_none());
+    assert_eq!(errors(), [MISSING, MISSING, MISSING, DIRECTORY, EMPTY, INCOMPLETE]);
 
     fs::remove_dir_all(&dir).unwrap();
 }

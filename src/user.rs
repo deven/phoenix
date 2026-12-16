@@ -24,13 +24,26 @@ use std::fmt;
 use std::fs;
 use std::io::{self, ErrorKind};
 use std::os::unix::fs::MetadataExt;
+use std::path::Path;
 use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock};
+use std::thread;
+use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot};
+use tokio::time::{self, MissedTickBehavior};
 use tracing::{instrument, warn};
 
 // The user manager, which reads the users from the "passwd" file.
 pub static USER_MANAGER: LazyLock<UserManager> = LazyLock::new(UserManager::new);
+
+// How often to look for changes of the "passwd" file.
+const PASSWD_CHECK_INTERVAL: Duration = Duration::from_secs(1);
+
+// How long to wait for the "passwd" file to be complete.
+const PASSWD_WAIT: Wait = Wait { usual: Duration::from_millis(20), doubtful: Duration::from_secs(1), limit: Duration::from_secs(3) };
+
+// Size of a disk block.  (Larger ones are multiples of this.)
+const BLOCK_SIZE: u64 = 512;
 
 static USER_COUNTER: AtomicUsize = AtomicUsize::new(1); // Next user ID.
 
@@ -213,6 +226,60 @@ pub struct UserManagerInner {
     pub accounts: ArcSwap<Accounts>,                                // the users in the system
 }
 
+// What a file looks like from outside.  If this is the same, the file wasn't changed, nor replaced by another.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FileStamp {
+    inode: u64,
+    size: u64,
+    mtime: (i64, i64), // when it was last modified: seconds and nanoseconds
+}
+
+impl FileStamp {
+    // Look at a file.
+    fn of(path: &Path) -> io::Result<Self> {
+        let st = fs::metadata(path)?;
+        Ok(Self { inode: st.ino(), size: st.size(), mtime: (st.mtime(), st.mtime_nsec()) })
+    }
+}
+
+// How long to wait for a file which may be being written.
+#[derive(Clone, Copy, Debug)]
+pub struct Wait {
+    usual: Duration,    // how long it must stay the same
+    doubtful: Duration, // how long it must stay the same if only a part of it seems to be there
+    limit: Duration,    // when to give up
+}
+
+// Read a file, unless it is the one which was loaded already.  It may be being written, so it is only used if it is still the same
+// after a while, and wasn't modified either.  (Both times, it could have been empty because it was just about to be written.)
+//
+// This takes longer if there may be more to come: if the file is smaller than the last one, if it doesn't end with a newline, or if
+// its size is a number of whole blocks.  If it keeps changing up to the time limit, it isn't used this time.
+fn read_if_changed(path: &Path, loaded: Option<FileStamp>, last_size: u64, wait: Wait) -> io::Result<Option<(FileStamp, Vec<u8>)>> {
+    let start = Instant::now();
+    let stamp = FileStamp::of(path)?;
+    if Some(stamp) == loaded {
+        return Ok(None);
+    }
+    let mut before = (stamp, fs::read(path)?);
+    let mut since = Instant::now();
+    while start.elapsed() < wait.limit {
+        thread::sleep(wait.usual);
+        let stamp = FileStamp::of(path)?;
+        let doubtful = before.0.size < last_size || before.0.size.is_multiple_of(BLOCK_SIZE) || !before.1.ends_with(b"\n");
+        if doubtful && stamp == before.0 && since.elapsed() < wait.doubtful {
+            continue;
+        }
+        let now = (stamp, fs::read(path)?);
+        if now == before {
+            return Ok(Some(now));
+        }
+        before = now;
+        since = Instant::now();
+    }
+    Ok(None)
+}
+
 // User manager actor: its task is the only one which changes the accounts.
 #[derive(Debug)]
 pub struct UserManagerObj {
@@ -220,7 +287,8 @@ pub struct UserManagerObj {
     rx: mpsc::UnboundedReceiver<UserManagerMsg>, // mailbox of the user manager
     removed: HashMap<Text, User>,                // users removed from the password file, by account name
     guests: bool,                                // is there a guest account?
-    last_update: i64,                            // when the password file read last was modified
+    loaded: Option<FileStamp>,                   // the password file read last, unless it could change without showing it
+    last_size: u64,                              // size of the password file read last
     error: Option<ErrorKind>,                    // error from reading the password file last, if any
 }
 
@@ -234,7 +302,7 @@ impl UserManager {
     pub fn spawn(&self, guests: bool) {
         let rx = self.0.rx.lock().take();
         if let Some(rx) = rx {
-            tokio::spawn(UserManagerObj { manager: self.clone(), rx, removed: HashMap::new(), guests, last_update: 0, error: None }.run());
+            tokio::spawn(UserManagerObj { manager: self.clone(), rx, removed: HashMap::new(), guests, loaded: None, last_size: 0, error: None }.run());
         }
     }
 
@@ -265,14 +333,21 @@ impl UserManager {
 }
 
 impl UserManagerObj {
-    // Act on the messages sent to the user manager.
+    // Act on the messages sent to the user manager, and look for changes of the password file meanwhile.
     pub async fn run(mut self) {
-        while let Some(msg) = self.rx.recv().await {
-            match msg {
-                UserManagerMsg::Reload(reply) => {
-                    self.update_all().await;
-                    let _ = reply.send(());
-                }
+        let mut timer = time::interval(PASSWD_CHECK_INTERVAL);
+        timer.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                msg = self.rx.recv() => match msg {
+                    Some(UserManagerMsg::Reload(reply)) => {
+                        self.update_all().await;
+                        let _ = reply.send(());
+                    }
+                    None => return,
+                },
+                // (This way, the accounts are usually up to date already when someone signs on.)
+                _ = timer.tick() => self.update_all().await,
             }
         }
     }
@@ -299,23 +374,20 @@ impl UserManagerObj {
     #[instrument(level = "debug", skip_all)]
     async fn update_all(&mut self) {
         // Skip update if password file is unchanged.
-        let last_update = self.last_update;
-        let file = tokio::task::spawn_blocking(move || {
-            let mtime = fs::metadata("passwd").map_or(0, |st| st.mtime());
-            if mtime != 0 && mtime == last_update { None } else { Some((mtime, fs::read("passwd"))) }
-        });
-        let (mtime, pw) = match file.await {
-            Ok(Some(file)) => file,
-            Ok(None) => {
+        let (loaded, last_size) = (self.loaded, self.last_size);
+        let file = tokio::task::spawn_blocking(move || read_if_changed(Path::new("passwd"), loaded, last_size, PASSWD_WAIT));
+        let file = match file.await {
+            Ok(Ok(None)) => {
                 self.error = None;
                 return;
             }
+            Ok(file) => file,
             Err(_) => return,
         };
 
         // Report an error, once until it is gone or changes.  (All accounts stay as they are.)
-        let error = pw.as_ref().err().map(io::Error::kind);
-        if let Err(e) = &pw
+        let error = file.as_ref().err().map(io::Error::kind);
+        if let Err(e) = &file
             && error != self.error
         {
             let strerror = strerror(e);
@@ -323,11 +395,26 @@ impl UserManagerObj {
         }
         self.error = error;
 
+        // If the file is empty, or ends without a newline, only a part of it was written, so it isn't used until it is complete,
+        // however long that takes.  (A file with just a comment removes all accounts.)
+        let file = file.ok().flatten().filter(|(stamp, pw)| {
+            let complete = pw.ends_with(b"\n");
+            if !complete {
+                let problem = if pw.is_empty() { "File is empty." } else { "Newline missing at end of file." };
+                warn!("UserManager::update_all(): passwd: {problem}  (accounts not changed)");
+                self.loaded = Some(*stamp);
+            }
+            complete
+        });
+        if file.is_none() && (!self.guests || self.manager.get_user("guest").is_some()) {
+            return;
+        }
+
         // Read all accounts before replacing the ones there are.
         let before = self.manager.0.accounts.load_full();
         let mut accounts = Accounts::default();
 
-        if let Ok(pw) = pw {
+        if let Some((stamp, pw)) = file {
             // (Each line is read whole, however long it is.)
             for line in pw.split_inclusive(|&byte| byte == b'\n') {
                 let line = from_latin1(line);
@@ -342,8 +429,10 @@ impl UserManagerObj {
                 self.update(&mut accounts, username, Some(password), Some(names), None, atoi(privilege));
             }
 
-            // Save modification time, unless the file could still be modified again within the same second.
-            self.last_update = if mtime < Timestamp::now().time() { mtime } else { 0 };
+            // Remember the file, unless it could still be modified again within the same second.  (Not all file systems keep
+            // more precise times.)
+            self.last_size = stamp.size;
+            self.loaded = Some(stamp).filter(|stamp| stamp.mtime.0 < Timestamp::now().time());
         } else {
             before.users.iter().for_each(|u| accounts.add(u));
         }
@@ -434,6 +523,7 @@ pub fn hash_password(password: &str) -> Result<String, UserError> {
 const fn assert_send_sync_static<T: Send + Sync + 'static>() {}
 const _: () = {
     assert_send_sync_static::<Accounts>();
+    assert_send_sync_static::<FileStamp>();
     assert_send_sync_static::<User>();
     assert_send_sync_static::<UserError>();
     assert_send_sync_static::<UserInner>();
@@ -441,6 +531,7 @@ const _: () = {
     assert_send_sync_static::<UserManagerInner>();
     assert_send_sync_static::<UserManagerMsg>();
     assert_send_sync_static::<UserManagerObj>();
+    assert_send_sync_static::<Wait>();
 };
 
 #[cfg(test)]
@@ -466,6 +557,104 @@ mod tests {
         assert!(turns > 0);
         assert!(!manager.check_password("wrong", &hash).await);
         assert!(!manager.check_password("secret", "").await);
+    }
+
+    // A file is only used when it is no longer being written.
+    #[test]
+    fn test_read_if_changed() {
+        // (These are long, so that it doesn't matter if a thread has to wait for its turn.)
+        const USUAL: Duration = Duration::from_millis(500);
+        const WAIT: Wait = Wait { usual: USUAL, doubtful: USUAL, limit: Duration::from_secs(60) };
+
+        let path = std::env::temp_dir().join(format!("phoenix-read-test-{}", std::process::id()));
+        let new = path.with_extension("new");
+        let read = |loaded, wait| read_if_changed(&path, loaded, 0, wait).unwrap();
+
+        // One thread writes a line now and then, and at last replaces the file by another.
+        fs::write(&path, "0\n").unwrap();
+        let (stamp, data) = thread::scope(|scope| {
+            scope.spawn(|| {
+                for i in 1..20 {
+                    thread::sleep(Duration::from_millis(20));
+                    fs::write(&path, format!("{i}\n").repeat(i)).unwrap();
+                }
+                fs::write(&new, "new\n").unwrap();
+                fs::rename(&new, &path).unwrap();
+            });
+            read(None, WAIT).unwrap()
+        });
+        assert_eq!(data, b"new\n");
+
+        // It isn't read again unless it has changed.
+        assert!(read(Some(stamp), WAIT).is_none());
+        fs::write(&path, "changed\n").unwrap();
+        assert_eq!(read(Some(stamp), WAIT).unwrap().1, b"changed\n");
+
+        // It isn't used if it was empty twice, but was written in between.
+        fs::write(&path, "").unwrap();
+        let (_, data) = thread::scope(|scope| {
+            scope.spawn(|| {
+                thread::sleep(USUAL / 2);
+                fs::write(&path, "some\n").unwrap();
+                fs::write(&path, "").unwrap();
+                thread::sleep(USUAL);
+                fs::write(&path, "all\n").unwrap();
+            });
+            read(None, WAIT).unwrap()
+        });
+        assert_eq!(data, b"all\n");
+
+        // If it doesn't stop changing, it isn't used.
+        thread::scope(|scope| {
+            let writer = scope.spawn(|| {
+                for i in 0..100 {
+                    fs::write(&path, "more\n".repeat(i)).unwrap();
+                    thread::sleep(Duration::from_millis(20));
+                }
+            });
+            assert!(read(None, Wait { limit: USUAL * 2, ..WAIT }).is_none());
+            assert!(!writer.is_finished());
+        });
+
+        fs::remove_file(&path).unwrap();
+        assert!(read_if_changed(&path, None, 0, WAIT).is_err());
+    }
+
+    // If there may be more to come, it takes longer until a file is used, unless the rest comes earlier.
+    #[test]
+    fn test_read_partial_file() {
+        const WAIT: Wait = Wait { usual: Duration::from_millis(10), doubtful: Duration::from_secs(2), limit: Duration::from_secs(60) };
+
+        let path = std::env::temp_dir().join(format!("phoenix-partial-test-{}", std::process::id()));
+        let read = |contents: &str, last_size| {
+            fs::write(&path, contents).unwrap();
+            let start = Instant::now();
+            let (_, data) = read_if_changed(&path, None, last_size, WAIT).unwrap().unwrap();
+            assert_eq!(data, contents.as_bytes());
+            start.elapsed()
+        };
+
+        assert!(read("one\ntwo\n", 8) < WAIT.doubtful);
+        assert!(read("one\ntwo\n", 9) >= WAIT.doubtful); // smaller than before
+        assert!(read("one\ntwo", 0) >= WAIT.doubtful); // incomplete line
+        assert!(read("", 0) >= WAIT.doubtful);
+        assert!(read(&"1234567\n".repeat(128), 0) >= WAIT.doubtful); // whole blocks
+        assert!(read(&"1234567\n".repeat(129), 0) < WAIT.doubtful);
+
+        // The rest is there after a short time.
+        fs::write(&path, "one\ntw").unwrap();
+        let start = Instant::now();
+        let (_, data) = thread::scope(|scope| {
+            scope.spawn(|| {
+                thread::sleep(Duration::from_millis(200));
+                fs::write(&path, "one\ntwo\n").unwrap();
+            });
+            read_if_changed(&path, None, 8, WAIT).unwrap().unwrap()
+        });
+        assert_eq!(data, b"one\ntwo\n");
+        assert!(start.elapsed() < WAIT.doubtful);
+
+        fs::remove_file(&path).unwrap();
     }
 
     #[test]
