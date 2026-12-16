@@ -197,6 +197,7 @@ pub struct UserManagerInner {
 pub struct UserManagerObj {
     manager: UserManager,                        // handle of the user manager
     rx: mpsc::UnboundedReceiver<UserManagerMsg>, // mailbox of the user manager
+    guests: bool,                                // is there a guest account?
     last_update: i64,                            // when the password file read last was modified
     error: Option<ErrorKind>,                    // error from reading the password file last, if any
 }
@@ -208,10 +209,10 @@ impl UserManager {
     }
 
     // Start the task of the user manager.
-    pub fn spawn(&self) {
+    pub fn spawn(&self, guests: bool) {
         let rx = self.0.rx.lock().take();
         if let Some(rx) = rx {
-            tokio::spawn(UserManagerObj { manager: self.clone(), rx, last_update: 0, error: None }.run());
+            tokio::spawn(UserManagerObj { manager: self.clone(), rx, guests, last_update: 0, error: None }.run());
         }
     }
 
@@ -327,8 +328,9 @@ impl UserManagerObj {
             }
 
             // Keep the "guest" account.
-            #[cfg(feature = "guest-access")]
-            found.extend(self.manager.get_user("guest"));
+            if self.guests {
+                found.extend(self.manager.get_user("guest"));
+            }
 
             // Remove any users no longer in the password file.
             for g in USERS.snapshot().iter().filter(|u| !found.contains(u)) {
@@ -347,8 +349,9 @@ impl UserManagerObj {
         }
 
         // Create the "guest" account.
-        #[cfg(feature = "guest-access")]
-        self.update("guest", None, None, None, 0);
+        if self.guests {
+            self.update("guest", None, None, None, 0);
+        }
     }
 }
 

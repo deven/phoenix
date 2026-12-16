@@ -23,10 +23,6 @@ keywords      = ["cmc", "chat", "conferencing", "communication", "im", "instant 
 default-run   = "phoenixd"
 exclude       = ["/C", "/C++", "/client", "/STREAMS", "/OODB", "/TODO", "/MAKEDIST", "/sign_release", "/update_copyrights"]
 
-[features]
-default      = ["guest-access"]
-guest-access = [] # Enable guest access.
-
 [lib]
 name = "phoenix_cmc"
 

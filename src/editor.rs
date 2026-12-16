@@ -8,6 +8,7 @@
 //
 
 use crate::atomic::{AtomicLoginOption, AtomicNameOption, AtomicSessionOption, AtomicText, AtomicUsizeOption};
+use crate::config::TerminalConfig;
 use crate::connection::{Connection, ConnectionInner, ConnectionMsg};
 use crate::constants::*;
 use crate::login::Login;
@@ -156,6 +157,7 @@ impl Eq for Editor {}
 pub struct EditorInner {
     pub conn: usize,                                           // number of the connection
     pub connection: Weak<ConnectionInner>,                     // connection for this editor
+    pub config: TerminalConfig,                                // sizes of terminals
     pub tx: mpsc::UnboundedSender<EditorMsg>,                  // mailbox of this editor
     pub rx: Mutex<Option<mpsc::UnboundedReceiver<EditorMsg>>>, // receiver for the mailbox, until the editor's task starts
     pub login: AtomicLoginOption,                              // link to login object, until logged in
@@ -189,11 +191,12 @@ impl Editor {
     pub const KILL_RING_MAX: usize = 1; // XXX Save last kill.
 
     // constructor
-    pub fn new(connection: Weak<ConnectionInner>, conn: usize) -> Self {
+    pub fn new(connection: Weak<ConnectionInner>, conn: usize, config: TerminalConfig) -> Self {
         let (tx, rx) = mpsc::unbounded_channel();
         Editor(Arc::new(EditorInner {
             conn,
             connection,
+            config,
             tx,
             rx: Mutex::new(Some(rx)),
             login: AtomicLoginOption::new(None),
@@ -614,11 +617,11 @@ impl Editor {
     }
 
     pub fn width(&self) -> i32 {
-        self.0.terminal.lock().as_ref().map_or(Terminal::DEFAULT_WIDTH, Terminal::width)
+        self.0.terminal.lock().as_ref().map_or_else(|| i32::from(self.0.config.width), Terminal::width)
     }
 
     pub fn height(&self) -> i32 {
-        self.0.terminal.lock().as_ref().map_or(Terminal::DEFAULT_HEIGHT, Terminal::height)
+        self.0.terminal.lock().as_ref().map_or_else(|| i32::from(self.0.config.height), Terminal::height)
     }
 
     // Get the input data.
@@ -989,7 +992,7 @@ impl Editor {
     // Set terminal width.  (The connection does this when the client reports the size of its window.)
     pub fn set_new_width(&self, n: i32) -> i32 {
         let width = self.width();
-        let new_width = Terminal::new_width(width, n);
+        let new_width = self.0.terminal.lock().as_ref().map_or(width, |terminal| terminal.new_width(n));
 
         // Redraw line if terminal width changed.
         if width != new_width {
@@ -2023,8 +2026,8 @@ mod tests {
 
     // An editor with no connection: what it would display goes nowhere, but its input line can be examined.
     fn editor() -> Editor {
-        let editor = Editor::new(Weak::new(), 0);
-        editor.home(Terminal::new(Some(TerminalType::Ansi), Terminal::DEFAULT_WIDTH, Terminal::DEFAULT_HEIGHT));
+        let editor = Editor::new(Weak::new(), 0, TerminalConfig::default());
+        editor.home(Terminal::new(Some(TerminalType::Ansi), TerminalConfig::default()));
         editor
     }
 
@@ -2043,14 +2046,14 @@ mod tests {
     // Input received while the terminal is away is kept, and processed when the terminal comes home.
     #[test]
     fn test_typeahead() {
-        let editor = Editor::new(Weak::new(), 0);
+        let editor = Editor::new(Weak::new(), 0, TerminalConfig::default());
         assert!(!editor.has_terminal());
         assert_eq!(editor.terminal_id(), None);
         type_in(&editor, "gue");
         assert!(editor.has_typeahead());
         assert_eq!(line(&editor), (String::new(), 0));
 
-        let mut terminal = Terminal::new(Some(TerminalType::Ansi), Terminal::DEFAULT_WIDTH, Terminal::DEFAULT_HEIGHT);
+        let mut terminal = Terminal::new(Some(TerminalType::Ansi), TerminalConfig::default());
         terminal.set_prompt("login: ");
         let id = terminal.id();
         assert_eq!(editor.terminal_home(terminal), None);
@@ -2199,7 +2202,7 @@ mod tests {
     fn test_prompt_and_screen() {
         let editor = editor();
         assert_eq!(editor.terminal_type(), Some(TerminalType::Ansi));
-        assert_eq!((editor.width(), editor.height()), (Terminal::DEFAULT_WIDTH, Terminal::DEFAULT_HEIGHT));
+        assert_eq!((editor.width(), editor.height()), (80, 24));
 
         // The input line starts after the prompt, and wraps at the width of the screen.
         editor.set_prompt("login: ");
@@ -2209,7 +2212,7 @@ mod tests {
         assert_eq!((editor.point_line(), editor.point_column()), (1, 2));
 
         // A width which is too small is raised to the minimum, and zero means the default.
-        assert_eq!(editor.set_new_width(3), Terminal::MINIMUM_WIDTH);
-        assert_eq!(editor.set_new_width(0), Terminal::DEFAULT_WIDTH);
+        assert_eq!(editor.set_new_width(3), 10);
+        assert_eq!(editor.set_new_width(0), 80);
     }
 }

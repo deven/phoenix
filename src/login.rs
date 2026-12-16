@@ -22,9 +22,8 @@ use crate::timestamp::Timestamp;
 use crate::user::{USER_MANAGER, User};
 use parking_lot::{Mutex, MutexGuard};
 use std::fmt;
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, LazyLock};
-use std::time::Duration;
 use tokio::time::sleep;
 use tracing::{Instrument, instrument};
 
@@ -85,15 +84,12 @@ pub struct LoginInner {
     pub pending: OutputStream,                  // pending output stream
     pub created: Timestamp,                     // time connected
     pub login_timeout: AtomicAbortHandleOption, // login timeout task
-    pub attempts: AtomicI32,                    // login attempts
+    pub attempts: AtomicU32,                    // login attempts
     pub name: AtomicText,                       // name entered
     pub attach_to: AtomicSessionOption,         // session which takes over the connection, once known
 }
 
 impl Login {
-    pub const MAX_LOGIN_ATTEMPTS: i32 = 3; // maximum login attempts allowed
-    pub const LOGIN_TIMEOUT_TIME: Duration = Duration::from_secs(60); // login timeout
-
     // constructor
     pub fn new(server: &Server, t: &Editor) -> Self {
         let login = Login(Arc::new(LoginInner {
@@ -105,7 +101,7 @@ impl Login {
             pending: OutputStream::new(),
             created: Timestamp::now(),
             login_timeout: AtomicAbortHandleOption::new(None),
-            attempts: AtomicI32::new(0), // No login attempts yet.
+            attempts: AtomicU32::new(0), // No login attempts yet.
             name: AtomicText::new(Text::default()),
             attach_to: AtomicSessionOption::new(None),
         }));
@@ -168,15 +164,15 @@ impl Login {
         self.0.created
     }
 
-    pub fn attempts(&self) -> i32 {
+    pub fn attempts(&self) -> u32 {
         self.0.attempts.load(Ordering::Relaxed)
     }
 
-    pub fn set_attempts(&self, value: i32) {
+    pub fn set_attempts(&self, value: u32) {
         self.0.attempts.store(value, Ordering::Relaxed);
     }
 
-    pub fn increment_attempts(&self) -> i32 {
+    pub fn increment_attempts(&self) -> u32 {
         self.0.attempts.fetch_add(1, Ordering::Relaxed) + 1
     }
 
@@ -208,7 +204,7 @@ impl Login {
         let login = Arc::downgrade(&self.0);
         let server = self.server();
         let handle = tokio::spawn(async move {
-            sleep(Self::LOGIN_TIMEOUT_TIME).await;
+            sleep(server.config().login_timeout).await;
 
             let id = tokio::task::id();
             if let Some(login) = login.upgrade().map(Login)
@@ -441,7 +437,7 @@ impl Login {
         if !correct {
             terminal.output("Login incorrect.\n");
             let attempts = self.increment_attempts();
-            if attempts >= Self::MAX_LOGIN_ATTEMPTS {
+            if attempts >= self.server().config().login_attempts {
                 self.close(true, Some(terminal));
                 return;
             }

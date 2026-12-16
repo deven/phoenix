@@ -22,6 +22,7 @@ use std::fmt;
 use std::fs;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf, absolute};
+use std::time::Duration;
 use tracing_subscriber::filter::{LevelFilter, ParseError, Targets};
 
 // Name of the configuration file in the library directory, which is read if there is one.
@@ -35,11 +36,39 @@ pub struct Config {
     pub debug: bool,                  // run in the foreground?
     pub log: String,                  // what to log
     pub telnet_port: u16,             // TCP port to listen on for TELNET
+    pub terminal: TerminalConfig,     // sizes of terminals
+    pub enable_guests: bool,          // is there a guest account?
+    pub login_attempts: u32,          // login attempts allowed on a connection
+    pub login_timeout: Duration,      // time allowed for signing on
+}
+
+// Sizes of terminals.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TerminalConfig {
+    pub width: u16,     // width, unless the client says otherwise
+    pub height: u16,    // height, unless the client says otherwise
+    pub min_width: u16, // smallest width used, whatever the client says
+}
+
+impl Default for TerminalConfig {
+    fn default() -> Self {
+        TerminalConfig { width: 80, height: 24, min_width: 10 }
+    }
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Config { config_file: None, lib_dir: PathBuf::from(LIBDIR), debug: false, log: String::from("info"), telnet_port: PORT }
+        Config {
+            config_file: None,
+            lib_dir: PathBuf::from(LIBDIR),
+            debug: false,
+            log: String::from("info"),
+            telnet_port: PORT,
+            terminal: TerminalConfig::default(),
+            enable_guests: true,
+            login_attempts: 3,
+            login_timeout: Duration::from_secs(60),
+        }
     }
 }
 
@@ -73,6 +102,12 @@ pub struct Options {
 
     #[command(flatten)]
     pub telnet: TelnetOptions,
+
+    #[command(flatten)]
+    pub terminal: TerminalOptions,
+
+    #[command(flatten)]
+    pub users: UserOptions,
 }
 
 #[derive(Args, Debug, Default, Deserialize)]
@@ -81,6 +116,43 @@ pub struct TelnetOptions {
     // TCP port to listen on for TELNET.
     #[arg(long = "telnet-port", value_name = "PORT", env = "PHOENIX_TELNET_PORT", help = format!("TCP port to listen on for TELNET [default: {PORT}]"))]
     pub port: Option<u16>,
+}
+
+#[derive(Args, Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TerminalOptions {
+    /// Terminal width, unless the client says otherwise [default: 80]
+    #[arg(long = "terminal-width", value_name = "COLUMNS", env = "PHOENIX_TERMINAL_WIDTH")]
+    pub width: Option<u16>,
+
+    /// Terminal height, unless the client says otherwise [default: 24]
+    #[arg(long = "terminal-height", value_name = "LINES", env = "PHOENIX_TERMINAL_HEIGHT")]
+    pub height: Option<u16>,
+
+    /// Smallest terminal width used, whatever the client says [default: 10]
+    #[arg(long = "terminal-min-width", value_name = "COLUMNS", env = "PHOENIX_TERMINAL_MIN_WIDTH")]
+    pub min_width: Option<u16>,
+}
+
+#[derive(Args, Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct UserOptions {
+    /// Have a guest account, which needs no password [default: true]
+    #[arg(long, value_name = "BOOL", env = "PHOENIX_ENABLE_GUESTS", overrides_with = "disable_guests", num_args = 0..=1, require_equals = true, default_missing_value = "true", value_parser = BoolishValueParser::new())]
+    pub enable_guests: Option<bool>,
+
+    /// Have no guest account
+    #[arg(long, overrides_with = "enable_guests")]
+    #[serde(skip)]
+    pub disable_guests: bool,
+
+    /// Login attempts allowed on a connection [default: 3]
+    #[arg(long, value_name = "NUMBER", env = "PHOENIX_LOGIN_ATTEMPTS")]
+    pub login_attempts: Option<u32>,
+
+    /// Time allowed for signing on, in seconds [default: 60]
+    #[arg(long, value_name = "SECONDS", env = "PHOENIX_LOGIN_TIMEOUT")]
+    pub login_timeout: Option<u64>,
 }
 
 // Error in the configuration.
@@ -136,6 +208,14 @@ impl Config {
             debug: options.debug.or(file.debug).unwrap_or(defaults.debug),
             log: options.log.or(file.log).unwrap_or(defaults.log),
             telnet_port: options.telnet.port.or(file.telnet.port).unwrap_or(defaults.telnet_port),
+            terminal: TerminalConfig {
+                width: options.terminal.width.or(file.terminal.width).unwrap_or(defaults.terminal.width),
+                height: options.terminal.height.or(file.terminal.height).unwrap_or(defaults.terminal.height),
+                min_width: options.terminal.min_width.or(file.terminal.min_width).unwrap_or(defaults.terminal.min_width),
+            },
+            enable_guests: !options.users.disable_guests && options.users.enable_guests.or(file.users.enable_guests).unwrap_or(defaults.enable_guests),
+            login_attempts: options.users.login_attempts.or(file.users.login_attempts).unwrap_or(defaults.login_attempts),
+            login_timeout: options.users.login_timeout.or(file.users.login_timeout).map_or(defaults.login_timeout, Duration::from_secs),
         };
         config.check()?;
         Ok(config)
@@ -145,6 +225,19 @@ impl Config {
     fn check(&self) -> Result<(), ConfigError> {
         if self.telnet_port == 0 {
             return Err(ConfigError::Value("telnet port", String::from("must be from 1 to 65535")));
+        }
+        let TerminalConfig { width, height, min_width } = self.terminal;
+        if min_width == 0 || width < min_width {
+            return Err(ConfigError::Value("terminal width", format!("{width} is less than the smallest width, {}", min_width.max(1))));
+        }
+        if height == 0 {
+            return Err(ConfigError::Value("terminal height", String::from("must be at least 1")));
+        }
+        if self.login_attempts == 0 {
+            return Err(ConfigError::Value("login attempts", String::from("must be at least 1")));
+        }
+        if self.login_timeout.is_zero() {
+            return Err(ConfigError::Value("login timeout", String::from("must be at least 1 second")));
         }
         self.log_filter()?;
         Ok(())
@@ -201,6 +294,9 @@ const _: () = {
     assert_send_sync_static::<ConfigError>();
     assert_send_sync_static::<Options>();
     assert_send_sync_static::<TelnetOptions>();
+    assert_send_sync_static::<TerminalConfig>();
+    assert_send_sync_static::<TerminalOptions>();
+    assert_send_sync_static::<UserOptions>();
 };
 
 #[cfg(test)]
@@ -259,6 +355,25 @@ mod tests {
     }
 
     #[test]
+    fn test_guests() {
+        // The last one of the two flags counts, and both have priority over the file.
+        for (file, args, expected) in [
+            ("", &[][..], true),
+            ("", &["--disable-guests"], false),
+            ("", &["--disable-guests", "--enable-guests"], true),
+            ("", &["--enable-guests", "--disable-guests"], false),
+            ("[users]\nenable_guests = false\n", &[], false),
+            ("[users]\nenable_guests = false\n", &["--enable-guests"], true),
+            ("[users]\nenable_guests = true\n", &["--disable-guests"], false),
+        ] {
+            let dir = directory("guests", file);
+            let config = load(&[&["--lib-dir", dir.to_str().unwrap()], args].concat()).unwrap();
+            assert_eq!(config.enable_guests, expected, "{file:?} {args:?}");
+            fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+
+    #[test]
     fn test_errors() {
         let dir = directory("errors", "");
         let file = dir.join(CONFIG_FILE);
@@ -277,6 +392,16 @@ mod tests {
         }
         fs::write(&file, "[telnet]\nport = 0\n").unwrap();
         assert_eq!(load(&["--lib-dir", lib_dir]).unwrap_err().to_string(), "telnet port: must be from 1 to 65535");
+        for (text, expected) in [
+            ("[terminal]\nwidth = 5\n", "terminal width: 5 is less than the smallest width, 10"),
+            ("[terminal]\nmin_width = 0\nwidth = 0\n", "terminal width: 0 is less than the smallest width, 1"),
+            ("[terminal]\nheight = 0\n", "terminal height: must be at least 1"),
+            ("[users]\nlogin_attempts = 0\n", "login attempts: must be at least 1"),
+            ("[users]\nlogin_timeout = 0\n", "login timeout: must be at least 1 second"),
+        ] {
+            fs::write(&file, text).unwrap();
+            assert_eq!(load(&["--lib-dir", lib_dir]).unwrap_err().to_string(), expected);
+        }
         fs::write(&file, "").unwrap();
         for (log, expected) in [
             ("loud", Some("log: \"loud\" isn't a level")),

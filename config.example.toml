@@ -18,3 +18,21 @@ log = "info"
 # as root for that; allow the program to use them instead (on Linux):
 #     setcap cap_net_bind_service=+ep /usr/local/sbin/phoenixd
 port = 9999
+
+[terminal]
+# Size of a terminal, unless the client says otherwise.
+width = 80
+height = 24
+
+# Smallest width used, whatever the client says.
+min_width = 10
+
+[users]
+# Have a guest account, which needs no password?
+enable_guests = true
+
+# Login attempts allowed on a connection.
+login_attempts = 3
+
+# Time allowed for signing on, in seconds.
+login_timeout = 60

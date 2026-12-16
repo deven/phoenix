@@ -376,8 +376,9 @@ impl Telnet {
         self.0.echo_callback.store(false, Ordering::Relaxed);
 
         // Announce guest account.
-        #[cfg(feature = "guest-access")]
-        self.output("A \"guest\" account is available.\n\n");
+        if self.server().config().enable_guests {
+            self.output("A \"guest\" account is available.\n\n");
+        }
 
         // Did the SUPPRESS-GO-AHEAD option work?  I don't care!
 
@@ -652,8 +653,8 @@ impl Telnet {
             input: Mutex::new(Vec::new()),
             any_input: AtomicBool::new(false),
             skip_newline: AtomicBool::new(false),
-            // Assume an ANSI terminal of the default size.
-            terminal: Mutex::new(Some(Terminal::new(Some(TerminalType::Ansi), Terminal::DEFAULT_WIDTH, Terminal::DEFAULT_HEIGHT))),
+            // Assume an ANSI terminal of the configured size.
+            terminal: Mutex::new(Some(Terminal::new(Some(TerminalType::Ansi), server.config().terminal))),
             fd: AtomicI32::new(stream.as_raw_fd()), // Accepted TCP connection.
             select: Select::new(),
             stream: Mutex::new(Some(Arc::new(stream))),

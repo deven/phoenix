@@ -7,6 +7,7 @@
 // SPDX-License-Identifier: MIT
 //
 
+use crate::config::TerminalConfig;
 use crate::editor::EditorMsg;
 use crate::output::Output;
 use crate::text::Text;
@@ -115,6 +116,7 @@ pub struct Terminal {
     kind: Option<TerminalType>,                     // terminal type, or None for a dumb terminal
     width: i32,                                     // current screen width
     height: i32,                                    // current screen height
+    config: TerminalConfig,                         // sizes configured
     prompt: Text,                                   // prompt for the next input line
     echo: bool,                                     // is the next input line to be echoed?  (not a password)
     line: String,                                   // input line submitted
@@ -138,6 +140,7 @@ impl Drop for Terminal {
             kind: self.kind,
             width: self.width,
             height: self.height,
+            config: self.config,
             prompt: std::mem::take(&mut self.prompt),
             echo: self.echo,
             line: std::mem::take(&mut self.line),
@@ -157,18 +160,15 @@ impl Drop for Terminal {
 }
 
 impl Terminal {
-    pub const DEFAULT_WIDTH: i32 = 80; // XXX Hardcoded default screen width
-    pub const MINIMUM_WIDTH: i32 = 10; // XXX Hardcoded minimum screen width
-    pub const DEFAULT_HEIGHT: i32 = 24; // XXX Hardcoded default screen height
-
-    // constructor
-    pub fn new(kind: Option<TerminalType>, width: i32, height: i32) -> Self {
+    // constructor, for a terminal of the configured size
+    pub fn new(kind: Option<TerminalType>, config: TerminalConfig) -> Self {
         let id = TERMINAL_COUNTER.fetch_add(1, Ordering::Relaxed);
         Terminal {
             id,
             kind,
-            width,
-            height,
+            width: i32::from(config.width),
+            height: i32::from(config.height),
+            config,
             prompt: Text::default(), // No prompt.
             echo: true,              // Echo input.
             line: String::new(),
@@ -195,6 +195,7 @@ impl Terminal {
             kind: self.kind,
             width: self.width,
             height: self.height,
+            config: self.config,
             prompt: Text::default(),
             echo: true,
             line: String::new(),
@@ -243,21 +244,17 @@ impl Terminal {
 
     // Determine a new terminal width: zero is the default, a width which is too small is the minimum, and a negative
     // width is no change.
-    pub fn new_width(width: i32, n: i32) -> i32 {
-        if n == 0 {
-            Self::DEFAULT_WIDTH
-        } else if n > 0 && n < Self::MINIMUM_WIDTH {
-            Self::MINIMUM_WIDTH
-        } else if n > 0 {
-            n
-        } else {
-            width
+    pub fn new_width(&self, n: i32) -> i32 {
+        match n {
+            ..0 => self.width,
+            0 => i32::from(self.config.width),
+            _ => n.max(i32::from(self.config.min_width)),
         }
     }
 
     // Set terminal width.
     pub fn set_new_width(&mut self, n: i32) -> i32 {
-        self.width = Self::new_width(self.width, n);
+        self.width = self.new_width(n);
 
         // Return new terminal width.
         self.width
@@ -267,7 +264,7 @@ impl Terminal {
     pub fn set_new_height(&mut self, n: i32) -> i32 {
         // XXX Keep this one simple; height isn't currently used.
         if n == 0 {
-            self.height = Self::DEFAULT_HEIGHT;
+            self.height = i32::from(self.config.height);
         } else if n > 0 {
             self.height = n;
         }
@@ -410,8 +407,8 @@ mod tests {
 
     #[test]
     fn test_terminal() {
-        let mut terminal = Terminal::new(Some(TerminalType::Ansi), 80, 24);
-        let other = Terminal::new(None, 80, 24);
+        let mut terminal = Terminal::new(Some(TerminalType::Ansi), TerminalConfig::default());
+        let other = Terminal::new(None, TerminalConfig::default());
         assert_ne!(terminal.id(), other.id());
         assert_eq!(terminal.kind(), Some(TerminalType::Ansi));
         assert_eq!(other.kind(), None); // a dumb terminal
@@ -427,20 +424,20 @@ mod tests {
     // Zero is the default size, a width which is too small is the minimum, and a negative size changes nothing.
     #[test]
     fn test_new_size() {
-        let mut terminal = Terminal::new(Some(TerminalType::Ansi), 100, 40);
+        let mut terminal = Terminal::new(Some(TerminalType::Ansi), TerminalConfig { width: 100, height: 40, min_width: 20 });
         assert_eq!(terminal.set_new_width(-1), 100);
-        assert_eq!(terminal.set_new_width(3), Terminal::MINIMUM_WIDTH);
+        assert_eq!(terminal.set_new_width(3), 20);
         assert_eq!(terminal.set_new_width(132), 132);
-        assert_eq!(terminal.set_new_width(0), Terminal::DEFAULT_WIDTH);
+        assert_eq!(terminal.set_new_width(0), 100);
         assert_eq!(terminal.set_new_height(-1), 40);
         assert_eq!(terminal.set_new_height(50), 50);
-        assert_eq!(terminal.set_new_height(0), Terminal::DEFAULT_HEIGHT);
+        assert_eq!(terminal.set_new_height(0), 40);
     }
 
     // The terminal carries an input line to whatever processes it, and the response back.
     #[test]
     fn test_line_and_response() {
-        let mut terminal = Terminal::new(Some(TerminalType::Ansi), 80, 24);
+        let mut terminal = Terminal::new(Some(TerminalType::Ansi), TerminalConfig::default());
         assert!(terminal.echo());
         assert!(terminal.prompt().is_empty());
 
@@ -469,7 +466,7 @@ mod tests {
     // starts afresh.
     #[test]
     fn test_skip_history_and_close() {
-        let mut terminal = Terminal::new(Some(TerminalType::Ansi), 80, 24);
+        let mut terminal = Terminal::new(Some(TerminalType::Ansi), TerminalConfig::default());
         terminal.set_line(String::from("/clear"), true);
         assert!(terminal.recorded());
         terminal.skip_history();
@@ -492,7 +489,7 @@ mod tests {
     #[test]
     fn test_lend() {
         let (tx, mut rx) = mpsc::unbounded_channel();
-        let mut terminal = Terminal::new(Some(TerminalType::Ansi), 80, 24);
+        let mut terminal = Terminal::new(Some(TerminalType::Ansi), TerminalConfig::default());
         terminal.set_home(tx);
         terminal.set_line(String::from("/join den"), true);
         terminal.output("one\n");

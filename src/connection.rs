@@ -106,7 +106,7 @@ impl Connection {
 
         // (The editor refers back to its connection.)
         let connection = Connection(Arc::new_cyclic(|connection| {
-            let editor = Editor::new(connection.clone(), id);
+            let editor = Editor::new(connection.clone(), id, server.config().terminal);
             let telnet = Telnet::new(server, &editor, tx.clone(), stream);
             ConnectionInner { id, peer, editor, tx, close_on_eof: AtomicBool::new(true), protocol: Protocol::Telnet(telnet) }
         }));

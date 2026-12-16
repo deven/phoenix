@@ -381,7 +381,7 @@ impl Server {
     //
     // (Sessions wait for the server to answer them, so this never waits for a session.)
     pub async fn run(&self) -> Result<(), ServerError> {
-        USER_MANAGER.spawn(); // Start the user manager's task.
+        USER_MANAGER.spawn(self.config().enable_guests); // Start the user manager's task.
         for discussion in Session::discussions() {
             discussion.spawn(); // Start the task of discussion A, which already exists.
         }

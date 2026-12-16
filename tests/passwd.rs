@@ -28,7 +28,7 @@ async fn unreadable_password_file() {
     open_log("info".parse().unwrap()).unwrap();
 
     let manager = UserManager::new();
-    manager.spawn();
+    manager.spawn(true);
 
     // There is no password file.  This is reported once, however often the file is looked for.
     manager.update_all().await;

@@ -23,7 +23,6 @@
 //!   logs (default "/usr/local/lib/phoenix")
 //! * `PHOENIX_SERVER_PATH` - path of the installed server executable, used to restart the server (default
 //!   "/usr/local/sbin/phoenixd")
-//! * the "guest-access" feature enables the guest account (on by default)
 
 #![deny(rust_2018_idioms, nonstandard_style, unused_must_use, clippy::all)]
 // The handle types refer to each other (a connection to its editor and its session, a session to its user and its
