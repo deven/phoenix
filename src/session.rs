@@ -547,8 +547,18 @@ impl Session {
 
         if !matches.is_empty() {
             let count = matches.len();
-            self.output(&format!("\"{tmp}\" matches {count} names: "));
-            self.print_sessions(matches);
+
+            for (i, session) in matches.iter().enumerate() {
+                match i {
+                    0 if count == 1 => self.output(&format!("\"{tmp}\" matches one name: ")),
+                    0 => self.output(&format!("\"{tmp}\" matches {count} names: ")),
+                    _ if i == count - 1 => self.output(" and "),
+                    _ => self.output(", "),
+                }
+
+                self.output(&session.name());
+            }
+
             self.output(".\n");
         } else {
             self.output(&format!("No names matched \"{tmp}\".\n"));
@@ -561,8 +571,18 @@ impl Session {
 
         if !matches.is_empty() {
             let count = matches.len();
-            self.output(&format!("\"{tmp}\" matches {count} discussions: "));
-            self.print_discussions(matches);
+
+            for (i, discussion) in matches.iter().enumerate() {
+                match i {
+                    0 if count == 1 => self.output(&format!("\"{tmp}\" matches one discussion: ")),
+                    0 => self.output(&format!("\"{tmp}\" matches {count} discussions: ")),
+                    _ if i == count - 1 => self.output(" and "),
+                    _ => self.output(", "),
+                }
+
+                self.output(&discussion.name);
+            }
+
             self.output(".\n");
         } else {
             self.output(&format!("No discussions matched \"{tmp}\".\n"));
