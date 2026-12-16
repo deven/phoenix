@@ -71,16 +71,104 @@ pub const TELNET_WILL_WONT: u8 = 1;
 pub const TELNET_DO_DONT: u8 = 2;
 pub const TELNET_ENABLED: u8 = TELNET_DO_DONT | TELNET_WILL_WONT;
 
+// Telnet input states.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum TelnetState {
+    Data = 0,
+    IAC = 1,
+    Will = 2,
+    Wont = 3,
+    Do = 4,
+    Dont = 5,
+    SubnegotiationBegin = 6,
+    SubnegotiationEnd = 7,
+    Return = 8,
+    Escape = 9,
+    CSI = 10,
+    // Compose states
+    ControlC = 11,
+    ControlX = 12,
+    ControlI = 13,
+    ControlL = 14,
+    ControlO = 15,
+    Umlaut = 16,
+    Backquote = 17,
+    AcuteAccent = 18,
+    Carat = 19,
+    Tilde = 20,
+    Slash = 21,
+    Cedilla = 22,
+    DegreeSign = 23,
+}
+
+impl TelnetState {
+    // Is this the state of an editing sequence (such as an escape sequence or a compose sequence), and not that of
+    // plain data or of a telnet command?
+    #[inline]
+    pub fn is_editing(self) -> bool {
+        self as u8 >= Self::Return as u8
+    }
+
+    #[inline]
+    pub fn from_u8(n: u8) -> Self {
+        match n {
+            0 => Self::Data,
+            1 => Self::IAC,
+            2 => Self::Will,
+            3 => Self::Wont,
+            4 => Self::Do,
+            5 => Self::Dont,
+            6 => Self::SubnegotiationBegin,
+            7 => Self::SubnegotiationEnd,
+            8 => Self::Return,
+            9 => Self::Escape,
+            10 => Self::CSI,
+            11 => Self::ControlC,
+            12 => Self::ControlX,
+            13 => Self::ControlI,
+            14 => Self::ControlL,
+            15 => Self::ControlO,
+            16 => Self::Umlaut,
+            17 => Self::Backquote,
+            18 => Self::AcuteAccent,
+            19 => Self::Carat,
+            20 => Self::Tilde,
+            21 => Self::Slash,
+            22 => Self::Cedilla,
+            23 => Self::DegreeSign,
+            _ => Self::Data,
+        }
+    }
+}
+
 // Telnet subnegotiation states.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
 pub enum TelnetSubnegotiationState {
-    Idle,
-    NawsWidthHigh,
-    NawsWidthLow,
-    NawsHeightHigh,
-    NawsHeightLow,
-    NawsDone,
-    Unknown,
+    Idle = 0,
+    NAWSWidthHigh = 1,
+    NAWSWidthLow = 2,
+    NAWSHeightHigh = 3,
+    NAWSHeightLow = 4,
+    NAWSDone = 5,
+    Unknown = 6,
+}
+
+impl TelnetSubnegotiationState {
+    #[inline]
+    pub fn from_u8(n: u8) -> Self {
+        match n {
+            0 => Self::Idle,
+            1 => Self::NAWSWidthHigh,
+            2 => Self::NAWSWidthLow,
+            3 => Self::NAWSHeightHigh,
+            4 => Self::NAWSHeightLow,
+            5 => Self::NAWSDone,
+            6 => Self::Unknown,
+            _ => Self::Idle,
+        }
+    }
 }
 
 // Callback function pointer type.
@@ -166,7 +254,6 @@ pub struct TelnetInner {
     pub naws_height: AtomicI32,                             // NAWS negotiated screen height
     pub session: AtomicSessionOption,                       // link to session object
     pub login_timeout: ArcSwapOption<AbortHandle>,          // login timeout task
-    pub close_timeout: ArcSwapOption<AbortHandle>,          // close timeout task
     pub data: Mutex<Vec<char>>,                             // input data (allocated block)
     pub free: AtomicUsize,                                  // start of free area of allocated block
     pub point: AtomicUsize,                                 // current point location
@@ -179,10 +266,11 @@ pub struct TelnetInner {
     pub output_buffer: Mutex<OutputBuffer>,                 // pending data output
     pub command_buffer: Mutex<OutputBuffer>,                // pending command output
     pub outstanding: AtomicI32,                             // outstanding acknowledgement count
-    pub state: AtomicCell<char>,                            // input state (0/\r/IAC/WILL/WONT/DO/DONT/SB)
-    pub resume_state: AtomicCell<char>,                     // input state to resume after telnet command
+    pub state: AtomicU8,                                    // input state (0/\r/IAC/WILL/WONT/DO/DONT/SB)
+    pub resume_state: AtomicU8,                             // input state to resume after telnet command
     pub undrawn: AtomicBool,                                // input line undrawn for output?
     pub closing: AtomicBool,                                // connection closing?
+    pub close_timeout: ArcSwapOption<AbortHandle>,          // close timeout task
     pub close_on_eof: AtomicBool,                           // close connection on EOF?
     pub acknowledge: AtomicBool,                            // use telnet TIMING-MARK option?
     pub do_echo: AtomicBool,                                // should server be echoing?
@@ -198,7 +286,7 @@ pub struct TelnetInner {
     pub lbin_callback: AtomicCell<Option<CallbackFuncPtr>>, // TRANSMIT-BINARY callback (local)
     pub rbin_callback: AtomicCell<Option<CallbackFuncPtr>>, // TRANSMIT-BINARY callback (remote)
     pub naws_callback: AtomicCell<Option<CallbackFuncPtr>>, // NAWS callback (remote)
-    pub sb_state: AtomicCell<TelnetSubnegotiationState>,    // subnegotiation state
+    pub sb_state: AtomicU8,                                 // subnegotiation state
 }
 
 impl Telnet {
@@ -355,8 +443,7 @@ impl Telnet {
 
                 // Print message header.
                 if flag {
-                    // Quote reply sendlist if necessary, escaping any quotes and
-                    // backslashes in the name.
+                    // Quote reply sendlist if necessary, escaping any quotes and backslashes in the name.
                     let mut quote = false;
                     let mut reply_sendlist = String::new();
                     for c in from.name().chars() {
@@ -484,9 +571,11 @@ impl Telnet {
         }
 
         // Only welcome once, even if other option negotiations finish later.
-        for callback in [&self.0.lsga_callback, &self.0.rsga_callback, &self.0.lbin_callback, &self.0.rbin_callback, &self.0.echo_callback] {
-            callback.store(None);
-        }
+        self.0.lsga_callback.store(None);
+        self.0.rsga_callback.store(None);
+        self.0.lbin_callback.store(None);
+        self.0.rbin_callback.store(None);
+        self.0.echo_callback.store(None);
 
         // Announce guest account.
         #[cfg(feature = "guest-access")]
@@ -515,10 +604,8 @@ impl Telnet {
         }
 
         // Warn if about to shut down or restart!
-        if let Some(session) = self.session()
-            && session.server().shutdown_handle().is_some()
-        {
-            if session.server().restarting() {
+        if self.server().shutdown_handle().is_some() {
+            if self.server().restarting() {
                 self.output("*** This server is about to restart! ***\n\n");
             } else {
                 self.output("*** This server is about to shut down! ***\n\n");
@@ -797,17 +884,18 @@ impl Telnet {
         self.0.outstanding.try_update(Ordering::Relaxed, Ordering::Relaxed, |x| if x > 0 { Some(x - 1) } else { None }).ok();
     }
 
-    pub fn state(&self) -> char {
-        self.0.state.load()
+    pub fn state(&self) -> TelnetState {
+        TelnetState::from_u8(self.0.state.load(Ordering::Relaxed))
     }
 
-    pub fn set_state(&self, value: char) {
-        self.0.state.store(value);
+    pub fn set_state(&self, value: TelnetState) {
+        self.0.state.store(value as u8, Ordering::Relaxed);
     }
 
     // Resume the input state which a telnet command interrupted, if any.
     pub fn resume_state(&self) {
-        self.set_state(self.0.resume_state.swap(NULL));
+        let state = self.0.resume_state.swap(TelnetState::Data as u8, Ordering::Relaxed);
+        self.0.state.store(state, Ordering::Relaxed);
     }
 
     pub fn undrawn(&self) -> bool {
@@ -881,11 +969,11 @@ impl Telnet {
     }
 
     pub fn sb_state(&self) -> TelnetSubnegotiationState {
-        self.0.sb_state.load()
+        TelnetSubnegotiationState::from_u8(self.0.sb_state.load(Ordering::Relaxed))
     }
 
     pub fn set_sb_state(&self, value: TelnetSubnegotiationState) {
-        self.0.sb_state.store(value);
+        self.0.sb_state.store(value as u8, Ordering::Relaxed);
     }
 
     // Telnet constructor.
@@ -901,7 +989,6 @@ impl Telnet {
             naws_height: AtomicI32::new(0),               // No NAWS subnegotiation yet.
             session: AtomicSessionOption::new(None),
             login_timeout: ArcSwapOption::new(None),
-            close_timeout: ArcSwapOption::new(None),
             data: Mutex::new(vec![NULL; Self::INPUT_SIZE]), // Allocate input line buffer.
             free: AtomicUsize::new(0),                      // Mark input line as empty.
             point: AtomicUsize::new(0),
@@ -914,26 +1001,27 @@ impl Telnet {
             output_buffer: Mutex::new(OutputBuffer::new()),
             command_buffer: Mutex::new(OutputBuffer::new()),
             outstanding: AtomicI32::new(0),
-            state: AtomicCell::new(NULL),                               // telnet input state = 0 (data)
-            resume_state: AtomicCell::new(NULL),                        // no input state to resume
-            undrawn: AtomicBool::new(false),                            // Input line not undrawn.
-            closing: AtomicBool::new(false),                            // connection not closing
-            close_on_eof: AtomicBool::new(true),                        // close on EOF
-            acknowledge: AtomicBool::new(false),                        // Test TIMING-MARK option before use.
-            do_echo: AtomicBool::new(true),                             // Do echoing, if ECHO option enabled.
-            echo: AtomicU8::new(0),                                     // ECHO option off (local)
-            lsga: AtomicU8::new(0),                                     // SUPPRESS-GO-AHEAD option off (local)
-            rsga: AtomicU8::new(0),                                     // SUPPRESS-GO-AHEAD option off (remote)
-            lbin: AtomicU8::new(0),                                     // TRANSMIT-BINARY option off (local)
-            rbin: AtomicU8::new(0),                                     // TRANSMIT-BINARY option off (remote)
-            naws: AtomicU8::new(0),                                     // NAWS option off (remote)
-            echo_callback: AtomicCell::new(None),                       // no ECHO callback (local)
-            lsga_callback: AtomicCell::new(None),                       // no SUPPRESS-GO-AHEAD callback (local)
-            rsga_callback: AtomicCell::new(None),                       // no SUPPRESS-GO-AHEAD callback (remote)
-            lbin_callback: AtomicCell::new(None),                       // no TRANSMIT-BINARY callback (local)
-            rbin_callback: AtomicCell::new(None),                       // no TRANSMIT-BINARY callback (remote)
-            naws_callback: AtomicCell::new(None),                       // no NAWS callback (remote)
-            sb_state: AtomicCell::new(TelnetSubnegotiationState::Idle), // telnet subnegotiation state = idle
+            state: AtomicU8::new(TelnetState::Data as u8),                  // telnet input state = 0 (data)
+            resume_state: AtomicU8::new(TelnetState::Data as u8),           // no input state to resume
+            undrawn: AtomicBool::new(false),                                // Input line not undrawn.
+            closing: AtomicBool::new(false),                                // connection not closing
+            close_timeout: ArcSwapOption::new(None),                        // no close timeout
+            close_on_eof: AtomicBool::new(true),                            // close on EOF
+            acknowledge: AtomicBool::new(false),                            // Test TIMING-MARK option before use.
+            do_echo: AtomicBool::new(true),                                 // Do echoing, if ECHO option enabled.
+            echo: AtomicU8::new(0),                                         // ECHO option off (local)
+            lsga: AtomicU8::new(0),                                         // SUPPRESS-GO-AHEAD option off (local)
+            rsga: AtomicU8::new(0),                                         // SUPPRESS-GO-AHEAD option off (remote)
+            lbin: AtomicU8::new(0),                                         // TRANSMIT-BINARY option off (local)
+            rbin: AtomicU8::new(0),                                         // TRANSMIT-BINARY option off (remote)
+            naws: AtomicU8::new(0),                                         // NAWS option off (remote)
+            echo_callback: AtomicCell::new(None),                           // no ECHO callback (local)
+            lsga_callback: AtomicCell::new(None),                           // no SUPPRESS-GO-AHEAD callback (local)
+            rsga_callback: AtomicCell::new(None),                           // no SUPPRESS-GO-AHEAD callback (remote)
+            lbin_callback: AtomicCell::new(None),                           // no TRANSMIT-BINARY callback (local)
+            rbin_callback: AtomicCell::new(None),                           // no TRANSMIT-BINARY callback (remote)
+            naws_callback: AtomicCell::new(None),                           // no NAWS callback (remote)
+            sb_state: AtomicU8::new(TelnetSubnegotiationState::Idle as u8), // telnet subnegotiation state = idle
         }));
 
         COUNT.fetch_add(1); // Increment connection count.
@@ -1111,10 +1199,11 @@ impl Telnet {
     // Connection is closed.
     pub fn closed(&self) {
         // Cancel login and close timeouts, if any.
-        for timeout in [&self.0.login_timeout, &self.0.close_timeout] {
-            if let Some(timeout) = timeout.swap(None) {
-                timeout.abort();
-            }
+        if let Some(handle) = self.0.login_timeout.swap(None) {
+            handle.abort();
+        }
+        if let Some(handle) = self.0.close_timeout.swap(None) {
+            handle.abort();
         }
 
         // Detach associated session.
@@ -1880,18 +1969,16 @@ impl Telnet {
             from += 1;
             let state = self.state();
 
-            // Telnet commands can appear anywhere in the input, even in the middle
-            // of an editing sequence (such as an escape sequence or a compose
-            // sequence), so save the editing state to resume after the command.
-            // (Telnet command states all use values from 240 to 255.)
-            if n == TELNET_IAC && state != NULL && state < TELNET_SUBNEGOTIATION_END {
-                self.0.resume_state.store(state);
-                self.set_state(TELNET_IAC);
+            // Telnet commands can appear anywhere in the input, even in the middle of an editing sequence (such as an
+            // escape sequence or a compose sequence), so save the editing state to resume after the command.
+            if n == TELNET_IAC && state.is_editing() {
+                self.0.resume_state.store(state as u8, Ordering::Relaxed);
+                self.set_state(TelnetState::IAC);
                 continue;
             }
 
             match state {
-                TELNET_IAC => match n {
+                TelnetState::IAC => match n {
                     TELNET_ABORT_OUTPUT => {
                         // Abort all output data.
                         self.output_buffer().reset();
@@ -1913,27 +2000,28 @@ impl Telnet {
                         self.erase_line();
                         self.resume_state();
                     }
-                    TELNET_WILL | TELNET_WONT | TELNET_DO | TELNET_DONT | TELNET_SUBNEGOTIATION_BEGIN => {
-                        // Option negotiation/subnegotiation.  Remember which type.
-                        self.set_state(n);
-                    }
+                    // Option negotiation/subnegotiation.  Remember which type.
+                    TELNET_WILL => self.set_state(TelnetState::Will),
+                    TELNET_WONT => self.set_state(TelnetState::Wont),
+                    TELNET_DO => self.set_state(TelnetState::Do),
+                    TELNET_DONT => self.set_state(TelnetState::Dont),
+                    TELNET_SUBNEGOTIATION_BEGIN => self.set_state(TelnetState::SubnegotiationBegin),
                     TELNET_IAC => {
-                        // Escaped (doubled) TelnetIAC is data.  (This abandons
-                        // any interrupted editing sequence.)
+                        // Escaped (doubled) TelnetIAC is data.  (This abandons any interrupted editing sequence.)
                         self.insert_char(TELNET_IAC);
-                        self.set_state(NULL);
-                        self.0.resume_state.store(NULL);
+                        self.0.resume_state.store(TelnetState::Data as u8, Ordering::Relaxed);
+                        self.set_state(TelnetState::Data);
                     }
                     _ => {
                         // Ignore any other telnet command.
                         self.resume_state();
                     }
                 },
-                TELNET_WILL | TELNET_WONT => {
+                TelnetState::Will | TelnetState::Wont => {
                     // Negotiate remote option.
                     match n {
                         TELNET_TRANSMIT_BINARY => {
-                            if state == TELNET_WILL {
+                            if state == TelnetState::Will {
                                 self.0.rbin.store(self.rbin() | TELNET_WILL_WONT, Ordering::Relaxed);
                                 if self.rbin() & TELNET_DO_DONT == 0 {
                                     // Turn on TRANSMIT-BINARY option.
@@ -1959,7 +2047,7 @@ impl Telnet {
                             }
                         }
                         TELNET_SUPPRESS_GO_AHEAD => {
-                            if state == TELNET_WILL {
+                            if state == TelnetState::Will {
                                 self.0.rsga.store(self.rsga() | TELNET_WILL_WONT, Ordering::Relaxed);
                                 if self.rsga() & TELNET_DO_DONT == 0 {
                                     // Turn on SUPPRESS-GO-AHEAD option.
@@ -1985,7 +2073,7 @@ impl Telnet {
                             }
                         }
                         TELNET_NAWS => {
-                            if state == TELNET_WILL {
+                            if state == TelnetState::Will {
                                 self.0.naws.store(self.naws() | TELNET_WILL_WONT, Ordering::Relaxed);
                                 if self.naws() & TELNET_DO_DONT == 0 {
                                     // Turn on NAWS option.
@@ -2018,18 +2106,18 @@ impl Telnet {
                         }
                         _ => {
                             // Don't know this option, refuse it.
-                            if state == TELNET_WILL {
+                            if state == TelnetState::Will {
                                 self.command(&[TELNET_IAC, TELNET_DONT, n]);
                             }
                         }
                     }
                     self.resume_state();
                 }
-                TELNET_DO | TELNET_DONT => {
+                TelnetState::Do | TelnetState::Dont => {
                     // Negotiate local option.
                     match n {
                         TELNET_TRANSMIT_BINARY => {
-                            if state == TELNET_DO {
+                            if state == TelnetState::Do {
                                 self.0.lbin.store(self.lbin() | TELNET_DO_DONT, Ordering::Relaxed);
                                 if self.lbin() & TELNET_WILL_WONT == 0 {
                                     // Turn on TRANSMIT-BINARY option.
@@ -2055,7 +2143,7 @@ impl Telnet {
                             }
                         }
                         TELNET_ECHO => {
-                            if state == TELNET_DO {
+                            if state == TelnetState::Do {
                                 self.0.echo.store(self.echo_option() | TELNET_DO_DONT, Ordering::Relaxed);
                                 if self.echo_option() & TELNET_WILL_WONT == 0 {
                                     // Turn on ECHO option.
@@ -2076,7 +2164,7 @@ impl Telnet {
                             }
                         }
                         TELNET_SUPPRESS_GO_AHEAD => {
-                            if state == TELNET_DO {
+                            if state == TelnetState::Do {
                                 self.0.lsga.store(self.lsga() | TELNET_DO_DONT, Ordering::Relaxed);
                                 if self.lsga() & TELNET_WILL_WONT == 0 {
                                     // Turn on SUPPRESS-GO-AHEAD option.
@@ -2103,25 +2191,25 @@ impl Telnet {
                         }
                         _ => {
                             // Don't know this option, refuse it.
-                            if state == TELNET_DO {
+                            if state == TelnetState::Do {
                                 self.command(&[TELNET_IAC, TELNET_WONT, n]);
                             }
                         }
                     }
                     self.resume_state();
                 }
-                TELNET_SUBNEGOTIATION_BEGIN | TELNET_SUBNEGOTIATION_END => {
+                TelnetState::SubnegotiationBegin | TelnetState::SubnegotiationEnd => {
                     // Process option subnegotiation sequence.
-                    if state == TELNET_SUBNEGOTIATION_BEGIN && n == TELNET_IAC {
+                    if state == TelnetState::SubnegotiationBegin && n == TELNET_IAC {
                         // Watch for IAC in subnegotiation sequence.
-                        self.set_state(TELNET_SUBNEGOTIATION_END);
+                        self.set_state(TelnetState::SubnegotiationEnd);
                         continue;
-                    } else if state == TELNET_SUBNEGOTIATION_END {
+                    } else if state == TelnetState::SubnegotiationEnd {
                         // Received IAC during subnegotiation sequence, check for SE.
                         if n == TELNET_SUBNEGOTIATION_END {
                             // Subnegotiation sequence is complete.
                             match self.sb_state() {
-                                TelnetSubnegotiationState::NawsDone => {
+                                TelnetSubnegotiationState::NAWSDone => {
                                     // NAWS subnegotiation was successful; set the new size.
                                     self.set_new_width(self.naws_width());
                                     self.set_new_height(self.naws_height());
@@ -2135,7 +2223,7 @@ impl Telnet {
                             continue;
                         } else {
                             // Return to subnegotiation sequence processing.
-                            self.set_state(TELNET_SUBNEGOTIATION_BEGIN);
+                            self.set_state(TelnetState::SubnegotiationBegin);
                         }
 
                         // Allow doubled IAC to fall through as data, ignore others.
@@ -2151,7 +2239,7 @@ impl Telnet {
                             match n {
                                 TELNET_NAWS => {
                                     // NAWS subnegotiation started.
-                                    self.set_sb_state(TelnetSubnegotiationState::NawsWidthHigh);
+                                    self.set_sb_state(TelnetSubnegotiationState::NAWSWidthHigh);
                                 }
                                 _ => {
                                     // Unknown option subnegotiation started; ignore it.
@@ -2159,84 +2247,84 @@ impl Telnet {
                                 }
                             }
                         }
-                        TelnetSubnegotiationState::NawsWidthHigh => {
+                        TelnetSubnegotiationState::NAWSWidthHigh => {
                             // Get high byte of terminal width.
                             self.set_naws_width(n as i32 * 256);
-                            self.set_sb_state(TelnetSubnegotiationState::NawsWidthLow);
+                            self.set_sb_state(TelnetSubnegotiationState::NAWSWidthLow);
                         }
-                        TelnetSubnegotiationState::NawsWidthLow => {
+                        TelnetSubnegotiationState::NAWSWidthLow => {
                             // Get low byte of terminal width.
                             self.set_naws_width(self.naws_width() + n as i32);
-                            self.set_sb_state(TelnetSubnegotiationState::NawsHeightHigh);
+                            self.set_sb_state(TelnetSubnegotiationState::NAWSHeightHigh);
                         }
-                        TelnetSubnegotiationState::NawsHeightHigh => {
+                        TelnetSubnegotiationState::NAWSHeightHigh => {
                             // Get high byte of terminal height.
                             self.set_naws_height(n as i32 * 256);
-                            self.set_sb_state(TelnetSubnegotiationState::NawsHeightLow);
+                            self.set_sb_state(TelnetSubnegotiationState::NAWSHeightLow);
                         }
-                        TelnetSubnegotiationState::NawsHeightLow => {
+                        TelnetSubnegotiationState::NAWSHeightLow => {
                             // Get low byte of terminal height.
                             self.set_naws_height(self.naws_height() + n as i32);
-                            self.set_sb_state(TelnetSubnegotiationState::NawsDone);
+                            self.set_sb_state(TelnetSubnegotiationState::NAWSDone);
                         }
                         _ => {
                             // Ignore subnegotiation data in other states.
                         }
                     }
                 }
-                RETURN => {
+                TelnetState::Return => {
                     // Throw away next character.
-                    self.set_state(NULL);
+                    self.set_state(TelnetState::Data);
                     if n != NULL && n != NEWLINE {
                         from -= 1;
                     }
                 }
-                ESCAPE => match n {
-                    '[' | 'O' => self.set_state(CSI),
+                TelnetState::Escape => match n {
+                    '[' | 'O' => self.set_state(TelnetState::CSI),
                     CONTROL_L => {
                         self.undraw_input();
                         self.output("\x1b[H\x1b[J"); // XXX ANSI!
                         self.redraw_input();
-                        self.set_state(NULL);
+                        self.set_state(TelnetState::Data);
                     }
                     'b' => {
                         self.backward_word();
-                        self.set_state(NULL);
+                        self.set_state(TelnetState::Data);
                     }
                     'c' => {
                         self.capitalize_word();
-                        self.set_state(NULL);
+                        self.set_state(TelnetState::Data);
                     }
                     'd' => {
                         self.delete_word();
-                        self.set_state(NULL);
+                        self.set_state(TelnetState::Data);
                     }
                     'f' => {
                         self.forward_word();
-                        self.set_state(NULL);
+                        self.set_state(TelnetState::Data);
                     }
                     'l' => {
                         self.downcase_word();
-                        self.set_state(NULL);
+                        self.set_state(TelnetState::Data);
                     }
                     't' => {
                         self.transpose_words();
-                        self.set_state(NULL);
+                        self.set_state(TelnetState::Data);
                     }
                     'u' => {
                         self.upcase_word();
-                        self.set_state(NULL);
+                        self.set_state(TelnetState::Data);
                     }
                     BACKSPACE | DELETE => {
                         self.erase_word();
-                        self.set_state(NULL);
+                        self.set_state(TelnetState::Data);
                     }
                     _ => {
                         self.output_char(BELL);
-                        self.set_state(NULL);
+                        self.set_state(TelnetState::Data);
                     }
                 },
-                CSI => {
+                TelnetState::CSI => {
                     match n {
                         'A' => self.previous_line(),
                         'B' => self.next_line(),
@@ -2244,23 +2332,23 @@ impl Telnet {
                         'D' => self.backward_char(),
                         _ => self.output_char(BELL),
                     }
-                    self.set_state(NULL);
+                    self.set_state(TelnetState::Data);
                 }
-                CONTROL_C => {
+                TelnetState::ControlC => {
                     // Compose character.
-                    self.set_state(NULL);
+                    self.set_state(TelnetState::Data);
                     match n {
                         // Extended compose sequences.
-                        CONTROL_I => self.set_state(CONTROL_I),       // Compose Icelandic character.
-                        CONTROL_L => self.set_state(CONTROL_L),       // Compose ligature.
-                        CONTROL_O => self.set_state(DEGREE_SIGN),     // Compose ring-accented character.
-                        QUOTE => self.set_state(UMLAUT),              // Compose umlaut-accented character.
-                        BACKQUOTE => self.set_state(BACKQUOTE),       // Compose grave-accented character.
-                        SINGLE_QUOTE => self.set_state(ACUTE_ACCENT), // Compose acute-accented character.
-                        CARAT => self.set_state(CARAT),               // Compose circumflex-accented character.
-                        TILDE => self.set_state(TILDE),               // Compose tilde-accented character.
-                        SLASH => self.set_state(SLASH),               // Compose slash-accented character.
-                        COMMA => self.set_state(CEDILLA),             // Compose cedilla-accented character.
+                        CONTROL_I => self.set_state(TelnetState::ControlI),   // Compose Icelandic character.
+                        CONTROL_L => self.set_state(TelnetState::ControlL),   // Compose ligature.
+                        CONTROL_O => self.set_state(TelnetState::DegreeSign), // Compose ring-accented character.
+                        QUOTE => self.set_state(TelnetState::Umlaut),         // Compose umlaut-accented character.
+                        BACKQUOTE => self.set_state(TelnetState::Backquote),  // Compose grave-accented character.
+                        SINGLE_QUOTE => self.set_state(TelnetState::AcuteAccent), // Compose acute-accented character.
+                        CARAT => self.set_state(TelnetState::Carat),          // Compose circumflex-accented character.
+                        TILDE => self.set_state(TelnetState::Tilde),          // Compose tilde-accented character.
+                        SLASH => self.set_state(TelnetState::Slash),          // Compose slash-accented character.
+                        COMMA => self.set_state(TelnetState::Cedilla),        // Compose cedilla-accented character.
 
                         // Simple compose sequences.
                         CONTROL_N => self.insert_char(NOT_SIGN),
@@ -2307,15 +2395,15 @@ impl Telnet {
                         _ => self.output_char(BELL),
                     }
                 }
-                CONTROL_X => {
+                TelnetState::ControlX => {
                     // Command character.
-                    self.set_state(NULL);
+                    self.set_state(TelnetState::Data);
                     match n {
                         CONTROL_E => self.set_echo(!self.get_echo()), // Toggle remote echo.
                         _ => self.output_char(BELL),
                     }
                 }
-                UMLAUT => {
+                TelnetState::Umlaut => {
                     // Compose umlaut-accented character.
                     match n {
                         QUOTE => self.insert_char(UMLAUT),
@@ -2332,9 +2420,9 @@ impl Telnet {
                         'y' => self.insert_char(Y_UMLAUT_LOWER),
                         _ => self.output_char(BELL),
                     }
-                    self.set_state(NULL);
+                    self.set_state(TelnetState::Data);
                 }
-                BACKQUOTE => {
+                TelnetState::Backquote => {
                     // Compose grave-accented character.
                     match n {
                         BACKQUOTE => self.insert_char(BACKQUOTE),
@@ -2350,9 +2438,9 @@ impl Telnet {
                         'u' => self.insert_char(U_GRAVE_LOWER),
                         _ => self.output_char(BELL),
                     }
-                    self.set_state(NULL);
+                    self.set_state(TelnetState::Data);
                 }
-                ACUTE_ACCENT => {
+                TelnetState::AcuteAccent => {
                     // Compose acute-accented character.
                     match n {
                         SINGLE_QUOTE => self.insert_char(ACUTE_ACCENT),
@@ -2370,9 +2458,9 @@ impl Telnet {
                         'y' => self.insert_char(Y_ACUTE_LOWER),
                         _ => self.output_char(BELL),
                     }
-                    self.set_state(NULL);
+                    self.set_state(TelnetState::Data);
                 }
-                CARAT => {
+                TelnetState::Carat => {
                     // Compose circumflex-accented character.
                     match n {
                         CARAT => self.insert_char(CARAT),
@@ -2388,9 +2476,9 @@ impl Telnet {
                         'u' => self.insert_char(U_CIRCUMFLEX_LOWER),
                         _ => self.output_char(BELL),
                     }
-                    self.set_state(NULL);
+                    self.set_state(TelnetState::Data);
                 }
-                TILDE => {
+                TelnetState::Tilde => {
                     // Compose tilde-accented character.
                     match n {
                         TILDE => self.insert_char(TILDE),
@@ -2402,9 +2490,9 @@ impl Telnet {
                         'o' => self.insert_char(O_TILDE_LOWER),
                         _ => self.output_char(BELL),
                     }
-                    self.set_state(NULL);
+                    self.set_state(TelnetState::Data);
                 }
-                DEGREE_SIGN => {
+                TelnetState::DegreeSign => {
                     // Compose ring-accented character.
                     match n {
                         CONTROL_O | 'o' => self.insert_char(DEGREE_SIGN),
@@ -2412,9 +2500,9 @@ impl Telnet {
                         'a' => self.insert_char(A_RING_LOWER),
                         _ => self.output_char(BELL),
                     }
-                    self.set_state(NULL);
+                    self.set_state(TelnetState::Data);
                 }
-                SLASH => {
+                TelnetState::Slash => {
                     // Compose slash-accented character.
                     match n {
                         SLASH => self.insert_char(DIVISION_SIGN),
@@ -2425,9 +2513,9 @@ impl Telnet {
                         'o' => self.insert_char(O_SLASH_LOWER),
                         _ => self.output_char(BELL),
                     }
-                    self.set_state(NULL);
+                    self.set_state(TelnetState::Data);
                 }
-                CEDILLA => {
+                TelnetState::Cedilla => {
                     // Compose cedilla-accented character.
                     match n {
                         COMMA => self.insert_char(CEDILLA),
@@ -2435,9 +2523,9 @@ impl Telnet {
                         'c' => self.insert_char(C_CEDILLA_LOWER),
                         _ => self.output_char(BELL),
                     }
-                    self.set_state(NULL);
+                    self.set_state(TelnetState::Data);
                 }
-                CONTROL_I => {
+                TelnetState::ControlI => {
                     // Compose Icelandic character.
                     match n {
                         'E' => self.insert_char(ETH_ICELANDIC),
@@ -2446,9 +2534,9 @@ impl Telnet {
                         't' => self.insert_char(THORN_ICELANDIC_LOWER),
                         _ => self.output_char(BELL),
                     }
-                    self.set_state(NULL);
+                    self.set_state(TelnetState::Data);
                 }
-                CONTROL_L => {
+                TelnetState::ControlL => {
                     // Compose ligature.
                     match n {
                         'A' => self.insert_char(AE_LIGATURE),
@@ -2456,20 +2544,20 @@ impl Telnet {
                         's' => self.insert_char(SZ_LIGATURE_LOWER),
                         _ => self.output_char(BELL),
                     }
-                    self.set_state(NULL);
+                    self.set_state(TelnetState::Data);
                 }
                 _ => {
                     // Normal data.
-                    self.set_state(NULL);
+                    self.set_state(TelnetState::Data);
                     from -= 1; // Backup to current input character.
-                    while self.state() == NULL && from < from_end && self.free() < self.data().len() && self.fd() != -1 {
+                    while self.state() == TelnetState::Data && from < from_end && self.free() < self.data().len() && self.fd() != -1 {
                         let n = char::from(buf[from]);
                         from += 1;
                         match n {
-                            TELNET_IAC => self.set_state(TELNET_IAC),
+                            TELNET_IAC => self.set_state(TelnetState::IAC),
                             CONTROL_A => self.beginning_of_line(),
                             CONTROL_B => self.backward_char(),
-                            CONTROL_C => self.set_state(CONTROL_C), // Compose character.
+                            CONTROL_C => self.set_state(TelnetState::ControlC), // Compose character.
                             CONTROL_D => {
                                 if self.close_on_eof() && self.0.point.load(Ordering::Relaxed) == self.free() && self.free() == 0 {
                                     self.close(true);
@@ -2489,17 +2577,17 @@ impl Telnet {
                             CONTROL_T => self.transpose_chars(),
                             CONTROL_U => self.erase_line(),
                             CONTROL_Y => self.yank(),
-                            CONTROL_X => self.set_state(CONTROL_X), // Command character.
+                            CONTROL_X => self.set_state(TelnetState::ControlX), // Command character.
                             BACKSPACE | DELETE => self.erase_char(),
                             SEMICOLON => self.do_semicolon(),
                             COLON => self.do_colon(),
                             RETURN => {
-                                self.set_state(RETURN);
+                                self.set_state(TelnetState::Return);
                                 self.accept_input();
                             }
                             NEWLINE => self.accept_input(),
-                            ESCAPE => self.set_state(ESCAPE),
-                            CSI => self.set_state(CSI),
+                            ESCAPE => self.set_state(TelnetState::Escape),
+                            CSI => self.set_state(TelnetState::CSI),
                             _ => self.insert_char(n),
                         }
                     }
@@ -2591,10 +2679,10 @@ impl Telnet {
             return;
         }
 
-        // If closing, only TIMING-MARK replies are still awaited.  Don't wait
-        // for them forever, since raw TCP clients never reply.
+        // If closing, only TIMING-MARK replies are still awaited.  Don't wait for them forever, since raw TCP clients
+        // never reply.
         if self.closing() && self.0.close_timeout.load().is_none() {
-            // (The telnet reference is weak here too.)
+            // The connection reference is weak, since the connection refers to its close timeout task.
             let telnet = Arc::downgrade(&self.0);
             let handle = tokio::spawn(async move {
                 sleep(Self::CLOSE_TIMEOUT_TIME).await;
@@ -2702,6 +2790,7 @@ fn is_welcome(callback: &AtomicCell<Option<CallbackFuncPtr>>) -> bool {
 const fn assert_send_sync_static<T: Send + Sync + 'static>() {}
 const _: () = {
     assert_send_sync_static::<CallbackFuncPtr>();
+    assert_send_sync_static::<TelnetState>();
     assert_send_sync_static::<TelnetSubnegotiationState>();
     assert_send_sync_static::<Select>();
     assert_send_sync_static::<Telnet>();
