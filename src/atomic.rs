@@ -43,6 +43,7 @@ use crate::timestamp::Timestamp;
 use crate::user::{User, UserInner};
 use arc_swap::{ArcSwap, ArcSwapOption, Guard};
 use im::{HashMap, HashSet, OrdMap, OrdSet, Vector};
+use std::fmt;
 use std::hash::Hash;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI8, AtomicI16, AtomicI32, AtomicI64, AtomicIsize, AtomicU8, AtomicU16, AtomicU32, AtomicU64, AtomicUsize, Ordering};
@@ -347,8 +348,14 @@ macro_rules! atomic_collection {
 macro_rules! atomic_handle {
     ($handle:ident, $inner:ident, $atomic:ident, $borrow:ident, $atomic_opt:ident, $borrow_opt:ident) => {
         #[doc = concat!("Lock-free atomic required `", stringify!($handle), "` storage using arc_swap.")]
-        #[derive(Debug)]
         pub struct $atomic(ArcSwap<$inner>);
+
+        // (Formatted as the handle is, so that a handle which is summarized for debugging is summarized here too.)
+        impl fmt::Debug for $atomic {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                fmt::Debug::fmt(&self.snapshot(), f)
+            }
+        }
 
         /// Borrow that pins the current value (no Arc clone).
         pub struct $borrow(Guard<Arc<$inner>>);
@@ -386,8 +393,14 @@ macro_rules! atomic_handle {
         }
 
         #[doc = concat!("Lock-free atomic optional `", stringify!($handle), "` storage using arc_swap.")]
-        #[derive(Debug)]
         pub struct $atomic_opt(ArcSwapOption<$inner>);
+
+        // (Formatted as the handle is, if there is one.)
+        impl fmt::Debug for $atomic_opt {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                fmt::Debug::fmt(&self.snapshot(), f)
+            }
+        }
 
         /// Borrow that pins the current value (no Arc clone).
         pub struct $borrow_opt(Guard<Option<Arc<$inner>>>);

@@ -30,6 +30,7 @@ use crate::timestamp::Timestamp;
 use crate::user::{USER_MANAGER, User, verify_password};
 use parking_lot::{Mutex, MutexGuard};
 use std::collections::VecDeque;
+use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock};
 use unicase::UniCase;
@@ -134,8 +135,18 @@ pub static DEFAULTS: LazyLock<AtomicHashMap<String, String>> = LazyLock::new(|| 
 });
 
 // Session handle.  (This is cheap to clone; all clones refer to the same session.)
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Session(pub Arc<SessionInner>);
+
+// A session handle is formatted for debugging as a one-line summary, and not as the data of the session.  Sessions are
+// referred to by many things which they refer to in turn (their connection, their user, the members of their
+// discussions, the recipients of their messages), so formatting the data would recurse without end.
+impl fmt::Debug for Session {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let id = self.id();
+        write!(f, "Session(#{id})")
+    }
+}
 
 // Data about a particular session.
 #[derive(Debug)]

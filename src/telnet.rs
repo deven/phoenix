@@ -25,6 +25,7 @@ use crate::timestamp::Timestamp;
 use crossbeam_utils::atomic::AtomicCell;
 use parking_lot::{Mutex, MutexGuard};
 use std::collections::VecDeque;
+use std::fmt;
 use std::io::{self, ErrorKind};
 use std::os::fd::{AsRawFd, RawFd};
 use std::sync::Arc;
@@ -222,8 +223,17 @@ impl Default for Select {
 }
 
 // Telnet handle.  (This is cheap to clone; all clones refer to the same connection.)
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Telnet(pub Arc<TelnetInner>);
+
+// A telnet handle is formatted for debugging as a one-line summary, and not as the data of the connection, which refers
+// to the session which refers back to it.
+impl fmt::Debug for Telnet {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let fd = self.fd();
+        write!(f, "Telnet(fd {fd})")
+    }
+}
 
 // Connections are compared by identity.
 impl PartialEq for Telnet {
