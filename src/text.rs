@@ -11,6 +11,7 @@ use std::borrow::Borrow;
 use std::cmp::Ordering;
 use std::fmt;
 use std::hash::{Hash, Hasher};
+use std::iter::FusedIterator;
 use std::ops::{Add, Deref, Index, Range};
 use std::slice::SliceIndex;
 use std::sync::{Arc, LazyLock};
@@ -261,6 +262,12 @@ fn fold_case(s: &str) -> String {
     UniCase::new(s).to_folded_case()
 }
 
+// Fold the case of one character.  (The result can be more than one.)
+fn fold_char(c: char) -> String {
+    let mut buf = [0; 4];
+    fold_case(c.encode_utf8(&mut buf))
+}
+
 // A string with its case folded, which remembers where each character of the
 // original went, so that a match in the folded string can be found in the
 // original.  (Folding can change the length: "\u{df}" folds to "ss".)
@@ -273,14 +280,13 @@ impl Folded {
     fn new(s: &str) -> Self {
         let mut text = String::with_capacity(s.len());
         let mut bounds = Vec::with_capacity(s.len() + 1);
-        let mut buf = [0; 4];
 
         for (pos, c) in s.char_indices() {
             bounds.push((text.len(), pos));
             if c.is_ascii() {
                 text.push(c.to_ascii_lowercase());
             } else {
-                text.push_str(&fold_case(c.encode_utf8(&mut buf)));
+                text.push_str(&fold_char(c));
             }
         }
         bounds.push((text.len(), s.len()));
@@ -293,6 +299,252 @@ impl Folded {
         let index = self.bounds.binary_search_by_key(&folded, |&(folded, _)| folded).ok()?;
         Some(self.bounds[index].1)
     }
+
+    // All matches of a folded pattern, as ranges of the original string: from
+    // the left, not overlapping.  (An empty pattern matches at every
+    // character boundary, as it does for str.)
+    fn matches(&self, pat: &str) -> Vec<Range<usize>> {
+        let mut ranges = Vec::new();
+
+        if pat.is_empty() {
+            return self.bounds.iter().map(|&(_, pos)| pos..pos).collect();
+        }
+
+        let mut from = 0;
+        while let Some(found) = self.text[from..].find(pat) {
+            let start = from + found;
+            let end = start + pat.len();
+            if let (Some(a), Some(b)) = (self.original(start), self.original(end)) {
+                ranges.push(a..b);
+                from = end;
+            } else {
+                // Not on character boundaries of the original; look further on.
+                from = start + self.text[start..].chars().next().map_or(1, char::len_utf8);
+            }
+        }
+        ranges
+    }
+
+    // All matches of a folded pattern, as ranges of the original string: from
+    // the right, not overlapping.
+    fn rmatches(&self, pat: &str) -> Vec<Range<usize>> {
+        let mut ranges = Vec::new();
+
+        if pat.is_empty() {
+            return self.bounds.iter().rev().map(|&(_, pos)| pos..pos).collect();
+        }
+
+        let mut to = self.text.len();
+        while let Some(start) = self.text[..to].rfind(pat) {
+            let end = start + pat.len();
+            if let (Some(a), Some(b)) = (self.original(start), self.original(end)) {
+                ranges.push(a..b);
+                to = start;
+            } else {
+                // Not on character boundaries of the original; look further back.
+                to = end - self.text[..end].chars().next_back().map_or(1, char::len_utf8);
+            }
+        }
+        ranges
+    }
+}
+
+/// A pattern to search a text for, with the methods of `TextStr`.
+///
+/// A pattern can be:
+///
+/// * a string (`&str`, `&String`, `&Text` or `&TextStr`) or a `char`, which
+///   matches ignoring case, the way `Text` compares;
+/// * a set of characters (`[char; N]`, `&[char; N]` or `&[char]`), which
+///   matches any one of them, ignoring case;
+/// * a function or closure `FnMut(char) -> bool`, which matches any one
+///   character it returns true for.  It is given the characters of the text
+///   as they are, so whether it ignores case is up to the function.
+///
+/// # Examples
+/// ```
+/// use phoenix_cmc::text::Text;
+///
+/// let text = Text::new("Alpha, BETA; gamma");
+///
+/// assert!(text.contains("beta"));
+/// assert!(text.starts_with('a'));
+/// assert_eq!(text.split([',', ';']).count(), 3);
+/// assert_eq!(text.split(char::is_whitespace).last().unwrap(), "GAMMA");
+/// ```
+pub trait TextPattern<'p> {
+    #[doc(hidden)]
+    fn into_matcher(self) -> Matcher<'p>;
+}
+
+// How a pattern is searched for.
+#[doc(hidden)]
+pub enum Matcher<'p> {
+    Text(String),                            // A string to find, with its case folded.
+    Char(Box<dyn FnMut(char) -> bool + 'p>), // A test for one character.
+}
+
+impl<'p> Matcher<'p> {
+    // A test for any one of a set of characters, ignoring case.
+    fn char_set(chars: impl IntoIterator<Item = char>) -> Self {
+        let chars: Vec<String> = chars.into_iter().map(fold_char).collect();
+        Matcher::Char(Box::new(move |c| chars.contains(&fold_char(c))))
+    }
+}
+
+impl<'p> TextPattern<'p> for &str {
+    fn into_matcher(self) -> Matcher<'p> {
+        Matcher::Text(fold_case(self))
+    }
+}
+
+impl<'p> TextPattern<'p> for &&str {
+    fn into_matcher(self) -> Matcher<'p> {
+        Matcher::Text(fold_case(self))
+    }
+}
+
+impl<'p> TextPattern<'p> for &String {
+    fn into_matcher(self) -> Matcher<'p> {
+        Matcher::Text(fold_case(self))
+    }
+}
+
+impl<'p> TextPattern<'p> for &Text {
+    fn into_matcher(self) -> Matcher<'p> {
+        Matcher::Text(fold_case(self.as_str()))
+    }
+}
+
+impl<'p> TextPattern<'p> for &TextStr {
+    fn into_matcher(self) -> Matcher<'p> {
+        Matcher::Text(fold_case(self.as_str()))
+    }
+}
+
+impl<'p> TextPattern<'p> for char {
+    fn into_matcher(self) -> Matcher<'p> {
+        Matcher::Text(fold_char(self))
+    }
+}
+
+impl<'p, const N: usize> TextPattern<'p> for [char; N] {
+    fn into_matcher(self) -> Matcher<'p> {
+        Matcher::char_set(self)
+    }
+}
+
+impl<'p, const N: usize> TextPattern<'p> for &[char; N] {
+    fn into_matcher(self) -> Matcher<'p> {
+        Matcher::char_set(self.iter().copied())
+    }
+}
+
+impl<'p> TextPattern<'p> for &[char] {
+    fn into_matcher(self) -> Matcher<'p> {
+        Matcher::char_set(self.iter().copied())
+    }
+}
+
+impl<'p, F: FnMut(char) -> bool + 'p> TextPattern<'p> for F {
+    fn into_matcher(self) -> Matcher<'p> {
+        Matcher::Char(Box::new(self))
+    }
+}
+
+/// An iterator over parts of a text: the pieces it was split into, or the
+/// matches found in it.  Each part is a `&TextStr`, in the text's own case.
+#[derive(Clone, Debug)]
+pub struct Parts<'a> {
+    text: &'a TextStr,
+    ranges: std::vec::IntoIter<Range<usize>>,
+}
+
+impl<'a> Parts<'a> {
+    fn new(text: &'a TextStr, ranges: Vec<Range<usize>>) -> Self {
+        Parts { text, ranges: ranges.into_iter() }
+    }
+
+    fn part(&self, range: Range<usize>) -> &'a TextStr {
+        let text: &'a TextStr = self.text;
+        &text[range]
+    }
+}
+
+impl<'a> Iterator for Parts<'a> {
+    type Item = &'a TextStr;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let range = self.ranges.next()?;
+        Some(self.part(range))
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.ranges.size_hint()
+    }
+}
+
+impl DoubleEndedIterator for Parts<'_> {
+    fn next_back(&mut self) -> Option<Self::Item> {
+        let range = self.ranges.next_back()?;
+        Some(self.part(range))
+    }
+}
+
+impl ExactSizeIterator for Parts<'_> {}
+impl FusedIterator for Parts<'_> {}
+
+/// An iterator over the matches found in a text, with the byte index of each.
+#[derive(Clone, Debug)]
+pub struct PartIndices<'a>(Parts<'a>);
+
+impl<'a> Iterator for PartIndices<'a> {
+    type Item = (usize, &'a TextStr);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let range = self.0.ranges.next()?;
+        Some((range.start, self.0.part(range)))
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.0.size_hint()
+    }
+}
+
+impl DoubleEndedIterator for PartIndices<'_> {
+    fn next_back(&mut self) -> Option<Self::Item> {
+        let range = self.0.ranges.next_back()?;
+        Some((range.start, self.0.part(range)))
+    }
+}
+
+impl ExactSizeIterator for PartIndices<'_> {}
+impl FusedIterator for PartIndices<'_> {}
+
+// The pieces of a text between matches found from the left, in that order.
+fn between(len: usize, matches: &[Range<usize>]) -> Vec<Range<usize>> {
+    let mut pieces = Vec::with_capacity(matches.len() + 1);
+    let mut start = 0;
+
+    for found in matches {
+        pieces.push(start..found.start);
+        start = found.end;
+    }
+    pieces.push(start..len);
+    pieces
+}
+
+// The pieces of a text between matches found from the right, in that order.
+fn between_rev(len: usize, matches: &[Range<usize>]) -> Vec<Range<usize>> {
+    let mut pieces = Vec::with_capacity(matches.len() + 1);
+    let mut end = len;
+
+    for found in matches {
+        pieces.push(found.end..end);
+        end = found.start;
+    }
+    pieces.push(0..end);
+    pieces
 }
 
 /// A borrowed, case-insensitive string slice.
@@ -345,141 +597,84 @@ impl TextStr {
         UniCase::new(&self.0)
     }
 
-    // All matches of a pattern in this text, ignoring case, as ranges of
-    // this text: from the left, not overlapping.  (An empty pattern matches
-    // at every character boundary, as it does for str.)
-    fn match_ranges(&self, pat: &str) -> Vec<Range<usize>> {
-        let folded = Folded::new(&self.0);
-        let pat = fold_case(pat);
-        let mut ranges = Vec::new();
-
-        if pat.is_empty() {
-            return folded.bounds.iter().map(|&(_, pos)| pos..pos).collect();
+    // All matches of a pattern in this text, as ranges of this text: from the
+    // left, not overlapping.
+    fn match_ranges(&self, matcher: &mut Matcher) -> Vec<Range<usize>> {
+        match matcher {
+            Matcher::Text(pat) => Folded::new(&self.0).matches(pat),
+            Matcher::Char(test) => self.0.char_indices().filter(|&(_, c)| test(c)).map(|(pos, c)| pos..pos + c.len_utf8()).collect(),
         }
+    }
 
-        let mut from = 0;
-        while let Some(found) = folded.text[from..].find(&pat) {
-            let start = from + found;
-            let end = start + pat.len();
-            if let (Some(a), Some(b)) = (folded.original(start), folded.original(end)) {
-                ranges.push(a..b);
-                from = end;
-            } else {
-                // Not on character boundaries of this text; look further on.
-                from = start + folded.text[start..].chars().next().map_or(1, char::len_utf8);
+    // All matches of a pattern in this text, as ranges of this text: from the
+    // right, not overlapping.
+    fn rmatch_ranges(&self, matcher: &mut Matcher) -> Vec<Range<usize>> {
+        match matcher {
+            Matcher::Text(pat) => Folded::new(&self.0).rmatches(pat),
+            Matcher::Char(test) => self.0.char_indices().rev().filter(|&(_, c)| test(c)).map(|(pos, c)| pos..pos + c.len_utf8()).collect(),
+        }
+    }
+
+    // The length of a match of a pattern at the start of this text.
+    fn prefix_len(&self, matcher: &mut Matcher) -> Option<usize> {
+        match matcher {
+            Matcher::Text(pat) => {
+                let folded = Folded::new(&self.0);
+                if folded.text.starts_with(pat.as_str()) { folded.original(pat.len()) } else { None }
             }
+            Matcher::Char(test) => self.0.chars().next().filter(|&c| test(c)).map(char::len_utf8),
         }
-        ranges
     }
 
-    // All matches of a pattern in this text, ignoring case, as ranges of
-    // this text: from the right, not overlapping.
-    fn rmatch_ranges(&self, pat: &str) -> Vec<Range<usize>> {
-        let folded = Folded::new(&self.0);
-        let pat = fold_case(pat);
-        let mut ranges = Vec::new();
-
-        if pat.is_empty() {
-            return folded.bounds.iter().rev().map(|&(_, pos)| pos..pos).collect();
-        }
-
-        let mut to = folded.text.len();
-        while let Some(start) = folded.text[..to].rfind(&pat) {
-            let end = start + pat.len();
-            if let (Some(a), Some(b)) = (folded.original(start), folded.original(end)) {
-                ranges.push(a..b);
-                to = start;
-            } else {
-                // Not on character boundaries of this text; look further back.
-                to = end - folded.text[..end].chars().next_back().map_or(1, char::len_utf8);
+    // The position of a match of a pattern at the end of this text.
+    fn suffix_start(&self, matcher: &mut Matcher) -> Option<usize> {
+        match matcher {
+            Matcher::Text(pat) => {
+                let folded = Folded::new(&self.0);
+                if folded.text.ends_with(pat.as_str()) { folded.original(folded.text.len() - pat.len()) } else { None }
             }
+            Matcher::Char(test) => self.0.chars().next_back().filter(|&c| test(c)).map(|c| self.len() - c.len_utf8()),
         }
-        ranges
     }
 
-    // The length of a pattern at the start of this text, ignoring case.
-    fn prefix_len(&self, pat: &str) -> Option<usize> {
-        let folded = Folded::new(&self.0);
-        let pat = fold_case(pat);
-
-        if folded.text.starts_with(&pat) { folded.original(pat.len()) } else { None }
-    }
-
-    // The position of a pattern at the end of this text, ignoring case.
-    fn suffix_start(&self, pat: &str) -> Option<usize> {
-        let folded = Folded::new(&self.0);
-        let pat = fold_case(pat);
-
-        if folded.text.ends_with(&pat) { folded.original(folded.text.len() - pat.len()) } else { None }
-    }
-
-    // The pieces of this text between matches, in the order of the matches.
-    fn pieces<'a>(&'a self, ranges: Vec<Range<usize>>, reverse: bool) -> impl Iterator<Item = &'a TextStr> + use<'a> {
-        let mut rest = 0..self.len();
-        let mut ranges = ranges.into_iter();
-        let mut done = false;
-
-        std::iter::from_fn(move || {
-            if done {
-                return None;
-            }
-            let piece = match ranges.next() {
-                Some(found) if reverse => {
-                    let piece = found.end..rest.end;
-                    rest.end = found.start;
-                    piece
-                }
-                Some(found) => {
-                    let piece = rest.start..found.start;
-                    rest.start = found.end;
-                    piece
-                }
-                None => {
-                    done = true;
-                    rest.clone()
-                }
-            };
-            Some(&self[piece])
-        })
-    }
-
-    /// Checks if this text contains the given pattern (case-insensitive).
-    pub fn contains(&self, pat: &str) -> bool {
+    /// Checks if this text contains a match of the pattern.
+    pub fn contains<'p>(&self, pat: impl TextPattern<'p>) -> bool {
         self.find(pat).is_some()
     }
 
-    /// Checks if this text starts with the given pattern (case-insensitive).
-    pub fn starts_with(&self, pat: &str) -> bool {
-        self.prefix_len(pat).is_some()
+    /// Checks if this text starts with a match of the pattern.
+    pub fn starts_with<'p>(&self, pat: impl TextPattern<'p>) -> bool {
+        self.prefix_len(&mut pat.into_matcher()).is_some()
     }
 
-    /// Checks if this text ends with the given pattern (case-insensitive).
-    pub fn ends_with(&self, pat: &str) -> bool {
-        self.suffix_start(pat).is_some()
+    /// Checks if this text ends with a match of the pattern.
+    pub fn ends_with<'p>(&self, pat: impl TextPattern<'p>) -> bool {
+        self.suffix_start(&mut pat.into_matcher()).is_some()
     }
 
-    /// Finds the byte index of the first match of a pattern (case-insensitive).
-    pub fn find(&self, pat: &str) -> Option<usize> {
-        self.match_ranges(pat).first().map(|found| found.start)
+    /// Finds the byte index of the first match of the pattern.
+    pub fn find<'p>(&self, pat: impl TextPattern<'p>) -> Option<usize> {
+        self.match_ranges(&mut pat.into_matcher()).first().map(|found| found.start)
     }
 
-    /// Finds the byte index of the last match of a pattern (case-insensitive).
-    pub fn rfind(&self, pat: &str) -> Option<usize> {
-        self.rmatch_ranges(pat).first().map(|found| found.start)
+    /// Finds the byte index of the last match of the pattern.
+    pub fn rfind<'p>(&self, pat: impl TextPattern<'p>) -> Option<usize> {
+        self.rmatch_ranges(&mut pat.into_matcher()).first().map(|found| found.start)
     }
 
-    /// Splits this text by a pattern (case-insensitive).
-    pub fn split<'a>(&'a self, pat: &str) -> impl Iterator<Item = &'a TextStr> + use<'a> {
-        self.pieces(self.match_ranges(pat), false)
+    /// Splits this text at each match of the pattern.
+    pub fn split<'p>(&self, pat: impl TextPattern<'p>) -> Parts<'_> {
+        let matches = self.match_ranges(&mut pat.into_matcher());
+        Parts::new(self, between(self.len(), &matches))
     }
 
-    /// Splits this text by a pattern, leaving each match at the end of its
-    /// piece (case-insensitive).
-    pub fn split_inclusive<'a>(&'a self, pat: &str) -> impl Iterator<Item = &'a TextStr> + use<'a> {
+    /// Splits this text at each match of the pattern, leaving each match at
+    /// the end of its piece.
+    pub fn split_inclusive<'p>(&self, pat: impl TextPattern<'p>) -> Parts<'_> {
         let mut pieces = Vec::new();
         let mut start = 0;
 
-        for found in self.match_ranges(pat) {
+        for found in self.match_ranges(&mut pat.into_matcher()) {
             pieces.push(start..found.end);
             start = found.end;
         }
@@ -487,144 +682,166 @@ impl TextStr {
         if start < self.len() {
             pieces.push(start..self.len());
         }
-        pieces.into_iter().map(move |piece| &self[piece])
+        Parts::new(self, pieces)
     }
 
-    /// Splits this text by a pattern, from the right (case-insensitive).
-    pub fn rsplit<'a>(&'a self, pat: &str) -> impl Iterator<Item = &'a TextStr> + use<'a> {
-        self.pieces(self.rmatch_ranges(pat), true)
+    /// Splits this text at each match of the pattern, from the right.
+    pub fn rsplit<'p>(&self, pat: impl TextPattern<'p>) -> Parts<'_> {
+        let matches = self.rmatch_ranges(&mut pat.into_matcher());
+        Parts::new(self, between_rev(self.len(), &matches))
     }
 
-    /// Splits this text by a pattern, without an empty piece at the end
-    /// (case-insensitive).
-    pub fn split_terminator<'a>(&'a self, pat: &str) -> impl Iterator<Item = &'a TextStr> + use<'a> {
-        let mut pieces: Vec<&TextStr> = self.split(pat).collect();
+    /// Splits this text at each match of the pattern, without an empty piece
+    /// at the end.
+    pub fn split_terminator<'p>(&self, pat: impl TextPattern<'p>) -> Parts<'_> {
+        let matches = self.match_ranges(&mut pat.into_matcher());
+        let mut pieces = between(self.len(), &matches);
 
         // Leave out the piece after the last match, if it is empty.
-        pieces.pop_if(|last| last.is_empty());
-        pieces.into_iter()
+        pieces.pop_if(|last| last.start == last.end);
+        Parts::new(self, pieces)
     }
 
-    /// Splits this text by a pattern from the right, without an empty piece
-    /// at the end (case-insensitive).
-    pub fn rsplit_terminator<'a>(&'a self, pat: &str) -> impl Iterator<Item = &'a TextStr> + use<'a> {
-        let mut pieces = self.rsplit(pat).peekable();
+    /// Splits this text at each match of the pattern from the right, without
+    /// an empty piece at the end.
+    pub fn rsplit_terminator<'p>(&self, pat: impl TextPattern<'p>) -> Parts<'_> {
+        let matches = self.rmatch_ranges(&mut pat.into_matcher());
+        let mut pieces = between_rev(self.len(), &matches);
 
         // Leave out the piece after the last match, if it is empty.
-        pieces.next_if(|first| first.is_empty());
-        pieces
+        if pieces.first().is_some_and(|first| first.is_empty()) {
+            pieces.remove(0);
+        }
+        Parts::new(self, pieces)
     }
 
-    /// Splits this text by a pattern into at most `n` pieces (case-insensitive).
-    pub fn splitn<'a>(&'a self, n: usize, pat: &str) -> impl Iterator<Item = &'a TextStr> + use<'a> {
-        let mut ranges = self.match_ranges(pat);
-        ranges.truncate(n.saturating_sub(1));
-        self.pieces(ranges, false).take(n)
+    /// Splits this text at matches of the pattern into at most `n` pieces.
+    pub fn splitn<'p>(&self, n: usize, pat: impl TextPattern<'p>) -> Parts<'_> {
+        if n == 0 {
+            return Parts::new(self, Vec::new());
+        }
+        let mut matches = self.match_ranges(&mut pat.into_matcher());
+        matches.truncate(n - 1);
+        Parts::new(self, between(self.len(), &matches))
     }
 
-    /// Splits this text by a pattern from the right into at most `n` pieces
-    /// (case-insensitive).
-    pub fn rsplitn<'a>(&'a self, n: usize, pat: &str) -> impl Iterator<Item = &'a TextStr> + use<'a> {
-        let mut ranges = self.rmatch_ranges(pat);
-        ranges.truncate(n.saturating_sub(1));
-        self.pieces(ranges, true).take(n)
+    /// Splits this text at matches of the pattern from the right into at
+    /// most `n` pieces.
+    pub fn rsplitn<'p>(&self, n: usize, pat: impl TextPattern<'p>) -> Parts<'_> {
+        if n == 0 {
+            return Parts::new(self, Vec::new());
+        }
+        let mut matches = self.rmatch_ranges(&mut pat.into_matcher());
+        matches.truncate(n - 1);
+        Parts::new(self, between_rev(self.len(), &matches))
     }
 
-    /// Splits this text at the first match of a pattern (case-insensitive).
-    pub fn split_once(&self, pat: &str) -> Option<(&TextStr, &TextStr)> {
-        let found = self.match_ranges(pat).into_iter().next()?;
+    /// Splits this text at the first match of the pattern.
+    pub fn split_once<'p>(&self, pat: impl TextPattern<'p>) -> Option<(&TextStr, &TextStr)> {
+        let found = self.match_ranges(&mut pat.into_matcher()).into_iter().next()?;
         Some((&self[..found.start], &self[found.end..]))
     }
 
-    /// Splits this text at the last match of a pattern (case-insensitive).
-    pub fn rsplit_once(&self, pat: &str) -> Option<(&TextStr, &TextStr)> {
-        let found = self.rmatch_ranges(pat).into_iter().next()?;
+    /// Splits this text at the last match of the pattern.
+    pub fn rsplit_once<'p>(&self, pat: impl TextPattern<'p>) -> Option<(&TextStr, &TextStr)> {
+        let found = self.rmatch_ranges(&mut pat.into_matcher()).into_iter().next()?;
         Some((&self[..found.start], &self[found.end..]))
     }
 
-    /// Returns the matches of a pattern in this text (case-insensitive).
-    pub fn matches<'a>(&'a self, pat: &str) -> impl Iterator<Item = &'a TextStr> + use<'a> {
-        self.match_ranges(pat).into_iter().map(move |found| &self[found])
+    /// Returns the matches of the pattern in this text.
+    pub fn matches<'p>(&self, pat: impl TextPattern<'p>) -> Parts<'_> {
+        Parts::new(self, self.match_ranges(&mut pat.into_matcher()))
     }
 
-    /// Returns the matches of a pattern in this text, from the right
-    /// (case-insensitive).
-    pub fn rmatches<'a>(&'a self, pat: &str) -> impl Iterator<Item = &'a TextStr> + use<'a> {
-        self.rmatch_ranges(pat).into_iter().map(move |found| &self[found])
+    /// Returns the matches of the pattern in this text, from the right.
+    pub fn rmatches<'p>(&self, pat: impl TextPattern<'p>) -> Parts<'_> {
+        Parts::new(self, self.rmatch_ranges(&mut pat.into_matcher()))
     }
 
-    /// Returns the matches of a pattern in this text with their byte indices
-    /// (case-insensitive).
-    pub fn match_indices<'a>(&'a self, pat: &str) -> impl Iterator<Item = (usize, &'a TextStr)> + use<'a> {
-        self.match_ranges(pat).into_iter().map(move |found| (found.start, &self[found]))
+    /// Returns the matches of the pattern in this text, with the byte index
+    /// of each.
+    pub fn match_indices<'p>(&self, pat: impl TextPattern<'p>) -> PartIndices<'_> {
+        PartIndices(self.matches(pat))
     }
 
-    /// Returns the matches of a pattern in this text with their byte indices,
-    /// from the right (case-insensitive).
-    pub fn rmatch_indices<'a>(&'a self, pat: &str) -> impl Iterator<Item = (usize, &'a TextStr)> + use<'a> {
-        self.rmatch_ranges(pat).into_iter().map(move |found| (found.start, &self[found]))
+    /// Returns the matches of the pattern in this text with the byte index of
+    /// each, from the right.
+    pub fn rmatch_indices<'p>(&self, pat: impl TextPattern<'p>) -> PartIndices<'_> {
+        PartIndices(self.rmatches(pat))
     }
 
-    /// Removes a prefix, if this text starts with it (case-insensitive).
-    pub fn strip_prefix(&self, prefix: &str) -> Option<&TextStr> {
-        self.prefix_len(prefix).map(|len| &self[len..])
+    /// Removes a match of the pattern from the start of this text, if there
+    /// is one.
+    pub fn strip_prefix<'p>(&self, prefix: impl TextPattern<'p>) -> Option<&TextStr> {
+        self.prefix_len(&mut prefix.into_matcher()).map(|len| &self[len..])
     }
 
-    /// Removes a suffix, if this text ends with it (case-insensitive).
-    pub fn strip_suffix(&self, suffix: &str) -> Option<&TextStr> {
-        self.suffix_start(suffix).map(|start| &self[..start])
+    /// Removes a match of the pattern from the end of this text, if there is
+    /// one.
+    pub fn strip_suffix<'p>(&self, suffix: impl TextPattern<'p>) -> Option<&TextStr> {
+        self.suffix_start(&mut suffix.into_matcher()).map(|start| &self[..start])
     }
 
-    /// Removes a prefix, if this text starts with it (case-insensitive).
-    pub fn trim_prefix(&self, prefix: &str) -> &TextStr {
+    /// Returns this text without a match of the pattern at the start.
+    pub fn trim_prefix<'p>(&self, prefix: impl TextPattern<'p>) -> &TextStr {
         self.strip_prefix(prefix).unwrap_or(self)
     }
 
-    /// Removes a suffix, if this text ends with it (case-insensitive).
-    pub fn trim_suffix(&self, suffix: &str) -> &TextStr {
+    /// Returns this text without a match of the pattern at the end.
+    pub fn trim_suffix<'p>(&self, suffix: impl TextPattern<'p>) -> &TextStr {
         self.strip_suffix(suffix).unwrap_or(self)
     }
 
-    /// Removes every repetition of a prefix (case-insensitive).
-    pub fn trim_start_matches(&self, pat: &str) -> &TextStr {
+    // Remove every match of a pattern from the start of this text.
+    fn trim_start_with(&self, matcher: &mut Matcher) -> &TextStr {
         let mut text = self;
-        while let Some(rest) = text.strip_prefix(pat).filter(|rest| rest.len() < text.len()) {
-            text = rest;
+        while let Some(len) = text.prefix_len(matcher).filter(|&len| len > 0) {
+            text = &text[len..];
         }
         text
     }
 
-    /// Removes every repetition of a suffix (case-insensitive).
-    pub fn trim_end_matches(&self, pat: &str) -> &TextStr {
+    // Remove every match of a pattern from the end of this text.
+    fn trim_end_with(&self, matcher: &mut Matcher) -> &TextStr {
         let mut text = self;
-        while let Some(rest) = text.strip_suffix(pat).filter(|rest| rest.len() < text.len()) {
-            text = rest;
+        while let Some(start) = text.suffix_start(matcher).filter(|&start| start < text.len()) {
+            text = &text[..start];
         }
         text
     }
 
-    /// Removes every repetition of a pattern at both ends (case-insensitive).
-    pub fn trim_matches(&self, pat: &str) -> &TextStr {
-        self.trim_start_matches(pat).trim_end_matches(pat)
+    /// Returns this text without any matches of the pattern at the start.
+    pub fn trim_start_matches<'p>(&self, pat: impl TextPattern<'p>) -> &TextStr {
+        self.trim_start_with(&mut pat.into_matcher())
     }
 
-    /// Replaces all matches of a pattern with another string (case-insensitive).
-    pub fn replace(&self, from: &str, to: &str) -> Text {
+    /// Returns this text without any matches of the pattern at the end.
+    pub fn trim_end_matches<'p>(&self, pat: impl TextPattern<'p>) -> &TextStr {
+        self.trim_end_with(&mut pat.into_matcher())
+    }
+
+    /// Returns this text without any matches of the pattern at either end.
+    pub fn trim_matches<'p>(&self, pat: impl TextPattern<'p>) -> &TextStr {
+        let mut matcher = pat.into_matcher();
+        self.trim_start_with(&mut matcher).trim_end_with(&mut matcher)
+    }
+
+    /// Replaces every match of the pattern with another string.
+    pub fn replace<'p>(&self, from: impl TextPattern<'p>, to: &str) -> Text {
         self.replacen(from, to, usize::MAX)
     }
 
-    /// Replaces the first `count` matches of a pattern with another string
-    /// (case-insensitive).
-    pub fn replacen(&self, from: &str, to: &str, count: usize) -> Text {
-        let mut ranges = self.match_ranges(from);
-        ranges.truncate(count);
+    /// Replaces the first `count` matches of the pattern with another string.
+    pub fn replacen<'p>(&self, from: impl TextPattern<'p>, to: &str, count: usize) -> Text {
+        let mut matches = self.match_ranges(&mut from.into_matcher());
+        matches.truncate(count);
 
         let mut result = String::with_capacity(self.len());
-        for (i, piece) in self.pieces(ranges, false).enumerate() {
+        for (i, piece) in between(self.len(), &matches).into_iter().enumerate() {
             if i > 0 {
                 result.push_str(to);
             }
-            result.push_str(piece);
+            result.push_str(&self.0[piece]);
         }
         Text::from(result)
     }
@@ -1016,74 +1233,169 @@ mod tests {
         assert_eq!(find(&map, "bob"), None);
     }
 
-    // Every method which takes a pattern must give the same answer as the
-    // method of str does once the case of both strings has been folded.  For
-    // ASCII strings, folding is to_ascii_lowercase(), which doesn't move
-    // anything, so the methods of str can be used to check them.
+    fn parts<'a>(pieces: impl Iterator<Item = &'a TextStr>, fold: bool) -> Vec<String> {
+        pieces.map(|piece| part(piece, fold)).collect()
+    }
+
+    fn part(piece: &TextStr, fold: bool) -> String {
+        if fold { piece.to_ascii_lowercase() } else { piece.to_string() }
+    }
+
+    fn strs<'a>(pieces: impl Iterator<Item = &'a str>) -> Vec<String> {
+        pieces.map(String::from).collect()
+    }
+
+    // Check every method which takes a pattern against the same method of
+    // str: the TextStr `$t` with the pattern `$tp` must give what the str `$s`
+    // gives with the pattern `$sp`.  If `$fold` is true, the str and its
+    // pattern are the same strings in lower case, and the parts of the text
+    // are compared in lower case too.  (For ASCII, folding case is
+    // to_ascii_lowercase(), which doesn't move anything.)
+    macro_rules! check_pattern_methods {
+        ($t:expr, $tp:expr, $s:expr, $sp:expr, $fold:expr, $case:expr) => {{
+            let (t, s, fold, case): (&TextStr, &str, bool, &str) = ($t, $s, $fold, $case);
+
+            assert_eq!(t.contains($tp), s.contains($sp), "contains: {case}");
+            assert_eq!(t.starts_with($tp), s.starts_with($sp), "starts_with: {case}");
+            assert_eq!(t.ends_with($tp), s.ends_with($sp), "ends_with: {case}");
+            assert_eq!(t.find($tp), s.find($sp), "find: {case}");
+            assert_eq!(t.rfind($tp), s.rfind($sp), "rfind: {case}");
+            assert_eq!(parts(t.split($tp), fold), strs(s.split($sp)), "split: {case}");
+            assert_eq!(parts(t.split($tp).rev(), fold), strs(s.split($sp)).into_iter().rev().collect::<Vec<_>>(), "split, reversed: {case}");
+            assert_eq!(parts(t.split_inclusive($tp), fold), strs(s.split_inclusive($sp)), "split_inclusive: {case}");
+            assert_eq!(parts(t.rsplit($tp), fold), strs(s.rsplit($sp)), "rsplit: {case}");
+            assert_eq!(parts(t.split_terminator($tp), fold), strs(s.split_terminator($sp)), "split_terminator: {case}");
+            assert_eq!(parts(t.rsplit_terminator($tp), fold), strs(s.rsplit_terminator($sp)), "rsplit_terminator: {case}");
+            assert_eq!(
+                t.split_once($tp).map(|(a, b)| (part(a, fold), part(b, fold))),
+                s.split_once($sp).map(|(a, b)| (a.to_string(), b.to_string())),
+                "split_once: {case}"
+            );
+            assert_eq!(
+                t.rsplit_once($tp).map(|(a, b)| (part(a, fold), part(b, fold))),
+                s.rsplit_once($sp).map(|(a, b)| (a.to_string(), b.to_string())),
+                "rsplit_once: {case}"
+            );
+            assert_eq!(parts(t.matches($tp), fold), strs(s.matches($sp)), "matches: {case}");
+            assert_eq!(parts(t.rmatches($tp), fold), strs(s.rmatches($sp)), "rmatches: {case}");
+            assert_eq!(t.matches($tp).len(), s.matches($sp).count(), "matches, len: {case}");
+            assert_eq!(
+                t.match_indices($tp).map(|(i, _)| i).collect::<Vec<_>>(),
+                s.match_indices($sp).map(|(i, _)| i).collect::<Vec<_>>(),
+                "match_indices: {case}"
+            );
+            assert_eq!(
+                t.rmatch_indices($tp).map(|(i, _)| i).collect::<Vec<_>>(),
+                s.rmatch_indices($sp).map(|(i, _)| i).collect::<Vec<_>>(),
+                "rmatch_indices: {case}"
+            );
+            assert_eq!(t.strip_prefix($tp).map(|rest| part(rest, fold)), s.strip_prefix($sp).map(String::from), "strip_prefix: {case}");
+            assert_eq!(t.strip_suffix($tp).map(|rest| part(rest, fold)), s.strip_suffix($sp).map(String::from), "strip_suffix: {case}");
+            assert_eq!(part(t.trim_start_matches($tp), fold), s.trim_start_matches($sp), "trim_start_matches: {case}");
+            assert_eq!(part(t.trim_end_matches($tp), fold), s.trim_end_matches($sp), "trim_end_matches: {case}");
+            assert_eq!(part(&t.replace($tp, "-"), fold), s.replace($sp, "-"), "replace: {case}");
+
+            for n in 0..5 {
+                assert_eq!(parts(t.splitn(n, $tp), fold), strs(s.splitn(n, $sp)), "splitn({n}): {case}");
+                assert_eq!(parts(t.rsplitn(n, $tp), fold), strs(s.rsplitn(n, $sp)), "rsplitn({n}): {case}");
+                assert_eq!(part(&t.replacen($tp, "-", n), fold), s.replacen($sp, "-", n), "replacen({n}): {case}");
+            }
+        }};
+    }
+
+    const TEXTS: [&str; 17] =
+        ["", "a", "AbcABCabc", "aaa", "AAAA", "xAAx", "a,b,,C,", ",a,", ",", ",,", "Hello World", "abAB", "aXbxC", "XX", "MissISSippi", " a  B ", "A;b,C"];
+
     #[test]
-    fn test_pattern_methods_agree_with_str() {
-        let texts = ["", "a", "AbcABCabc", "aaa", "AAAA", "xAAx", "a,b,,C,", ",a,", ",", ",,", "Hello World", "abAB", "aXbxC", "XX", "MissISSippi"];
+    fn test_string_patterns_agree_with_str() {
         let patterns = ["", "a", "A", "aa", "AB", "bC", ",", "x", "ss", "iSS", "ISSI", "abc", "z", "xx", "Hello World", "hello world!"];
 
-        fn lower<'a>(pieces: impl Iterator<Item = &'a TextStr>) -> Vec<String> {
-            pieces.map(|piece| piece.to_ascii_lowercase()).collect()
-        }
-        fn owned<'a>(pieces: impl Iterator<Item = &'a str>) -> Vec<String> {
-            pieces.map(String::from).collect()
-        }
-        fn lower_pair(pair: Option<(&TextStr, &TextStr)>) -> Option<(String, String)> {
-            pair.map(|(a, b)| (a.to_ascii_lowercase(), b.to_ascii_lowercase()))
-        }
-        fn owned_pair(pair: Option<(&str, &str)>) -> Option<(String, String)> {
-            pair.map(|(a, b)| (a.to_string(), b.to_string()))
-        }
-
-        for text in texts {
+        for text in TEXTS {
             for pat in patterns {
-                let t = TextStr::new(text);
-                let (s, p) = (text.to_ascii_lowercase(), pat.to_ascii_lowercase());
-                let (s, p) = (s.as_str(), p.as_str());
+                let (lower_text, lower_pat) = (text.to_ascii_lowercase(), pat.to_ascii_lowercase());
                 let case = format!("text {text:?}, pattern {pat:?}");
 
-                assert_eq!(t.contains(pat), s.contains(p), "contains: {case}");
-                assert_eq!(t.starts_with(pat), s.starts_with(p), "starts_with: {case}");
-                assert_eq!(t.ends_with(pat), s.ends_with(p), "ends_with: {case}");
-                assert_eq!(t.find(pat), s.find(p), "find: {case}");
-                assert_eq!(t.rfind(pat), s.rfind(p), "rfind: {case}");
-                assert_eq!(lower(t.split(pat)), owned(s.split(p)), "split: {case}");
-                assert_eq!(lower(t.split_inclusive(pat)), owned(s.split_inclusive(p)), "split_inclusive: {case}");
-                assert_eq!(lower(t.rsplit(pat)), owned(s.rsplit(p)), "rsplit: {case}");
-                assert_eq!(lower(t.split_terminator(pat)), owned(s.split_terminator(p)), "split_terminator: {case}");
-                assert_eq!(lower(t.rsplit_terminator(pat)), owned(s.rsplit_terminator(p)), "rsplit_terminator: {case}");
-                assert_eq!(lower_pair(t.split_once(pat)), owned_pair(s.split_once(p)), "split_once: {case}");
-                assert_eq!(lower_pair(t.rsplit_once(pat)), owned_pair(s.rsplit_once(p)), "rsplit_once: {case}");
-                assert_eq!(lower(t.matches(pat)), owned(s.matches(p)), "matches: {case}");
-                assert_eq!(lower(t.rmatches(pat)), owned(s.rmatches(p)), "rmatches: {case}");
-                assert_eq!(
-                    t.match_indices(pat).map(|(i, _)| i).collect::<Vec<_>>(),
-                    s.match_indices(p).map(|(i, _)| i).collect::<Vec<_>>(),
-                    "match_indices: {case}"
-                );
-                assert_eq!(
-                    t.rmatch_indices(pat).map(|(i, _)| i).collect::<Vec<_>>(),
-                    s.rmatch_indices(p).map(|(i, _)| i).collect::<Vec<_>>(),
-                    "rmatch_indices: {case}"
-                );
-                assert_eq!(t.strip_prefix(pat).map(|rest| rest.to_ascii_lowercase()), s.strip_prefix(p).map(String::from), "strip_prefix: {case}");
-                assert_eq!(t.strip_suffix(pat).map(|rest| rest.to_ascii_lowercase()), s.strip_suffix(p).map(String::from), "strip_suffix: {case}");
-                assert_eq!(t.trim_prefix(pat).to_ascii_lowercase(), s.trim_prefix(p), "trim_prefix: {case}");
-                assert_eq!(t.trim_suffix(pat).to_ascii_lowercase(), s.trim_suffix(p), "trim_suffix: {case}");
-                assert_eq!(t.trim_start_matches(pat).to_ascii_lowercase(), s.trim_start_matches(p), "trim_start_matches: {case}");
-                assert_eq!(t.trim_end_matches(pat).to_ascii_lowercase(), s.trim_end_matches(p), "trim_end_matches: {case}");
-                assert_eq!(t.replace(pat, "-").to_ascii_lowercase(), s.replace(p, "-"), "replace: {case}");
+                check_pattern_methods!(TextStr::new(text), pat, &lower_text, lower_pat.as_str(), true, &case);
+                assert_eq!(TextStr::new(text).trim_prefix(pat).to_ascii_lowercase(), lower_text.trim_prefix(lower_pat.as_str()), "trim_prefix: {case}");
+                assert_eq!(TextStr::new(text).trim_suffix(pat).to_ascii_lowercase(), lower_text.trim_suffix(lower_pat.as_str()), "trim_suffix: {case}");
 
-                for n in 0..5 {
-                    assert_eq!(lower(t.splitn(n, pat)), owned(s.splitn(n, p)), "splitn({n}): {case}");
-                    assert_eq!(lower(t.rsplitn(n, pat)), owned(s.rsplitn(n, p)), "rsplitn({n}): {case}");
-                    assert_eq!(t.replacen(pat, "-", n).to_ascii_lowercase(), s.replacen(p, "-", n), "replacen({n}): {case}");
-                }
+                // The other kinds of string are the same pattern.
+                let (string, as_text) = (String::from(pat), Text::new(pat));
+                assert_eq!(TextStr::new(text).find(&string), lower_text.find(&lower_pat), "find, &String: {case}");
+                assert_eq!(TextStr::new(text).find(&as_text), lower_text.find(&lower_pat), "find, &Text: {case}");
+                assert_eq!(TextStr::new(text).find(TextStr::new(pat)), lower_text.find(&lower_pat), "find, &TextStr: {case}");
             }
         }
+    }
+
+    #[test]
+    fn test_char_patterns_agree_with_str() {
+        for text in TEXTS {
+            for pat in ['a', 'A', ',', 'x', 'S', 'z', ' '] {
+                let (lower_text, lower_pat) = (text.to_ascii_lowercase(), pat.to_ascii_lowercase());
+                let case = format!("text {text:?}, pattern {pat:?}");
+
+                check_pattern_methods!(TextStr::new(text), pat, &lower_text, lower_pat, true, &case);
+                assert_eq!(TextStr::new(text).trim_matches(pat).to_ascii_lowercase(), lower_text.trim_matches(lower_pat), "trim_matches: {case}");
+            }
+        }
+    }
+
+    #[test]
+    fn test_char_set_patterns_agree_with_str() {
+        for text in TEXTS {
+            for pat in [['a', ','], ['X', 'B'], [';', ' '], ['z', 'Z']] {
+                let (lower_text, lower_pat) = (text.to_ascii_lowercase(), pat.map(|c| c.to_ascii_lowercase()));
+                let case = format!("text {text:?}, pattern {pat:?}");
+
+                check_pattern_methods!(TextStr::new(text), pat, &lower_text, lower_pat, true, &case);
+                check_pattern_methods!(TextStr::new(text), &pat, &lower_text, &lower_pat, true, &case);
+                check_pattern_methods!(TextStr::new(text), &pat[..], &lower_text, &lower_pat[..], true, &case);
+                assert_eq!(TextStr::new(text).trim_matches(pat).to_ascii_lowercase(), lower_text.trim_matches(lower_pat), "trim_matches: {case}");
+            }
+        }
+    }
+
+    #[test]
+    fn test_function_patterns_agree_with_str() {
+        // A function is given the characters as they are, so nothing is folded.
+        for text in TEXTS {
+            let case = format!("text {text:?}");
+
+            check_pattern_methods!(TextStr::new(text), char::is_uppercase, text, char::is_uppercase, false, &case);
+            check_pattern_methods!(TextStr::new(text), char::is_whitespace, text, char::is_whitespace, false, &case);
+            check_pattern_methods!(TextStr::new(text), |c| c == ',' || c == 'a', text, |c| c == ',' || c == 'a', false, &case);
+            assert_eq!(TextStr::new(text).trim_matches(char::is_whitespace).as_str(), text.trim_matches(char::is_whitespace), "trim_matches: {case}");
+        }
+
+        // A closure may borrow, and keep state.
+        let stops = String::from(",;");
+        let mut calls = 0;
+        let pieces: Vec<&TextStr> = TextStr::new("a,b;c")
+            .split(|c| {
+                calls += 1;
+                stops.contains(c)
+            })
+            .collect();
+        assert_eq!(pieces, ["a", "b", "c"].map(TextStr::new));
+        assert_eq!(calls, 5);
+    }
+
+    #[test]
+    fn test_parts_iterator() {
+        let text = Text::new("a, B, c");
+        let mut pieces = text.split(", ");
+
+        assert_eq!(pieces.len(), 3);
+        assert_eq!(pieces.next().map(TextStr::as_str), Some("a"));
+        assert_eq!(pieces.next_back().map(TextStr::as_str), Some("c"));
+        assert_eq!(pieces.len(), 1);
+        assert!(pieces.next() == Some(TextStr::new("b")));
+        assert!(pieces.next().is_none());
+        assert!(pieces.next().is_none());
+
+        let found: Vec<(usize, &str)> = text.match_indices(char::is_alphabetic).rev().map(|(i, found)| (i, found.as_str())).collect();
+        assert_eq!(found, [(6, "c"), (3, "B"), (0, "a")]);
     }
 
     #[test]
@@ -1125,6 +1437,12 @@ mod tests {
         let text = Text::new("STRASSE");
         assert_eq!(text.find("\u{df}"), Some(4));
         assert_eq!(text.split("\u{df}").map(TextStr::as_str).collect::<Vec<_>>(), ["STRA", "E"]);
+
+        // A character folds too, and can become more than one.
+        assert_eq!(text.find('\u{df}'), Some(4));
+        assert!(text.split('\u{c9}').count() == 1);
+        assert_eq!(Text::new("\u{c9}t\u{e9}").matches('\u{c9}').count(), 2);
+        assert_eq!(Text::new("\u{c9}t\u{e9}").split(['\u{e9}', 'T']).count(), 4);
 
         // Accented letters.
         let text = Text::new("\u{c9}cole, \u{e9}COLE");
@@ -1169,8 +1487,8 @@ mod tests {
 
         assert!(text.contains("WORLD"));
         assert!(!text.as_str().contains("WORLD"));
-        assert_eq!(text.as_str().find('W'), Some(6));
-        assert_eq!(text.as_str().split(' ').collect::<Vec<_>>(), ["Hello", "World"]);
+        assert_eq!(text.find('w'), Some(6));
+        assert_eq!(text.as_str().find('w'), None);
     }
 
     #[test]
