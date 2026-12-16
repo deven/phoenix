@@ -29,6 +29,7 @@ use crossbeam_utils::atomic::AtomicCell;
 use parking_lot::{Mutex, MutexGuard};
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, LazyLock};
+use unicase::UniCase;
 
 // Degrees of "away" status.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3347,10 +3348,17 @@ impl Session {
     }
 }
 
-// Returns position of a match within a name or 0 if not found.
+// Fold case by the Unicode rules, as Text does when it compares.
+fn fold_case(s: &str) -> Vec<char> {
+    UniCase::new(s).to_folded_case().chars().collect()
+}
+
+// Returns position of a match within a name or 0 if not found.  (Case is
+// folded first, so the position is in the folded name; only the first
+// position and "not found" mean anything to the caller.)
 pub fn match_name(name: &str, sendlist: &str) -> usize {
-    let name: Vec<char> = name.chars().collect();
-    let sendlist: Vec<char> = sendlist.chars().collect();
+    let name = fold_case(name);
+    let sendlist = fold_case(sendlist);
 
     if name.is_empty() || sendlist.is_empty() {
         return 0;
@@ -3359,7 +3367,7 @@ pub fn match_name(name: &str, sendlist: &str) -> usize {
         let (mut p, mut q) = (start, 0);
         while p < name.len() && q < sendlist.len() {
             // Let an unquoted underscore match a space or an underscore.
-            if !(sendlist[q] == UnquotedUnderscore && (name[p] == Space || name[p] == Underscore)) && !name[p].eq_ignore_ascii_case(&sendlist[q]) {
+            if !(sendlist[q] == UnquotedUnderscore && (name[p] == Space || name[p] == Underscore)) && name[p] != sendlist[q] {
                 break;
             }
             p += 1;
@@ -3445,6 +3453,14 @@ mod tests {
         assert_eq!(match_name("Some One", "some\u{80}one"), 1);
         assert_eq!(match_name("Some_One", "e\u{80}o"), 4);
         assert_eq!(match_name("SomeOne", "some\u{80}one"), 0);
+
+        // Case is folded by the Unicode rules.
+        assert_eq!(match_name("\u{c9}cole", "\u{e9}co"), 1);
+        assert_eq!(match_name("\u{e9}cole", "\u{c9}COLE"), 1);
+        assert_eq!(match_name("\u{c9}cole", "COLE"), 2);
+        assert_eq!(match_name("Stra\u{df}e", "strass"), 1);
+        assert_eq!(match_name("STRASSE", "stra\u{df}"), 1);
+        assert_eq!(match_name("\u{c9}cole", "ecole"), 0);
     }
 
     fn start(line: &str) -> (String, String, String, bool) {
