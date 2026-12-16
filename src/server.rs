@@ -68,7 +68,10 @@ impl Server {
     // Listen on a port.  (This is done before the server runs, so that it
     // can be done before the process forks to run in the background.)
     fn listen(port: i32) -> std::net::TcpListener {
-        const BACKLOG: i32 = 8; // backlog on socket (for listen())
+        // Backlog on socket (for listen()): the one Tokio and the standard
+        // library use.  (The C++ server used 8, which a burst of connections
+        // overflows; the ones left out have to try again a second later.)
+        const BACKLOG: i32 = 128;
         let mut tries = 0; // number of tries so far
 
         // Initialize listening socket.
