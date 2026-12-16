@@ -21,7 +21,7 @@ const PASSWORD_SIZE: usize = 256;
 
 // Print usage message.
 fn usage(mut out: impl Write, program: &str) {
-    let _ = writeln!(out, "Usage: {} [<password>]", program);
+    let _ = writeln!(out, "Usage: {program} [<password>]");
 }
 
 // Prompt for a password without echoing it.  (Returns None if the password
@@ -43,7 +43,7 @@ pub fn main() {
             usage(io::stdout(), &program);
             exit(0);
         } else if opts && arg == "--version" {
-            println!("makepw {}", VERSION);
+            println!("makepw {VERSION}");
             exit(0);
         } else if opts && arg.as_bytes().starts_with(b"-") {
             usage(io::stderr(), &program);
@@ -85,8 +85,8 @@ pub fn main() {
         exit(1);
     };
     if interactive {
-        println!("Encrypted password: {}", hash);
+        println!("Encrypted password: {hash}");
     } else {
-        println!("{}", hash);
+        println!("{hash}");
     }
 }

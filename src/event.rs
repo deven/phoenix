@@ -90,15 +90,15 @@ impl ShutdownEvent {
 
     pub fn immediate(by: &str) -> Arc<Self> {
         let event = Arc::new(ShutdownEvent { base: EventBase::relative(EventType::Shutdown, 0), is_final: AtomicCell::new(false) });
-        log!("Immediate shutdown requested by {}.", by);
+        log!("Immediate shutdown requested by {by}.");
         event.final_warning();
         event
     }
 
     pub fn shutdown_warning(&self, by: &str, when: i64) {
         self.is_final.store(false);
-        log!("Shutdown requested by {} in {} seconds.", by, when);
-        Session::announce(format_args!("\x07>>> This server will shutdown in {} seconds... <<<\n\x07", when));
+        log!("Shutdown requested by {by} in {when} seconds.");
+        Session::announce(format_args!("\x07>>> This server will shutdown in {when} seconds... <<<\n\x07"));
     }
 
     pub fn final_warning(&self) {
@@ -147,15 +147,15 @@ impl RestartEvent {
 
     pub fn immediate(by: &str) -> Arc<Self> {
         let event = Arc::new(RestartEvent { base: EventBase::relative(EventType::Restart, 0), is_final: AtomicCell::new(false) });
-        log!("Immediate restart requested by {}.", by);
+        log!("Immediate restart requested by {by}.");
         event.final_warning();
         event
     }
 
     pub fn restart_warning(&self, by: &str, when: i64) {
         self.is_final.store(false);
-        log!("Restart requested by {} in {} seconds.", by, when);
-        Session::announce(format_args!("\x07>>> This server will restart in {} seconds... <<<\n\x07", when));
+        log!("Restart requested by {by} in {when} seconds.");
+        Session::announce(format_args!("\x07>>> This server will restart in {when} seconds... <<<\n\x07"));
     }
 
     pub fn final_warning(&self) {
@@ -176,7 +176,7 @@ impl RestartEvent {
         }
         command.arg("--port").arg(SERVER_PORT.load().to_string());
         let err = command.exec();
-        error(&err, format_args!("{}", SERVER_PATH));
+        error(&err, format_args!("{SERVER_PATH}"));
     }
 }
 
@@ -271,12 +271,9 @@ impl Event for RemovedUserEvent {
     // was restored in the meantime.)
     fn execute(&self) -> bool {
         let session = &self.session;
-        if session.signed_on.load()
-            && session.telnet().is_none()
-            && let Some(user) = session.user()
-            && user.removed()
-        {
-            log!("Closing detached session {} ({}); account removed.", session.name(), user.user);
+        if session.signed_on.load() && session.telnet().is_none() && session.user().is_some_and(|user| user.removed()) {
+            let who = session.name_user();
+            log!("Closing detached session {who}; account removed.");
             session.close(true);
         }
         false

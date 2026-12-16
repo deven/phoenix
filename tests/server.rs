@@ -477,8 +477,9 @@ fn transcript() {
 
     // Run the scripted session.
     let mut connections: HashMap<&str, TcpStream> = HashMap::new();
-    for (number, step) in TRANSCRIPT.iter().enumerate() {
-        match *step {
+    for (number, entry) in TRANSCRIPT.iter().enumerate() {
+        let step = number + 1;
+        match *entry {
             Connect(name) => {
                 let stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
                 stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
@@ -494,12 +495,12 @@ fn transcript() {
                         _ => break,
                     }
                 }
-                assert_eq!(mask(&from_latin1(&buf[..len])), mask(expected), "step {} ({})", number + 1, name);
+                assert_eq!(mask(&from_latin1(&buf[..len])), mask(expected), "step {step} ({name})");
             }
             Eof(name) => {
                 let mut buf = [0; 1024];
                 let len = connections.get_mut(name).unwrap().read(&mut buf).unwrap();
-                assert_eq!(from_latin1(&buf[..len]), "", "step {} ({})", number + 1, name);
+                assert_eq!(from_latin1(&buf[..len]), "", "step {step} ({name})");
             }
         }
     }

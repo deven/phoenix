@@ -100,12 +100,9 @@ impl Sendlist {
                             self.sessions.add(session.clone());
                         }
                     } else {
-                        self.errors.push_str(&format!(
-                            "\"{}\" matches {} name{}: ",
-                            tmp,
-                            sessionmatches.len(),
-                            if sessionmatches.len() == 1 { "" } else { "s" }
-                        ));
+                        let count = sessionmatches.len();
+                        let s = if count == 1 { "" } else { "s" };
+                        self.errors.push_str(&format!("\"{tmp}\" matches {count} name{s}: "));
                         for (i, session) in sessionmatches.iter().enumerate() {
                             if i > 0 {
                                 self.errors.push_str(", ");
@@ -126,9 +123,11 @@ impl Sendlist {
                         }
                     } else {
                         if sessionmatches.is_empty() {
-                            self.errors.push_str(&format!("\"{}\" matches ", tmp));
+                            self.errors.push_str(&format!("\"{tmp}\" matches "));
                         }
-                        self.errors.push_str(&format!("{} discussion{}: ", discussionmatches.len(), if discussionmatches.len() == 1 { "" } else { "s" }));
+                        let count = discussionmatches.len();
+                        let s = if count == 1 { "" } else { "s" };
+                        self.errors.push_str(&format!("{count} discussion{s}: "));
                         for (i, discussion) in discussionmatches.iter().enumerate() {
                             if i > 0 {
                                 self.errors.push_str(", ");
@@ -177,17 +176,19 @@ impl Sendlist {
             if session.signed_on.load() {
                 copy.sessions.push(session.clone());
             } else {
-                departed.push_str(&format!("{} is no longer signed on.\n", session.name()));
+                let name = session.name();
+                departed.push_str(&format!("{name} is no longer signed on.\n"));
                 changed = true;
             }
         }
 
         for discussion in &self.discussions {
+            let name = &discussion.name;
             if discussion.destroyed.load() {
-                departed.push_str(&format!("Discussion {} no longer exists.\n", discussion.name));
+                departed.push_str(&format!("Discussion {name} no longer exists.\n"));
                 changed = true;
             } else if !discussion.members.lock().contains(sender) {
-                departed.push_str(&format!("You are not a member of discussion {}.\n", discussion.name));
+                departed.push_str(&format!("You are not a member of discussion {name}.\n"));
                 changed = true;
             } else {
                 copy.discussions.push(discussion.clone());

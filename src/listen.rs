@@ -68,12 +68,12 @@ impl Listen {
         while let Err(e) = socket.bind(&saddr) {
             if e.kind() == ErrorKind::AddrInUse {
                 if tries == 0 {
-                    eprintln!("Waiting for port {}.", port);
+                    eprintln!("Waiting for port {port}.");
                 }
                 tries += 1;
                 sleep(Duration::from_secs(1));
             } else {
-                error(&e, format_args!("Listen::Listen(): bind(port = {})", port));
+                error(&e, format_args!("Listen::Listen(): bind(port = {port})"));
             }
         }
 

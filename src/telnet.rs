@@ -145,8 +145,13 @@ impl Telnet {
     fn log_caller(&self) {
         let Some(stream) = self.stream.lock().clone() else { return };
 
+        let fd = self.fd.load();
         match stream.peer_addr() {
-            Ok(saddr) => log!("Accepted connection on fd #{} from {} port {}.", self.fd.load(), saddr.ip(), saddr.port()),
+            Ok(saddr) => {
+                let ip = saddr.ip();
+                let port = saddr.port();
+                log!("Accepted connection on fd #{fd} from {ip} port {port}.")
+            }
             Err(e) => warn(&e, format_args!("Telnet::LogCaller(): getpeername()")),
         }
     }
@@ -270,7 +275,9 @@ impl Telnet {
                 if session.signal_public.load() {
                     self.output_char(Bell);
                 }
-                self.print(format_args!("\n -> From {}{} to everyone:", from.name, from.blurb));
+                let from_name = &from.name;
+                let from_blurb = &from.blurb;
+                self.print(format_args!("\n -> From {from_name}{from_blurb} to everyone:"));
             }
             OutputType::PrivateMessage => {
                 // Save name to reply to.
@@ -346,7 +353,8 @@ impl Telnet {
                         if !first {
                             self.output("; ");
                         }
-                        self.print(format_args!("discussion{} ", if to.discussions.len() == 1 { "" } else { "s" }));
+                        let s = if to.discussions.len() == 1 { "" } else { "s" };
+                        self.print(format_args!("discussion{s} "));
                         first = true;
 
                         for discussion in &to.discussions {
@@ -361,11 +369,16 @@ impl Telnet {
                 }
                 self.output_char(Colon);
             }
-            _ => log!("Internal error! ({}:{})\n", file!(), line!()),
+            _ => {
+                let file = file!();
+                let line = line!();
+                log!("Internal error! ({file}:{line})\n")
+            }
         }
 
         // Print timestamp. (XXX make optional?)
-        self.print(format_args!(" [{}]\n - ", time.stamp()));
+        let stamp = time.stamp();
+        self.print(format_args!(" [{stamp}]\n - "));
 
         let text: Vec<char> = start.chars().collect();
         let mut start = 0;
@@ -603,7 +616,7 @@ impl Telnet {
         telnet.set_naws(None, true);
 
         // Send welcome banner.
-        telnet.print(format_args!("\nWelcome to Phoenix! ({})\n\n", VERSION));
+        telnet.print(format_args!("\nWelcome to Phoenix! ({VERSION})\n\n"));
 
         telnet
     }
@@ -823,7 +836,7 @@ impl Telnet {
         };
         // XXX ANSI!
         if lines != 0 {
-            self.print(format_args!("\r\x1b[{}A\x1b[J", lines)); // Move cursor up and erase.
+            self.print(format_args!("\r\x1b[{lines}A\x1b[J")); // Move cursor up and erase.
         } else {
             self.output("\r\x1b[J"); // Erase line.
         }
@@ -851,12 +864,13 @@ impl Telnet {
                 let columns = self.end_column() - self.point_column();
                 // XXX ANSI!
                 if lines != 0 {
-                    self.echo_print(format_args!("\x1b[{}A", lines));
+                    self.echo_print(format_args!("\x1b[{lines}A"));
                 }
                 if columns > 0 {
-                    self.echo_print(format_args!("\x1b[{}D", columns));
+                    self.echo_print(format_args!("\x1b[{columns}D"));
                 } else if columns < 0 {
-                    self.echo_print(format_args!("\x1b[{}C", -columns));
+                    let columns = -columns;
+                    self.echo_print(format_args!("\x1b[{columns}C"));
                 }
             }
         }
@@ -937,12 +951,13 @@ impl Telnet {
             let columns = self.end_column() - self.point_column();
             // XXX ANSI!
             if lines != 0 {
-                self.echo_print(format_args!("\x1b[{}A", lines));
+                self.echo_print(format_args!("\x1b[{lines}A"));
             }
             if columns > 0 {
-                self.echo_print(format_args!("\x1b[{}D", columns));
+                self.echo_print(format_args!("\x1b[{columns}D"));
             } else if columns < 0 {
-                self.echo_print(format_args!("\x1b[{}C", -columns));
+                let columns = -columns;
+                self.echo_print(format_args!("\x1b[{columns}C"));
             }
         }
     }
@@ -953,12 +968,13 @@ impl Telnet {
             let lines = self.point_line() - self.start_line();
             let columns = self.point_column() - self.start_column();
             if lines != 0 {
-                self.echo_print(format_args!("\x1b[{}A", lines)); // XXX ANSI!
+                self.echo_print(format_args!("\x1b[{lines}A")); // XXX ANSI!
             }
             if columns > 0 {
-                self.echo_print(format_args!("\x1b[{}D", columns)); // XXX ANSI!
+                self.echo_print(format_args!("\x1b[{columns}D")); // XXX ANSI!
             } else if columns < 0 {
-                self.echo_print(format_args!("\x1b[{}C", -columns)); // XXX ANSI!
+                let columns = -columns;
+                self.echo_print(format_args!("\x1b[{columns}C")); // XXX ANSI!
             }
         }
         self.point.store(0);
@@ -970,12 +986,13 @@ impl Telnet {
             let lines = self.end_line() - self.point_line();
             let columns = self.end_column() - self.point_column();
             if lines != 0 {
-                self.echo_print(format_args!("\x1b[{}B", lines)); // XXX ANSI!
+                self.echo_print(format_args!("\x1b[{lines}B")); // XXX ANSI!
             }
             if columns > 0 {
-                self.echo_print(format_args!("\x1b[{}C", columns)); // XXX ANSI!
+                self.echo_print(format_args!("\x1b[{columns}C")); // XXX ANSI!
             } else if columns < 0 {
-                self.echo_print(format_args!("\x1b[{}D", -columns)); // XXX ANSI!
+                let columns = -columns;
+                self.echo_print(format_args!("\x1b[{columns}D")); // XXX ANSI!
             }
         }
         self.point.store(self.free.load());
@@ -1216,11 +1233,13 @@ impl Telnet {
                     // Move cursor back to point.
                     let columns = 1 - self.point_column();
                     // XXX ANSI!
-                    self.echo_print(format_args!("\x1b[{}A", self.end_line() - self.point_line()));
+                    let lines = self.end_line() - self.point_line();
+                    self.echo_print(format_args!("\x1b[{lines}A"));
                     if columns > 0 {
-                        self.echo_print(format_args!("\x1b[{}D", columns));
+                        self.echo_print(format_args!("\x1b[{columns}D"));
                     } else if columns < 0 {
-                        self.echo_print(format_args!("\x1b[{}C", -columns));
+                        let columns = -columns;
+                        self.echo_print(format_args!("\x1b[{columns}C"));
                     }
                 }
                 // Insert character at point, echo if necessary.
@@ -1260,7 +1279,8 @@ impl Telnet {
                 self.echo_char(Backspace);
             } else {
                 // Move to end of previous screen line.
-                self.echo_print(format_args!("\x1b[A\x1b[{}C", self.width.load() - 1)); // XXX ANSI!
+                let columns = self.width.load() - 1;
+                self.echo_print(format_args!("\x1b[A\x1b[{columns}C")); // XXX ANSI!
             }
             self.point.store(self.point.load() - 1); // Change point in buffer.
         }
@@ -1288,7 +1308,8 @@ impl Telnet {
                     // Handle line wrapping.
                     lines -= 1;
                     // Go to the end of the current line.
-                    self.echo_print(format_args!("\r\x1b[{}C", self.width.load() - 1)); // XXX ANSI!
+                    let columns = self.width.load() - 1;
+                    self.echo_print(format_args!("\r\x1b[{columns}C")); // XXX ANSI!
                     wrap += self.width.load(); // Find wrapped character.
                     self.echo_char(if wrap < free as i32 { self.data_at(wrap as usize) } else { Space }); // Echo wrapped character.
                     // Force line wrap and delete a character.
@@ -1298,11 +1319,13 @@ impl Telnet {
                     // Move cursor back to point.
                     let columns = -self.point_column();
                     // XXX ANSI!
-                    self.echo_print(format_args!("\x1b[{}A", self.end_line() - self.point_line()));
+                    let lines = self.end_line() - self.point_line();
+                    self.echo_print(format_args!("\x1b[{lines}A"));
                     if columns > 0 {
-                        self.echo_print(format_args!("\x1b[{}D", columns));
+                        self.echo_print(format_args!("\x1b[{columns}D"));
                     } else if columns < 0 {
-                        self.echo_print(format_args!("\x1b[{}C", -columns));
+                        let columns = -columns;
+                        self.echo_print(format_args!("\x1b[{columns}C"));
                     }
                 }
             }
@@ -1458,7 +1481,8 @@ impl Telnet {
                     ErrorKind::WouldBlock | ErrorKind::Interrupted => {}
                     ErrorKind::ConnectionReset | ErrorKind::TimedOut => self.closed(),
                     _ => {
-                        warn(&e, format_args!("Telnet::InputReady(): read(fd = {})", self.fd.load()));
+                        let fd = self.fd.load();
+                        warn(&e, format_args!("Telnet::InputReady(): read(fd = {fd})"));
                         self.closed();
                     }
                 }
@@ -2148,7 +2172,8 @@ impl Telnet {
                     ErrorKind::WouldBlock | ErrorKind::Interrupted => {}
                     ErrorKind::ConnectionReset | ErrorKind::TimedOut => self.closed(),
                     _ => {
-                        warn(&e, format_args!("Telnet::OutputReady(): write(fd = {})", self.fd.load()));
+                        let fd = self.fd.load();
+                        warn(&e, format_args!("Telnet::OutputReady(): write(fd = {fd})"));
                         self.closed();
                     }
                 }
@@ -2163,7 +2188,8 @@ impl Telnet {
                     match e.kind() {
                         ErrorKind::WouldBlock | ErrorKind::Interrupted => {}
                         _ => {
-                            warn(&e, format_args!("Telnet::OutputReady(): write(fd = {})", self.fd.load()));
+                            let fd = self.fd.load();
+                            warn(&e, format_args!("Telnet::OutputReady(): write(fd = {fd})"));
                             self.closed();
                         }
                     }

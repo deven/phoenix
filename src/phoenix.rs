@@ -86,13 +86,13 @@ pub fn open_log() {
     let filename = t.localtime().format("logs/%Y%m%d-%H%M%S").to_string();
     match OpenOptions::new().append(true).create(true).open(&filename) {
         Ok(logfile) => *LOGFILE.lock() = Some(logfile),
-        Err(e) => error(&e, format_args!("OpenLog(): {}", filename)),
+        Err(e) => error(&e, format_args!("OpenLog(): {filename}")),
     }
     let _ = fs::remove_file("log");
     if let Err(e) = symlink(&filename, "log") {
-        error(&e, format_args!("OpenLog(): log -> {}", filename));
+        error(&e, format_args!("OpenLog(): log -> {filename}"));
     }
-    eprintln!("Logging on \"{}\".", filename);
+    eprintln!("Logging on \"{filename}\".");
 }
 
 // Close log file.
@@ -104,9 +104,10 @@ pub fn close_log() {
 // XXX log message
 pub fn log_message(args: fmt::Arguments) {
     let t = Timestamp::now();
+    let date = t.date(4, 15);
 
     if let Some(logfile) = LOGFILE.lock().as_mut() {
-        let _ = logfile.write_all(&latin1(&format!("[{}] {}\n", t.date(4, 15), args)));
+        let _ = logfile.write_all(&latin1(&format!("[{date}] {args}\n")));
     }
 }
 
@@ -121,22 +122,26 @@ pub(crate) use log;
 // XXX print error message
 pub fn warn(err: &io::Error, args: fmt::Arguments) {
     let t = Timestamp::now();
+    let date = t.date(4, 15);
 
-    let msg = format!("{}: {}", args, strerror(err));
-    let _ = io::stderr().write_all(&latin1(&format!("\n{}\n", msg)));
+    let strerror = strerror(err);
+    let msg = format!("{args}: {strerror}");
+    let _ = io::stderr().write_all(&latin1(&format!("\n{msg}\n")));
     if let Some(logfile) = LOGFILE.lock().as_mut() {
-        let _ = logfile.write_all(&latin1(&format!("[{}] {}\n", t.date(4, 15), msg)));
+        let _ = logfile.write_all(&latin1(&format!("[{date}] {msg}\n")));
     }
 }
 
 // XXX print error message and exit
 pub fn error(err: &io::Error, args: fmt::Arguments) -> ! {
     let t = Timestamp::now();
+    let date = t.date(4, 15);
 
-    let msg = format!("{}: {}", args, strerror(err));
-    let _ = io::stderr().write_all(&latin1(&format!("\n{}\n", msg)));
+    let strerror = strerror(err);
+    let msg = format!("{args}: {strerror}");
+    let _ = io::stderr().write_all(&latin1(&format!("\n{msg}\n")));
     if let Some(mut logfile) = LOGFILE.lock().take() {
-        let _ = logfile.write_all(&latin1(&format!("[{}] {}\n", t.date(4, 15), msg)));
+        let _ = logfile.write_all(&latin1(&format!("[{date}] {msg}\n")));
     }
     exit(1);
 }
@@ -144,11 +149,12 @@ pub fn error(err: &io::Error, args: fmt::Arguments) -> ! {
 // XXX print error message and crash
 pub fn crash(args: fmt::Arguments) -> ! {
     let t = Timestamp::now();
+    let date = t.date(4, 15);
 
     let msg = args.to_string();
-    let _ = io::stderr().write_all(&latin1(&format!("\n{}\n", msg)));
+    let _ = io::stderr().write_all(&latin1(&format!("\n{msg}\n")));
     if let Some(mut logfile) = LOGFILE.lock().take() {
-        let _ = logfile.write_all(&latin1(&format!("[{}] {}\n", t.date(4, 15), msg)));
+        let _ = logfile.write_all(&latin1(&format!("[{date}] {msg}\n")));
     }
     std::process::abort();
 }
@@ -156,9 +162,9 @@ pub fn crash(args: fmt::Arguments) -> ! {
 // received SIGQUIT or SIGTERM
 pub fn quit(sig: i32) {
     if SHUTDOWN.lock().is_some() {
-        log!("Additional shutdown signal {} received.", sig);
+        log!("Additional shutdown signal {sig} received.");
     } else {
-        let signal = format!("signal {}", sig);
+        let signal = format!("signal {sig}");
         let event: Arc<dyn Event> = ShutdownEvent::new(&signal, 5);
         *SHUTDOWN.lock() = Some(event.clone());
         EVENTS.enqueue(event);
@@ -220,7 +226,10 @@ pub fn match_(input: &mut &str, keyword: &str, min: usize) -> bool {
 fn handle_signal(kind: SignalKind) -> Signal {
     match signal(kind) {
         Ok(signal) => signal,
-        Err(e) => error(&e, format_args!("main(): signal({})", kind.as_raw_value())),
+        Err(e) => {
+            let sig = kind.as_raw_value();
+            error(&e, format_args!("main(): signal({sig})"))
+        }
     }
 }
 
@@ -265,7 +274,7 @@ pub fn run() -> ! {
 
 // Print usage message.
 fn usage(mut out: impl Write, program: &str) {
-    let _ = writeln!(out, "Usage: {} [--cron] [--debug] [--port {}]", program, PORT);
+    let _ = writeln!(out, "Usage: {program} [--cron] [--debug] [--port {PORT}]");
 }
 
 // main program
@@ -286,7 +295,7 @@ pub fn main() {
             usage(io::stdout(), program);
             exit(0);
         } else if opts && argv[arg] == "--version" {
-            println!("Phoenix {} (Rust version)", VERSION);
+            println!("Phoenix {VERSION} (Rust version)");
             exit(0);
         } else if opts && argv[arg] == "--cron" {
             cron = true;
@@ -337,10 +346,10 @@ pub fn main() {
         if e.kind() == ErrorKind::NotFound
             && let Err(e) = DirBuilder::new().mode(0o700).create(LIBDIR)
         {
-            error(&e, format_args!("mkdir(\"{}\", 0700)", LIBDIR));
+            error(&e, format_args!("mkdir(\"{LIBDIR}\", 0700)"));
         }
         if let Err(e) = std::env::set_current_dir(LIBDIR) {
-            error(&e, format_args!("chdir(\"{}\")", LIBDIR));
+            error(&e, format_args!("chdir(\"{LIBDIR}\")"));
         }
     }
 
@@ -353,8 +362,9 @@ pub fn main() {
 
     // Fork subprocess and exit parent.
     if debug {
-        log!("Started Phoenix server, version {}.", VERSION);
-        log!("Listening for connections on TCP port {}. (pid {})", port, getpid());
+        let pid = getpid();
+        log!("Started Phoenix server, version {VERSION}.");
+        log!("Listening for connections on TCP port {port}. (pid {pid})");
     } else {
         // SAFETY: No other threads have been started yet.
         match unsafe { fork() } {
@@ -369,12 +379,13 @@ pub fn main() {
                         let _ = dup2_stdout(&null);
                         let _ = dup2_stderr(&null);
                     }
-                    log!("Started Phoenix server, version {}.", VERSION);
-                    log!("Listening for connections on TCP port {}. (pid {})", port, getpid());
+                    let pid = getpid();
+                    log!("Started Phoenix server, version {VERSION}.");
+                    log!("Listening for connections on TCP port {port}. (pid {pid})");
                 }
                 Err(e) => error(&e.into(), format_args!("main(): fork()")),
                 Ok(ForkResult::Parent { child }) => {
-                    eprint!("Started Phoenix server, version {}.\nListening for connections on TCP port {}. (pid {})\n", VERSION, port, child);
+                    eprint!("Started Phoenix server, version {VERSION}.\nListening for connections on TCP port {port}. (pid {child})\n");
                     exit(0);
                 }
             },
