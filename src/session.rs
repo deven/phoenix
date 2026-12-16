@@ -1803,8 +1803,10 @@ impl Session {
         errors.clear();
         msg.clear();
 
-        // Check if anyone is signed on at all.
-        if SESSIONS.is_empty() {
+        // Check if anyone is signed on at all.  (One snapshot of the list serves the count and the traversal below, so
+        // that they describe the same instant.)
+        let sessions = Self::sessions();
+        if sessions.is_empty() {
             self.output("Nobody is signed on.\n");
             return true;
         }
@@ -1872,7 +1874,7 @@ impl Session {
         let sendlist = Sendlist::new(self, &send, true, true, true);
         sendlist.expand(who, None);
 
-        for s in Self::sessions() {
+        for s in sessions.iter().cloned() {
             let idle = (now - s.idle_since()) / 60;
             let telnet = s.telnet().is_some();
             let away_state = s.away();
@@ -1954,7 +1956,7 @@ impl Session {
         *errors = sendlist.errors().to_string();
 
         if count != 0 {
-            let sessions = SESSIONS.len();
+            let sessions = sessions.len();
             if sessions == who.len() + 1 {
                 *msg = String::from("(There is 1 other person signed on.)\n");
             } else if sessions > who.len() {
