@@ -72,7 +72,7 @@ pub struct SessionInner {
     pub id: usize,                                      // session ID, unique while the server runs
     pub server: Server,                                 // server this session belongs to
     pub user: Mutex<Option<User>>,                      // user this session belongs to
-    pub telnet: Mutex<Option<Arc<Telnet>>>,             // telnet connection for this session
+    pub telnet: Mutex<Option<Telnet>>,                  // telnet connection for this session
     pub login_state: AtomicCell<LoginState>,            // login state, for input processor
     pub lines: Mutex<VecDeque<String>>,                 // unprocessed input lines
     pub output_buffer: Mutex<OutputBuffer>,             // temporary output buffer
@@ -108,7 +108,7 @@ impl Session {
     pub const MAX_LOGIN_ATTEMPTS: i32 = 3; // maximum login attempts allowed
 
     // constructor
-    pub fn new(server: &Server, t: &Arc<Telnet>) -> Self {
+    pub fn new(server: &Server, t: &Telnet) -> Self {
         if DEFAULTS.lock().is_empty() {
             Self::init_defaults(); // Initialize defaults if not done.
         }
@@ -184,11 +184,11 @@ impl Session {
     }
 
     // Get the telnet connection for this session, if attached.
-    pub fn telnet(&self) -> Option<Arc<Telnet>> {
+    pub fn telnet(&self) -> Option<Telnet> {
         self.0.telnet.lock().clone()
     }
 
-    pub fn set_telnet(&self, value: Option<Arc<Telnet>>) {
+    pub fn set_telnet(&self, value: Option<Telnet>) {
         *self.0.telnet.lock() = value;
     }
 
@@ -468,33 +468,33 @@ impl Session {
     }
 
     // Transfer session to telnet connection.
-    pub fn transfer(&self, t: &Arc<Telnet>) {
+    pub fn transfer(&self, t: &Telnet) {
         let Some(old) = self.0.telnet.lock().replace(t.clone()) else { return };
-        *t.session.lock() = Some(self.clone());
-        *old.session.lock() = None;
+        t.set_session(Some(self.clone()));
+        old.set_session(None);
         t.login_sequence_finished();
         let who = self.name_user();
-        let old_fd = old.fd.load();
-        let new_fd = t.fd.load();
+        let old_fd = old.fd();
+        let new_fd = t.fd();
         log!("Transfer: {who} from fd {old_fd} to fd {new_fd}.");
         old.output("*** This session has been transferred to a new connection. ***\n");
         old.close(true);
         self.enqueue_others(TransferNotify::new(self.name(), 0));
-        self.0.pending.attach(Some(t.as_ref()));
+        self.0.pending.attach(Some(t));
         self.output("*** End of reviewed output. ***\n");
         self.enqueue_output();
     }
 
     // Attach session to telnet connection.
-    pub fn attach(&self, t: &Arc<Telnet>) {
+    pub fn attach(&self, t: &Telnet) {
         self.set_telnet(Some(t.clone()));
-        *t.session.lock() = Some(self.clone());
+        t.set_session(Some(self.clone()));
         t.login_sequence_finished();
         let who = self.name_user();
-        let fd = t.fd.load();
+        let fd = t.fd();
         log!("Attach: {who} on fd {fd}.");
         self.enqueue_others(AttachNotify::new(self.name(), 0));
-        self.0.pending.attach(Some(t.as_ref()));
+        self.0.pending.attach(Some(t));
         self.output("*** End of reviewed output. ***\n");
         self.enqueue_output();
     }
@@ -502,12 +502,12 @@ impl Session {
     // Detach session from specified telnet connection.
     pub fn detach(&self, t: &Telnet, intentional: bool) {
         if self.signed_on() && self.priv_level() > 0 {
-            if self.telnet().is_some_and(|telnet| std::ptr::eq(Arc::as_ptr(&telnet), t)) && self.user().is_some_and(|user| user.removed()) {
+            if self.telnet().is_some_and(|telnet| telnet == *t) && self.user().is_some_and(|user| user.removed()) {
                 // The session could never be reattached, so close it instead.
                 self.close(true);
-            } else if self.telnet().is_some_and(|telnet| std::ptr::eq(Arc::as_ptr(&telnet), t)) {
+            } else if self.telnet().is_some_and(|telnet| telnet == *t) {
                 let who = self.name_user();
-                let fd = t.fd.load();
+                let fd = t.fd();
                 if intentional {
                     log!("Detach: {who} on fd {fd}. (intentional)");
                 } else {
@@ -623,14 +623,14 @@ impl Session {
     pub fn enqueue_output(&self) {
         let buf = self.output_buffer().get_data();
         if let Some(buf) = buf {
-            self.0.pending.enqueue(self.telnet().as_deref(), TextOutput::new(buf));
+            self.0.pending.enqueue(self.telnet().as_ref(), TextOutput::new(buf));
         }
     }
 
     // Enqueue output buffer and object.
     pub fn enqueue(&self, out: Arc<dyn OutputObj>) {
         self.enqueue_output();
-        self.0.pending.enqueue(self.telnet().as_deref(), out);
+        self.0.pending.enqueue(self.telnet().as_ref(), out);
     }
 
     // Enqueue output to others.
@@ -852,13 +852,13 @@ impl Session {
 
         if self.user().is_none_or(|user| !user.password().is_empty()) {
             // Warn if echo can't be turned off.
-            if telnet.echo.load() == 0 {
+            if telnet.echo_option() == 0 {
                 telnet.output("\n\x07Sorry, password probably WILL echo.\n\n");
-            } else if telnet.echo.load() != TELNET_ENABLED {
+            } else if telnet.echo_option() != TELNET_ENABLED {
                 telnet.output("\nWarning: password may echo.\n\n");
             }
 
-            telnet.do_echo.store(false); // Disable echoing.
+            telnet.set_do_echo(false); // Disable echoing.
             self.switch_login_state(LoginState::AwaitingPassword, Some("Password: ")); // Password prompt.
         } else {
             // No password required. (guest account)
@@ -872,7 +872,7 @@ impl Session {
         let Some(telnet) = self.telnet() else { return };
 
         telnet.output_char(Newline); // Send newline.
-        telnet.do_echo.store(true); // Enable echoing.
+        telnet.set_do_echo(true); // Enable echoing.
 
         USER_MANAGER.update_all(); // Update user accounts.
 
@@ -1047,7 +1047,7 @@ impl Session {
         self.do_who("");
         self.do_how_many("");
 
-        telnet.history.lock().clear(); // Reset input history.
+        telnet.history().clear(); // Reset input history.
 
         self.switch_login_state(LoginState::LoggedIn, None); // Set normal input routine.
     }
@@ -1153,7 +1153,7 @@ impl Session {
     pub fn notify_entry(&self) {
         let who = self.name_user();
         if let Some(telnet) = self.telnet() {
-            let fd = telnet.fd.load();
+            let fd = telnet.fd();
             log!("Enter: {who} on fd {fd}.");
         } else {
             log!("Enter: {who}, detached.");
@@ -1168,7 +1168,7 @@ impl Session {
     pub fn notify_exit(&self) {
         let who = self.name_user();
         if let Some(telnet) = self.telnet() {
-            let fd = telnet.fd.load();
+            let fd = telnet.fd();
             log!("Exit: {who} on fd {fd}.");
         } else {
             log!("Exit: {who}, detached.");
@@ -1479,7 +1479,7 @@ impl Session {
 
                 let telnet = session.telnet();
                 if let Some(telnet) = telnet {
-                    let fd = telnet.fd.load();
+                    let fd = telnet.fd();
                     log!("{who} on fd {fd} has been nuked by {by_who}.");
                     telnet.undraw_input();
                     telnet.output(&format!("\x07\x07\x07*** You have been nuked by {by_name}. ***\n"));
@@ -2098,7 +2098,7 @@ impl Session {
             let user_name = session.user_name();
             self.output(&format!("{user_name:<8}  "));
             if let Some(telnet) = telnet {
-                let fd = telnet.fd.load();
+                let fd = telnet.fd();
                 self.output(&format!("{fd:2} "));
             } else {
                 self.output("-- ");

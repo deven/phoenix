@@ -57,7 +57,7 @@ impl OutputStream {
     pub fn attach(&self, telnet: Option<&Telnet>) {
         self.acknowledged.store(0);
         self.sent.store(0);
-        if telnet.is_some_and(|telnet| telnet.acknowledge.load()) {
+        if telnet.is_some_and(|telnet| telnet.acknowledge()) {
             while self.send_next(telnet) {}
         }
     }
@@ -66,9 +66,9 @@ impl OutputStream {
     pub fn enqueue(&self, telnet: Option<&Telnet>, out: Arc<dyn OutputObj>) {
         self.queue.lock().push_back(OutputStreamObject::new(out));
         let Some(telnet) = telnet else { return };
-        if telnet.acknowledge.load() {
+        if telnet.acknowledge() {
             while self.send_next(Some(telnet)) {}
-        } else if telnet.output.lock().is_empty() {
+        } else if telnet.output_buffer().is_empty() {
             self.send_next(Some(telnet));
         }
     }

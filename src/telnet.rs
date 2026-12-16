@@ -22,7 +22,7 @@ use crate::session::Session;
 use crate::string::{isalpha, islower, isupper, length};
 use crate::timestamp::Timestamp;
 use crossbeam_utils::atomic::AtomicCell;
-use parking_lot::Mutex;
+use parking_lot::{Mutex, MutexGuard};
 use std::collections::VecDeque;
 use std::io::{self, ErrorKind};
 use std::os::fd::{AsRawFd, RawFd};
@@ -137,9 +137,22 @@ impl Default for Select {
     }
 }
 
+// Telnet handle.  (This is cheap to clone; all clones refer to the same connection.)
+#[derive(Clone, Debug)]
+pub struct Telnet(pub Arc<TelnetInner>);
+
+// Connections are compared by identity.
+impl PartialEq for Telnet {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for Telnet {}
+
 // Data about a particular telnet connection.
 #[derive(Debug)]
-pub struct Telnet {
+pub struct TelnetInner {
     pub server: Server,                                     // server this connection belongs to
     pub fd: AtomicCell<RawFd>,                              // file descriptor
     select: Select,                                         // I/O events selected
@@ -157,11 +170,11 @@ pub struct Telnet {
     pub mark: AtomicCell<Option<usize>>,                    // current mark location
     pub prompt: Mutex<String>,                              // current prompt
     pub history: Mutex<VecDeque<String>>,                   // history lines
-    pub history_pos: AtomicCell<Option<usize>>,             // history position
+    pub history_position: AtomicCell<Option<usize>>,        // history position
     pub kill_ring: Mutex<VecDeque<String>>,                 // kill-ring
     pub reply_to: Mutex<Option<Arc<Name>>>,                 // sender of last private message
-    pub output: Mutex<OutputBuffer>,                        // pending data output
-    pub command: Mutex<OutputBuffer>,                       // pending command output
+    pub output_buffer: Mutex<OutputBuffer>,                 // pending data output
+    pub command_buffer: Mutex<OutputBuffer>,                // pending command output
     pub outstanding: AtomicCell<i32>,                       // outstanding acknowledgement count
     pub state: AtomicCell<char>,                            // input state (0/\r/IAC/WILL/WONT/DO/DONT/SB)
     pub resume_state: AtomicCell<char>,                     // input state to resume after telnet command
@@ -198,9 +211,9 @@ impl Telnet {
 
     // Log calling host and port.
     fn log_caller(&self) {
-        let Some(stream) = self.stream.lock().clone() else { return };
+        let Some(stream) = self.0.stream.lock().clone() else { return };
 
-        let fd = self.fd.load();
+        let fd = self.fd();
         match stream.peer_addr() {
             Ok(saddr) => {
                 let ip = saddr.ip();
@@ -214,10 +227,10 @@ impl Telnet {
     // queue output byte
     pub fn output_char(&self, byte: char) {
         let select = match byte {
-            TelnetIAC => self.output.lock().out(&[TelnetIAC as u8, TelnetIAC as u8]), // command escape: double it
-            Return => self.output.lock().out(&[Return as u8, Null as u8]),            // carriage return: send "\r\0"
-            Newline => self.output.lock().out(&[Return as u8, Newline as u8]),        // newline: send "\r\n"
-            _ => self.output.lock().out(&[byte as u8]),                               // normal character: send it
+            TelnetIAC => self.output_buffer().out(&[TelnetIAC as u8, TelnetIAC as u8]), // command escape: double it
+            Return => self.output_buffer().out(&[Return as u8, Null as u8]),            // carriage return: send "\r\0"
+            Newline => self.output_buffer().out(&[Return as u8, Newline as u8]),        // newline: send "\r\n"
+            _ => self.output_buffer().out(&[byte as u8]),                               // normal character: send it
         };
         if select {
             self.write_select();
@@ -230,7 +243,7 @@ impl Telnet {
 
         let Some(byte) = buf.next() else { return }; // return if no data
         self.output_char(byte); // Handle WriteSelect().
-        let mut output = self.output.lock();
+        let mut output = self.output_buffer();
         for byte in buf {
             match byte {
                 TelnetIAC => output.out(&[TelnetIAC as u8, TelnetIAC as u8]), // command escape: double it
@@ -245,7 +258,7 @@ impl Telnet {
     pub fn output_chars(&self, buf: &[char]) {
         let Some((&byte, buf)) = buf.split_first() else { return }; // return if no data
         self.output_char(byte); // Handle WriteSelect().
-        let mut output = self.output.lock();
+        let mut output = self.output_buffer();
         for &byte in buf {
             match byte {
                 TelnetIAC => output.out(&[TelnetIAC as u8, TelnetIAC as u8]), // command escape: double it
@@ -258,7 +271,7 @@ impl Telnet {
 
     // Should input be echoed right now?
     fn echoing(&self) -> bool {
-        self.echo.load() == TELNET_ENABLED && self.do_echo.load() && !self.undrawn.load()
+        self.echo_option() == TELNET_ENABLED && self.do_echo() && !self.undrawn()
     }
 
     // echo output byte
@@ -286,7 +299,7 @@ impl Telnet {
     pub fn command(&self, bytes: &[char]) {
         let bytes: Vec<u8> = bytes.iter().map(|&byte| byte as u8).collect();
         self.write_select(); // Always write for command output.
-        self.command.lock().out(&bytes); // Queue command bytes.
+        self.command_buffer().out(&bytes); // Queue command bytes.
     }
 
     // queue command data
@@ -295,7 +308,7 @@ impl Telnet {
             return; // return if no data
         }
         self.write_select(); // Always write for command output.
-        let mut command = self.command.lock();
+        let mut command = self.command_buffer();
         for byte in buf.chars() {
             command.out(&[byte as u8]);
         }
@@ -303,9 +316,9 @@ impl Telnet {
 
     // Queue Telnet TIMING-MARK option.
     pub fn timing_mark(&self) {
-        if self.acknowledge.load() {
-            self.outstanding.store(self.outstanding.load() + 1);
-            self.output.lock().out(&[TelnetIAC as u8, TelnetDo as u8, TelnetTimingMark as u8]);
+        if self.acknowledge() {
+            self.set_outstanding(self.outstanding() + 1);
+            self.output_buffer().out(&[TelnetIAC as u8, TelnetDo as u8, TelnetTimingMark as u8]);
         }
     }
 
@@ -322,7 +335,7 @@ impl Telnet {
             }
             OutputType::PrivateMessage => {
                 // Save name to reply to.
-                *self.reply_to.lock() = Some(from.clone());
+                *self.0.reply_to.lock() = Some(from.clone());
 
                 // Decide if "private".
                 let mut flag = false;
@@ -427,7 +440,7 @@ impl Telnet {
             let mut p = start;
             let mut col = 0;
 
-            while p < text.len() && col < self.width.load() - 4 {
+            while p < text.len() && col < self.width() - 4 {
                 if text[p] == Space {
                     wrap = Some(p);
                 }
@@ -457,18 +470,18 @@ impl Telnet {
     pub fn welcome(&self) {
         // Make sure we're done with required initial option negotiations.
         // Intentionally use == with bitfield mask to test both bits at once.
-        if self.lbin.load() == TELNET_WILL_WONT {
+        if self.lbin() == TELNET_WILL_WONT {
             return;
         }
-        if self.rbin.load() == TELNET_DO_DONT {
+        if self.rbin() == TELNET_DO_DONT {
             return;
         }
-        if self.echo.load() == TELNET_WILL_WONT {
+        if self.echo_option() == TELNET_WILL_WONT {
             return;
         }
 
         // Only welcome once, even if other option negotiations finish later.
-        for callback in [&self.lsga_callback, &self.rsga_callback, &self.lbin_callback, &self.rbin_callback, &self.echo_callback] {
+        for callback in [&self.0.lsga_callback, &self.0.rsga_callback, &self.0.lbin_callback, &self.0.rbin_callback, &self.0.echo_callback] {
             callback.store(None);
         }
 
@@ -481,19 +494,19 @@ impl Telnet {
         // (Most of the world doesn't do Go Aheads right anyhow, so why bother?)
 
         // See if local TRANSMIT-BINARY option worked.
-        if self.lbin.load() == 0 {
+        if self.lbin() == 0 {
             // We were denied binary transmission.  Blow it off and do it anyhow.
             self.output("Binary output refused, but the refusal will be ignored...\n");
         }
 
         // See if remote TRANSMIT-BINARY option worked.
-        if self.rbin.load() == 0 {
+        if self.rbin() == 0 {
             // Client refuses to send binary data; that's okay.
             self.output("Binary input refused.  Use compose sequences as necessary.\n");
         }
 
         // See if TIMING-MARK option worked properly.
-        if !self.acknowledge.load() {
+        if !self.acknowledge() {
             // Sigh.  Timing marks not acknowledged properly.  Inform the user.
             self.output("Sorry, your telnet client is broken.  Output may be lost by the network.\n\n");
         }
@@ -519,77 +532,276 @@ impl Telnet {
     pub fn set_echo_option(&self, callback: Option<CallbackFuncPtr>, state: bool) {
         if state {
             self.command(&[TelnetIAC, TelnetWill, TelnetEcho]);
-            self.echo.store(self.echo.load() | TELNET_WILL_WONT); // mark WILL sent
+            self.0.echo.store(self.echo_option() | TELNET_WILL_WONT); // mark WILL sent
         } else {
             self.command(&[TelnetIAC, TelnetWont, TelnetEcho]);
-            self.echo.store(self.echo.load() & !TELNET_WILL_WONT); // mark WON'T sent
+            self.0.echo.store(self.echo_option() & !TELNET_WILL_WONT); // mark WON'T sent
         }
-        self.echo_callback.store(callback); // save callback function
+        self.0.echo_callback.store(callback); // save callback function
     }
 
     // Set telnet SUPPRESS-GO-AHEAD option. (local)
     pub fn set_lsga(&self, callback: Option<CallbackFuncPtr>, state: bool) {
         if state {
             self.command(&[TelnetIAC, TelnetWill, TelnetSuppressGoAhead]);
-            self.lsga.store(self.lsga.load() | TELNET_WILL_WONT); // mark WILL sent
+            self.0.lsga.store(self.lsga() | TELNET_WILL_WONT); // mark WILL sent
         } else {
             self.command(&[TelnetIAC, TelnetWont, TelnetSuppressGoAhead]);
-            self.lsga.store(self.lsga.load() & !TELNET_WILL_WONT); // mark WON'T sent
+            self.0.lsga.store(self.lsga() & !TELNET_WILL_WONT); // mark WON'T sent
         }
-        self.lsga_callback.store(callback); // save callback function
+        self.0.lsga_callback.store(callback); // save callback function
     }
 
     // Set telnet SUPPRESS-GO-AHEAD option. (remote)
     pub fn set_rsga(&self, callback: Option<CallbackFuncPtr>, state: bool) {
         if state {
             self.command(&[TelnetIAC, TelnetDo, TelnetSuppressGoAhead]);
-            self.rsga.store(self.rsga.load() | TELNET_DO_DONT); // mark DO sent
+            self.0.rsga.store(self.rsga() | TELNET_DO_DONT); // mark DO sent
         } else {
             self.command(&[TelnetIAC, TelnetDont, TelnetSuppressGoAhead]);
-            self.rsga.store(self.rsga.load() & !TELNET_DO_DONT); // mark DON'T sent
+            self.0.rsga.store(self.rsga() & !TELNET_DO_DONT); // mark DON'T sent
         }
-        self.rsga_callback.store(callback); // save callback function
+        self.0.rsga_callback.store(callback); // save callback function
     }
 
     // Set telnet TRANSMIT-BINARY option. (local)
     pub fn set_lbin(&self, callback: Option<CallbackFuncPtr>, state: bool) {
         if state {
             self.command(&[TelnetIAC, TelnetWill, TelnetTransmitBinary]);
-            self.lbin.store(self.lbin.load() | TELNET_WILL_WONT); // mark WILL sent
+            self.0.lbin.store(self.lbin() | TELNET_WILL_WONT); // mark WILL sent
         } else {
             self.command(&[TelnetIAC, TelnetWont, TelnetTransmitBinary]);
-            self.lbin.store(self.lbin.load() & !TELNET_WILL_WONT); // mark WON'T sent
+            self.0.lbin.store(self.lbin() & !TELNET_WILL_WONT); // mark WON'T sent
         }
-        self.lbin_callback.store(callback); // save callback function
+        self.0.lbin_callback.store(callback); // save callback function
     }
 
     // Set telnet TRANSMIT-BINARY option. (remote)
     pub fn set_rbin(&self, callback: Option<CallbackFuncPtr>, state: bool) {
         if state {
             self.command(&[TelnetIAC, TelnetDo, TelnetTransmitBinary]);
-            self.rbin.store(self.rbin.load() | TELNET_DO_DONT); // mark DO sent
+            self.0.rbin.store(self.rbin() | TELNET_DO_DONT); // mark DO sent
         } else {
             self.command(&[TelnetIAC, TelnetDont, TelnetTransmitBinary]);
-            self.rbin.store(self.rbin.load() & !TELNET_DO_DONT); // mark DON'T sent
+            self.0.rbin.store(self.rbin() & !TELNET_DO_DONT); // mark DON'T sent
         }
-        self.rbin_callback.store(callback); // save callback function
+        self.0.rbin_callback.store(callback); // save callback function
     }
 
     // Set telnet NAWS option. (remote)
     pub fn set_naws(&self, callback: Option<CallbackFuncPtr>, state: bool) {
         if state {
             self.command(&[TelnetIAC, TelnetDo, TelnetNAWS]);
-            self.naws.store(self.naws.load() | TELNET_DO_DONT); // mark DO sent
+            self.0.naws.store(self.naws() | TELNET_DO_DONT); // mark DO sent
         } else {
             self.command(&[TelnetIAC, TelnetDont, TelnetNAWS]);
-            self.naws.store(self.naws.load() & !TELNET_DO_DONT); // mark DON'T sent
+            self.0.naws.store(self.naws() & !TELNET_DO_DONT); // mark DON'T sent
         }
-        self.naws_callback.store(callback); // save callback function
+        self.0.naws_callback.store(callback); // save callback function
+    }
+
+    // Get the server this connection belongs to.
+    pub fn server(&self) -> Server {
+        self.0.server.clone()
+    }
+
+    // file descriptor
+    pub fn fd(&self) -> RawFd {
+        self.0.fd.load()
+    }
+
+    // Get the session linked to this connection, if any.
+    pub fn session(&self) -> Option<Session> {
+        self.0.session.lock().clone()
+    }
+
+    pub fn set_session(&self, value: Option<Session>) {
+        *self.0.session.lock() = value;
+    }
+
+    pub fn width(&self) -> i32 {
+        self.0.width.load()
+    }
+
+    pub fn height(&self) -> i32 {
+        self.0.height.load()
+    }
+
+    pub fn naws_width(&self) -> i32 {
+        self.0.naws_width.load()
+    }
+
+    pub fn set_naws_width(&self, value: i32) {
+        self.0.naws_width.store(value);
+    }
+
+    pub fn naws_height(&self) -> i32 {
+        self.0.naws_height.load()
+    }
+
+    pub fn set_naws_height(&self, value: i32) {
+        self.0.naws_height.store(value);
+    }
+
+    // Get the input data.
+    pub fn data(&self) -> MutexGuard<'_, Vec<char>> {
+        self.0.data.lock()
+    }
+
+    pub fn free(&self) -> usize {
+        self.0.free.load()
+    }
+
+    pub fn set_free(&self, value: usize) {
+        self.0.free.store(value);
+    }
+
+    pub fn set_point(&self, value: usize) {
+        self.0.point.store(value);
+    }
+
+    pub fn set_mark(&self, value: Option<usize>) {
+        self.0.mark.store(value);
+    }
+
+    // Get the history lines.
+    pub fn history(&self) -> MutexGuard<'_, VecDeque<String>> {
+        self.0.history.lock()
+    }
+
+    pub fn history_position(&self) -> Option<usize> {
+        self.0.history_position.load()
+    }
+
+    pub fn set_history_position(&self, value: Option<usize>) {
+        self.0.history_position.store(value);
+    }
+
+    // Get the kill-ring.
+    pub fn kill_ring(&self) -> MutexGuard<'_, VecDeque<String>> {
+        self.0.kill_ring.lock()
+    }
+
+    pub fn reply_to(&self) -> Option<Arc<Name>> {
+        self.0.reply_to.lock().clone()
+    }
+
+    pub fn set_reply_to(&self, value: Option<Arc<Name>>) {
+        *self.0.reply_to.lock() = value;
+    }
+
+    // Get the pending data output.
+    pub fn output_buffer(&self) -> MutexGuard<'_, OutputBuffer> {
+        self.0.output_buffer.lock()
+    }
+
+    // Get the pending command output.
+    pub fn command_buffer(&self) -> MutexGuard<'_, OutputBuffer> {
+        self.0.command_buffer.lock()
+    }
+
+    pub fn outstanding(&self) -> i32 {
+        self.0.outstanding.load()
+    }
+
+    pub fn set_outstanding(&self, value: i32) {
+        self.0.outstanding.store(value);
+    }
+
+    pub fn state(&self) -> char {
+        self.0.state.load()
+    }
+
+    pub fn set_state(&self, value: char) {
+        self.0.state.store(value);
+    }
+
+    // Resume the input state which a telnet command interrupted, if any.
+    pub fn resume_state(&self) {
+        self.set_state(self.0.resume_state.swap(Null));
+    }
+
+    pub fn undrawn(&self) -> bool {
+        self.0.undrawn.load()
+    }
+
+    pub fn set_undrawn(&self, value: bool) {
+        self.0.undrawn.store(value);
+    }
+
+    pub fn closing(&self) -> bool {
+        self.0.closing.load()
+    }
+
+    pub fn set_closing(&self, value: bool) {
+        self.0.closing.store(value);
+    }
+
+    pub fn close_on_eof(&self) -> bool {
+        self.0.close_on_eof.load()
+    }
+
+    pub fn set_close_on_eof(&self, value: bool) {
+        self.0.close_on_eof.store(value);
+    }
+
+    pub fn acknowledge(&self) -> bool {
+        self.0.acknowledge.load()
+    }
+
+    pub fn set_acknowledge(&self, value: bool) {
+        self.0.acknowledge.store(value);
+    }
+
+    pub fn do_echo(&self) -> bool {
+        self.0.do_echo.load()
+    }
+
+    pub fn set_do_echo(&self, value: bool) {
+        self.0.do_echo.store(value);
+    }
+
+    // Get the state of the ECHO option. (local)
+    pub fn echo_option(&self) -> u8 {
+        self.0.echo.load()
+    }
+
+    // Get the state of the SUPPRESS-GO-AHEAD option. (local)
+    pub fn lsga(&self) -> u8 {
+        self.0.lsga.load()
+    }
+
+    // Get the state of the SUPPRESS-GO-AHEAD option. (remote)
+    pub fn rsga(&self) -> u8 {
+        self.0.rsga.load()
+    }
+
+    // Get the state of the TRANSMIT-BINARY option. (local)
+    pub fn lbin(&self) -> u8 {
+        self.0.lbin.load()
+    }
+
+    // Get the state of the TRANSMIT-BINARY option. (remote)
+    pub fn rbin(&self) -> u8 {
+        self.0.rbin.load()
+    }
+
+    // Get the state of the NAWS option. (remote)
+    pub fn naws(&self) -> u8 {
+        self.0.naws.load()
+    }
+
+    pub fn sb_state(&self) -> TelnetSubnegotiationState {
+        self.0.sb_state.load()
+    }
+
+    pub fn set_sb_state(&self, value: TelnetSubnegotiationState) {
+        self.0.sb_state.store(value);
     }
 
     // Telnet constructor.
-    pub fn new(server: &Server, stream: TcpStream) -> Arc<Self> {
-        let telnet = Arc::new(Telnet {
+    pub fn new(server: &Server, stream: TcpStream) -> Self {
+        let telnet = Telnet(Arc::new(TelnetInner {
             server: server.clone(),
             fd: AtomicCell::new(stream.as_raw_fd()), // Accepted TCP connection.
             select: Select::new(),
@@ -607,11 +819,11 @@ impl Telnet {
             mark: AtomicCell::new(None), // No mark set initially.
             prompt: Mutex::new(String::new()),
             history: Mutex::new(VecDeque::new()),
-            history_pos: AtomicCell::new(None), // Initialize history iterator.
+            history_position: AtomicCell::new(None), // Initialize history iterator.
             kill_ring: Mutex::new(VecDeque::new()),
             reply_to: Mutex::new(None), // No last sender.
-            output: Mutex::new(OutputBuffer::new()),
-            command: Mutex::new(OutputBuffer::new()),
+            output_buffer: Mutex::new(OutputBuffer::new()),
+            command_buffer: Mutex::new(OutputBuffer::new()),
             outstanding: AtomicCell::new(0),
             state: AtomicCell::new(Null),                               // telnet input state = 0 (data)
             resume_state: AtomicCell::new(Null),                        // no input state to resume
@@ -633,13 +845,13 @@ impl Telnet {
             rbin_callback: AtomicCell::new(None),                       // no TRANSMIT-BINARY callback (remote)
             naws_callback: AtomicCell::new(None),                       // no NAWS callback (remote)
             sb_state: AtomicCell::new(TelnetSubnegotiationState::Idle), // telnet subnegotiation state = idle
-        });
+        }));
 
         COUNT.fetch_add(1); // Increment connection count.
 
         telnet.log_caller(); // Log calling host and port.
 
-        *telnet.session.lock() = Some(Session::new(server, &telnet)); // Create a new Session for this connection.
+        *telnet.0.session.lock() = Some(Session::new(server, &telnet)); // Create a new Session for this connection.
 
         telnet.read_select(); // Select new connection for reading.
 
@@ -648,7 +860,7 @@ impl Telnet {
         // Test TIMING-MARK option before sending initial option negotions.
         telnet.command(&[TelnetIAC, TelnetDo, TelnetTimingMark]);
         telnet.command(&[TelnetIAC, TelnetDo, TelnetTimingMark]);
-        telnet.outstanding.store(2); // Two outstanding acknowledgements.
+        telnet.set_outstanding(2); // Two outstanding acknowledgements.
 
         // Start initial options negotiations.
         telnet.set_lsga(Some(Telnet::welcome), true);
@@ -669,113 +881,108 @@ impl Telnet {
         COUNT.load()
     }
 
-    // Get the session linked to this connection, if any.
-    pub fn session(&self) -> Option<Session> {
-        self.session.lock().clone()
-    }
-
     // Print and set new prompt.
     pub fn prompt(&self, p: &str) {
         if let Some(session) = self.session() {
             session.enqueue_output();
         }
-        *self.prompt.lock() = p.to_string();
-        if !self.undrawn.load() {
+        *self.0.prompt.lock() = p.to_string();
+        if !self.undrawn() {
             self.output(p);
         }
     }
 
     pub fn get_echo(&self) -> bool {
-        self.echo.load() == TELNET_ENABLED
+        self.echo_option() == TELNET_ENABLED
     }
 
     pub fn set_echo(&self, flag: bool) {
-        self.echo.store(if flag { TELNET_ENABLED } else { 0 });
+        self.0.echo.store(if flag { TELNET_ENABLED } else { 0 });
     }
 
     // at start of input?
     pub fn at_start(&self) -> bool {
-        self.point.load() == 0
+        self.0.point.load() == 0
     }
 
     // at end of input?
     pub fn at_end(&self) -> bool {
-        self.point.load() == self.free.load()
+        self.0.point.load() == self.free()
     }
 
     // start (after prompt)
     pub fn start(&self) -> i32 {
-        length(&self.prompt.lock()) as i32
+        length(&self.0.prompt.lock()) as i32
     }
 
     // start line
     pub fn start_line(&self) -> i32 {
-        self.start() / self.width.load()
+        self.start() / self.width()
     }
 
     // start column
     pub fn start_column(&self) -> i32 {
-        self.start() % self.width.load()
+        self.start() % self.width()
     }
 
     // cursor position
     pub fn point(&self) -> i32 {
-        self.point.load() as i32
+        self.0.point.load() as i32
     }
 
     // point line
     pub fn point_line(&self) -> i32 {
-        (self.start() + self.point()) / self.width.load()
+        (self.start() + self.point()) / self.width()
     }
 
     // point column
     pub fn point_column(&self) -> i32 {
-        (self.start() + self.point()) % self.width.load()
+        (self.start() + self.point()) % self.width()
     }
 
     // saved position
     pub fn mark(&self) -> i32 {
-        self.mark.load().unwrap_or(0) as i32
+        self.0.mark.load().unwrap_or(0) as i32
     }
 
     // mark line
     pub fn mark_line(&self) -> i32 {
-        (self.start() + self.mark()) / self.width.load()
+        (self.start() + self.mark()) / self.width()
     }
 
     // mark column
     pub fn mark_column(&self) -> i32 {
-        (self.start() + self.mark()) % self.width.load()
+        (self.start() + self.mark()) % self.width()
     }
 
     // end of input
     pub fn end(&self) -> i32 {
-        self.free.load() as i32
+        self.free() as i32
     }
 
     // end line
     pub fn end_line(&self) -> i32 {
-        (self.start() + self.end()) / self.width.load()
+        (self.start() + self.end()) / self.width()
     }
 
     // end column
     pub fn end_column(&self) -> i32 {
-        (self.start() + self.end()) % self.width.load()
+        (self.start() + self.end()) % self.width()
     }
 
     // Get a character from the input line buffer.  (This may be past the end
     // of the input, as in the C++ code, but not past the end of the buffer.)
     fn data_at(&self, pos: usize) -> char {
-        self.data.lock().get(pos).copied().unwrap_or(Null)
+        self.data().get(pos).copied().unwrap_or(Null)
     }
 
     // Close telnet connection.
     pub fn close(&self, drain: bool) {
-        self.closing.store(true); // Closing intentionally.
-        if !self.output.lock().is_empty() && drain {
+        self.set_closing(true); // Closing intentionally.
+        if !self.output_buffer().is_empty() && drain {
             // Drain connection, then close.
-            self.do_echo.store(false);
-            if self.acknowledge.load() {
+            self.set_do_echo(false);
+            if self.acknowledge() {
                 self.timing_mark(); // Send final acknowledgement.
             } else {
                 while let Some(session) = self.session() {
@@ -789,9 +996,9 @@ impl Telnet {
 
             // Detach associated session.
             if let Some(session) = self.session() {
-                session.detach(self, self.closing.load());
+                session.detach(self, self.closing());
             }
-            let session = self.session.lock().take();
+            let session = self.0.session.lock().take();
             drop(session);
         } else {
             // No output pending, close immediately.
@@ -802,7 +1009,7 @@ impl Telnet {
     // Connection is closed.
     pub fn closed(&self) {
         // Cancel login and close timeouts, if any.
-        for timeout in [&self.login_timeout, &self.close_timeout] {
+        for timeout in [&self.0.login_timeout, &self.0.close_timeout] {
             let timeout = timeout.lock().take();
             if let Some(timeout) = timeout {
                 timeout.abort();
@@ -811,47 +1018,47 @@ impl Telnet {
 
         // Detach associated session.
         if let Some(session) = self.session() {
-            session.detach(self, self.closing.load());
+            session.detach(self, self.closing());
         }
-        let session = self.session.lock().take();
+        let session = self.0.session.lock().take();
         drop(session);
 
         // (The input line buffer is kept, but no more input will be processed.)
 
-        if self.fd.load() == -1 {
+        if self.fd() == -1 {
             return; // Skip the rest if there's no connection.
         }
 
-        self.server.closed(self.fd.load()); // Remove from the server's connections.
-        let stream = self.stream.lock().take(); // Close connection.
+        self.server().closed(self.fd()); // Remove from the server's connections.
+        let stream = self.0.stream.lock().take(); // Close connection.
         drop(stream);
         self.no_read_select(); // Don't select closed connections!
         self.no_write_select();
-        self.command.lock().reset(); // Destroy command output buffer.
-        self.output.lock().reset(); // Destroy data output buffer.
+        self.command_buffer().reset(); // Destroy command output buffer.
+        self.output_buffer().reset(); // Destroy data output buffer.
         COUNT.fetch_sub(1); // Decrement connection count.
-        self.fd.store(-1); // Connection is closed.
+        self.0.fd.store(-1); // Connection is closed.
     }
 
     // Reset login timeout.
-    pub fn reset_login_timeout(self: &Arc<Self>) {
+    pub fn reset_login_timeout(&self) {
         // Cancel the existing login timeout, if any.
-        let login_timeout = self.login_timeout.lock().take();
+        let login_timeout = self.0.login_timeout.lock().take();
         if let Some(login_timeout) = login_timeout {
             login_timeout.abort();
         }
 
         // The telnet reference is weak, since the connection refers to its
         // login timeout task; if the connection is gone, there is nothing to do.
-        let telnet = Arc::downgrade(self);
-        let server = self.server.clone();
+        let telnet = Arc::downgrade(&self.0);
+        let server = self.server();
         let handle = tokio::spawn(async move {
             sleep(Self::LOGIN_TIMEOUT_TIME).await;
 
             let _server = SERVER.lock();
             let id = tokio::task::id();
-            if let Some(telnet) = telnet.upgrade()
-                && telnet.login_timeout.lock().as_ref().is_some_and(|handle| handle.id() == id)
+            if let Some(telnet) = telnet.upgrade().map(Telnet)
+                && telnet.0.login_timeout.lock().as_ref().is_some_and(|handle| handle.id() == id)
             {
                 telnet.output("\nLogin timed out!\n");
                 telnet.close(true);
@@ -859,13 +1066,13 @@ impl Telnet {
             server.notify();
         });
 
-        *self.login_timeout.lock() = Some(handle.abort_handle());
+        *self.0.login_timeout.lock() = Some(handle.abort_handle());
     }
 
     // Login sequence is finished.
     pub fn login_sequence_finished(&self) {
-        self.close_on_eof.store(false);
-        let login_timeout = self.login_timeout.lock().take();
+        self.set_close_on_eof(false);
+        let login_timeout = self.0.login_timeout.lock().take();
         if let Some(login_timeout) = login_timeout {
             login_timeout.abort();
         }
@@ -873,11 +1080,11 @@ impl Telnet {
 
     // Erase input line from screen.
     pub fn undraw_input(&self) {
-        if self.undrawn.load() {
+        if self.undrawn() {
             return;
         }
-        self.undrawn.store(true);
-        let lines = if self.echo.load() == TELNET_ENABLED && self.do_echo.load() {
+        self.set_undrawn(true);
+        let lines = if self.echo_option() == TELNET_ENABLED && self.do_echo() {
             if self.start() == 0 && self.end() == 0 {
                 return;
             }
@@ -898,16 +1105,16 @@ impl Telnet {
 
     // Redraw input line on screen.
     pub fn redraw_input(&self) {
-        if !self.undrawn.load() {
+        if !self.undrawn() {
             return;
         }
-        self.undrawn.store(false);
-        let prompt = self.prompt.lock().clone();
+        self.set_undrawn(false);
+        let prompt = self.0.prompt.lock().clone();
         if !prompt.is_empty() {
             self.output(&prompt);
         }
         if self.end() != 0 {
-            let data = self.data.lock()[..self.free.load()].to_vec();
+            let data = self.data()[..self.free()].to_vec();
             self.echo_chars(&data);
             if self.end_column() == 0 {
                 self.echo(" \x08"); // Force line wrap.
@@ -932,7 +1139,7 @@ impl Telnet {
 
     // Set terminal width.
     pub fn set_width(&self, n: i32) -> i32 {
-        let mut new_width = self.width.load();
+        let mut new_width = self.width();
 
         // Determine new terminal width, if any.
         if n == 0 {
@@ -944,57 +1151,57 @@ impl Telnet {
         }
 
         // Redraw line if terminal width changed.
-        if self.width.load() != new_width {
+        if self.width() != new_width {
             self.undraw_input();
-            self.width.store(new_width);
+            self.0.width.store(new_width);
             self.redraw_input();
         }
 
         // Return new terminal width.
-        self.width.load()
+        self.width()
     }
 
     // Set terminal height.
     pub fn set_height(&self, n: i32) -> i32 {
         // XXX Keep this one simple; height isn't currently used.
         if n == 0 {
-            self.height.store(Self::DEFAULT_HEIGHT);
+            self.0.height.store(Self::DEFAULT_HEIGHT);
         } else if n > 0 {
-            self.height.store(n);
+            self.0.height.store(n);
         }
 
         // Return new terminal height.
-        self.height.load()
+        self.height()
     }
 
     // Insert string at point.
     pub fn insert_string(&self, s: &str) {
         let s: Vec<char> = s.chars().collect();
         let slen = s.len();
-        let (point, free) = (self.point.load(), self.free.load());
+        let (point, free) = (self.0.point.load(), self.free());
 
         if s.is_empty() {
             return;
         }
         {
-            let mut data = self.data.lock();
+            let mut data = self.data();
             if free + slen >= data.len() {
                 let n = data.len();
                 data.resize(n + slen, Null);
             }
-            if let Some(mark) = self.mark.load()
+            if let Some(mark) = self.0.mark.load()
                 && mark >= point
             {
-                self.mark.store(Some(mark + slen));
+                self.set_mark(Some(mark + slen));
             }
             data.copy_within(point..=free, point + slen);
             data[point..point + slen].copy_from_slice(&s);
         }
         let (point, free) = (point + slen, free + slen);
-        self.point.store(point);
-        self.free.store(free);
+        self.set_point(point);
+        self.set_free(free);
         // XXX This kludge simply redraws the rest of the line!
-        let data = self.data.lock()[point - slen..free].to_vec();
+        let data = self.data()[point - slen..free].to_vec();
         self.echo_chars(&data);
         if self.end_column() == 0 {
             self.echo(" \x08"); // Force line wrap.
@@ -1031,7 +1238,7 @@ impl Telnet {
                 self.echo(&format!("\x1b[{columns}C")); // XXX ANSI!
             }
         }
-        self.point.store(0);
+        self.set_point(0);
     }
 
     // Jump to end of line.
@@ -1049,18 +1256,18 @@ impl Telnet {
                 self.echo(&format!("\x1b[{columns}D")); // XXX ANSI!
             }
         }
-        self.point.store(self.free.load());
+        self.set_point(self.free());
     }
 
     // Kill from point to end of line.
     pub fn kill_line(&self) {
         if !self.at_end() {
-            let (point, free) = (self.point.load(), self.free.load());
+            let (point, free) = (self.0.point.load(), self.free());
 
             self.echo("\x1b[J"); // XXX ANSI!
 
-            let kill: String = self.data.lock()[point..free].iter().collect();
-            let mut kill_ring = self.kill_ring.lock();
+            let kill: String = self.data()[point..free].iter().collect();
+            let mut kill_ring = self.kill_ring();
 
             // Remove a previous kill if at maximum.
             if kill_ring.len() >= Self::KILL_RING_MAX {
@@ -1070,9 +1277,9 @@ impl Telnet {
             // Add new kill.
             kill_ring.push_back(kill);
 
-            self.free.store(point); // Truncate input buffer.
-            if self.mark.load().is_some_and(|mark| mark > point) {
-                self.mark.store(Some(point));
+            self.set_free(point); // Truncate input buffer.
+            if self.0.mark.load().is_some_and(|mark| mark > point) {
+                self.set_mark(Some(point));
             }
         }
     }
@@ -1088,12 +1295,12 @@ impl Telnet {
         // Go to previous history input line.
         self.erase_line();
         let line = {
-            let history = self.history.lock();
-            let pos = match self.history_pos.load() {
+            let history = self.history();
+            let pos = match self.history_position() {
                 Some(pos) => pos.checked_sub(1),
                 None => history.len().checked_sub(1),
             };
-            self.history_pos.store(pos);
+            self.set_history_position(pos);
             pos.and_then(|pos| history.get(pos).cloned())
         };
         if let Some(line) = line {
@@ -1108,12 +1315,12 @@ impl Telnet {
         // Go to next history input line.
         self.erase_line();
         let line = {
-            let history = self.history.lock();
-            let pos = match self.history_pos.load() {
+            let history = self.history();
+            let pos = match self.history_position() {
                 Some(pos) => Some(pos + 1).filter(|&pos| pos < history.len()),
                 None => Some(0).filter(|&pos| pos < history.len()),
             };
-            self.history_pos.store(pos);
+            self.set_history_position(pos);
             pos.and_then(|pos| history.get(pos).cloned())
         };
         if let Some(line) = line {
@@ -1126,7 +1333,7 @@ impl Telnet {
     // Yank from kill-ring.
     pub fn yank(&self) {
         // Handle previous yanks.
-        let kill = self.kill_ring.lock().back().cloned();
+        let kill = self.kill_ring().back().cloned();
         if let Some(kill) = kill {
             self.insert_string(&kill);
         } else {
@@ -1157,36 +1364,36 @@ impl Telnet {
     }
 
     // Accept input line.
-    pub fn accept_input(self: &Arc<Self>) {
+    pub fn accept_input(&self) {
         let Some(session) = self.session() else { return };
 
-        if self.login_timeout.lock().is_some() {
+        if self.0.login_timeout.lock().is_some() {
             self.reset_login_timeout();
         }
 
-        let free = self.free.load();
-        self.data.lock()[free] = Null; // Make input line null-terminated.
+        let free = self.free();
+        self.data()[free] = Null; // Make input line null-terminated.
 
         // Check if initial option negotiations are pending.
-        if is_welcome(&self.echo_callback)
-            && is_welcome(&self.lsga_callback)
-            && is_welcome(&self.rsga_callback)
-            && is_welcome(&self.lbin_callback)
-            && is_welcome(&self.rbin_callback)
+        if is_welcome(&self.0.echo_callback)
+            && is_welcome(&self.0.lsga_callback)
+            && is_welcome(&self.0.rsga_callback)
+            && is_welcome(&self.0.lbin_callback)
+            && is_welcome(&self.0.rbin_callback)
         {
             // Assume this is a raw TCP connection.
-            self.lsga.store(TELNET_ENABLED);
-            self.rsga.store(TELNET_ENABLED);
-            self.lbin.store(TELNET_ENABLED);
-            self.rbin.store(TELNET_ENABLED);
-            self.echo.store(0);
-            self.naws.store(0);
-            self.echo_callback.store(None);
-            self.lsga_callback.store(None);
-            self.rsga_callback.store(None);
-            self.lbin_callback.store(None);
-            self.rbin_callback.store(None);
-            self.naws_callback.store(None);
+            self.0.lsga.store(TELNET_ENABLED);
+            self.0.rsga.store(TELNET_ENABLED);
+            self.0.lbin.store(TELNET_ENABLED);
+            self.0.rbin.store(TELNET_ENABLED);
+            self.0.echo.store(0);
+            self.0.naws.store(0);
+            self.0.echo_callback.store(None);
+            self.0.lsga_callback.store(None);
+            self.0.rsga_callback.store(None);
+            self.0.lbin_callback.store(None);
+            self.0.rbin_callback.store(None);
+            self.0.naws_callback.store(None);
             self.output(concat!(
                 "You don't appear to be running a telnet client.  Assuming raw ",
                 "TCP connection.\n(Use C-x C-e to toggle remote echo if you ",
@@ -1198,13 +1405,13 @@ impl Telnet {
             }
         }
 
-        self.history_pos.store(None); // Reset history iterator.
+        self.set_history_position(None); // Reset history iterator.
 
-        let line: String = self.data.lock()[..free].iter().collect();
+        let line: String = self.data()[..free].iter().collect();
 
-        if self.do_echo.load() {
+        if self.do_echo() {
             // Don't add lines not echoed!
-            let mut history = self.history.lock();
+            let mut history = self.history();
 
             // Remove a history line if at maximum.
             if history.len() >= Self::HISTORY_MAX {
@@ -1218,13 +1425,13 @@ impl Telnet {
         }
 
         // Flush any pending output to connection.
-        if !self.acknowledge.load() {
+        if !self.acknowledge() {
             while session.output_next(self) {
                 session.acknowledge_output();
             }
         }
 
-        if self.undrawn.load() {
+        if self.undrawn() {
             // Line undrawn, queue as text output.
             session.output(&line);
             session.output_char(Newline);
@@ -1236,42 +1443,42 @@ impl Telnet {
             self.echo_char(Newline);
         }
 
-        self.point.store(0); // Wipe input line. (data intact)
-        self.free.store(0);
-        self.mark.store(None); // Wipe mark.
-        self.prompt.lock().clear(); // Wipe prompt.
+        self.set_point(0); // Wipe input line. (data intact)
+        self.set_free(0);
+        self.set_mark(None); // Wipe mark.
+        self.0.prompt.lock().clear(); // Wipe prompt.
 
         session.handle_input(&line); // Call state-specific input line processor.
 
-        let mut data = self.data.lock();
+        let mut data = self.data();
         if data.len() > Self::INPUT_SIZE {
             // Drop buffer back to normal size.
             *data = vec![Null; Self::INPUT_SIZE];
-            self.point.store(0);
-            self.free.store(0);
-            self.mark.store(None);
+            self.set_point(0);
+            self.set_free(0);
+            self.set_mark(None);
         }
     }
 
     // Insert character at point.
     pub fn insert_char(&self, ch: char) {
         if (ch >= Space && ch < Delete) || (ch >= NBSpace && ch <= y_umlaut) {
-            let (point, free) = (self.point.load(), self.free.load());
+            let (point, free) = (self.0.point.load(), self.free());
 
             // Make room for the new character if necessary.
             if self.at_end() {
                 // Insert character at point (end), echo if necessary.
-                self.free.store(free + 1);
-                self.data.lock()[point] = ch;
-                self.point.store(point + 1);
+                self.set_free(free + 1);
+                self.data()[point] = ch;
+                self.set_point(point + 1);
                 self.echo_char(ch);
                 if self.point_column() == 0 {
                     self.echo(" \x08"); // Force line wrapping.
                 }
             } else {
-                self.data.lock().copy_within(point..free, point + 1);
+                self.data().copy_within(point..free, point + 1);
                 let free = free + 1;
-                self.free.store(free);
+                self.set_free(free);
                 let mut lines = self.end_line() - self.point_line();
                 let mut wrap = point as i32 - self.point_column();
                 self.echo("\x1b[@"); // Insert character. // XXX ANSI!
@@ -1280,7 +1487,7 @@ impl Telnet {
                     lines -= 1;
                     // Go to the start of the next line and insert a character.
                     self.echo("\r\n\x1b[@"); // XXX ANSI!
-                    wrap += self.width.load(); // Find wrapped character.
+                    wrap += self.width(); // Find wrapped character.
                     self.echo_char(if wrap < free as i32 { self.data_at(wrap as usize) } else { Space }); // Echo wrapped character.
                 }
                 if self.end_line() > self.point_line() {
@@ -1297,8 +1504,8 @@ impl Telnet {
                     }
                 }
                 // Insert character at point, echo if necessary.
-                self.data.lock()[point] = ch;
-                self.point.store(point + 1);
+                self.data()[point] = ch;
+                self.set_point(point + 1);
                 self.echo_char(ch);
                 if self.point_column() == 0 {
                     // Force line wrapping.
@@ -1314,7 +1521,7 @@ impl Telnet {
     // Move point forward one character.
     pub fn forward_char(&self) {
         if !self.at_end() {
-            self.point.store(self.point.load() + 1); // Change point in buffer.
+            self.set_point(self.0.point.load() + 1); // Change point in buffer.
             if self.point_column() != 0 {
                 // Advance cursor on current line.
                 self.echo("\x1b[C"); // XXX ANSI!
@@ -1333,10 +1540,10 @@ impl Telnet {
                 self.echo_char(Backspace);
             } else {
                 // Move to end of previous screen line.
-                let columns = self.width.load() - 1;
+                let columns = self.width() - 1;
                 self.echo(&format!("\x1b[A\x1b[{columns}C")); // XXX ANSI!
             }
-            self.point.store(self.point.load() - 1); // Change point in buffer.
+            self.set_point(self.0.point.load() - 1); // Change point in buffer.
         }
     }
 
@@ -1351,7 +1558,7 @@ impl Telnet {
     // Delete character at point.
     pub fn delete_char(&self) {
         if self.end() != 0 && !self.at_end() {
-            let (point, free) = (self.point.load(), self.free.load());
+            let (point, free) = (self.0.point.load(), self.free());
 
             self.echo("\x1b[P"); // Delete character. // XXX ANSI!
             // Make room for the new character if necessary.
@@ -1362,9 +1569,9 @@ impl Telnet {
                     // Handle line wrapping.
                     lines -= 1;
                     // Go to the end of the current line.
-                    let columns = self.width.load() - 1;
+                    let columns = self.width() - 1;
                     self.echo(&format!("\r\x1b[{columns}C")); // XXX ANSI!
-                    wrap += self.width.load(); // Find wrapped character.
+                    wrap += self.width(); // Find wrapped character.
                     self.echo_char(if wrap < free as i32 { self.data_at(wrap as usize) } else { Space }); // Echo wrapped character.
                     // Force line wrap and delete a character.
                     self.echo(" \x08\x1b[P"); // XXX ANSI!
@@ -1383,8 +1590,8 @@ impl Telnet {
                     }
                 }
             }
-            self.free.store(free - 1);
-            self.data.lock().copy_within(point + 1..free, point);
+            self.set_free(free - 1);
+            self.data().copy_within(point + 1..free, point);
         }
     }
 
@@ -1397,11 +1604,11 @@ impl Telnet {
                 self.backward_char();
             }
             self.backward_char(); // Move back to the first character.
-            let point = self.point.load();
-            self.data.lock().swap(point, point + 1);
+            let point = self.0.point.load();
+            self.data().swap(point, point + 1);
             self.echo_char(self.data_at(point));
             self.echo_char(self.data_at(point + 1));
-            self.point.store(point + 2);
+            self.set_point(point + 2);
             if self.point_column() == 0 {
                 // Force line wrapping.
                 self.echo_char(if self.at_end() { Space } else { self.data_at(point + 2) });
@@ -1412,12 +1619,12 @@ impl Telnet {
 
     // Is point before the end of the input, at a character which is alphabetic (or not)?
     fn at_alpha(&self, alpha: bool) -> bool {
-        self.point.load() < self.free.load() && isalpha(self.data_at(self.point.load())) == alpha
+        self.0.point.load() < self.free() && isalpha(self.data_at(self.0.point.load())) == alpha
     }
 
     // Is point after the start of the input, after a character which is alphabetic (or not)?
     fn after_alpha(&self, alpha: bool) -> bool {
-        self.point.load() > 0 && isalpha(self.data_at(self.point.load() - 1)) == alpha
+        self.0.point.load() > 0 && isalpha(self.data_at(self.0.point.load() - 1)) == alpha
     }
 
     // Move point forward one word.
@@ -1462,23 +1669,23 @@ impl Telnet {
 
     // Change the case of the character at point if necessary, echo it and advance point.
     fn change_case(&self, upper: bool) {
-        let point = self.point.load();
+        let point = self.0.point.load();
         let mut ch = self.data_at(point);
         if upper && islower(ch) {
             ch = ch.to_ascii_uppercase();
         } else if !upper && isupper(ch) {
             ch = ch.to_ascii_lowercase();
         }
-        self.data.lock()[point] = ch;
+        self.data()[point] = ch;
         self.echo_char(ch);
-        self.point.store(point + 1);
+        self.set_point(point + 1);
     }
 
     // Force line wrapping after changing the case of a word.
     fn wrap_word(&self) {
         if self.point_column() == 0 {
             // Force line wrapping.
-            self.echo_char(if self.at_end() { Space } else { self.data_at(self.point.load()) });
+            self.echo_char(if self.at_end() { Space } else { self.data_at(self.0.point.load()) });
             self.echo_char(Backspace);
         }
     }
@@ -1525,17 +1732,17 @@ impl Telnet {
     }
 
     // Telnet stream can input data.
-    pub fn input_ready(self: &Arc<Self>) {
+    pub fn input_ready(&self) {
         let mut buf = [0u8; Self::BUF_SIZE];
 
-        let Some(stream) = self.stream.lock().clone() else { return };
+        let Some(stream) = self.0.stream.lock().clone() else { return };
         let from_end = match stream.try_read(&mut buf) {
             Err(e) => {
                 match e.kind() {
                     ErrorKind::WouldBlock | ErrorKind::Interrupted => {}
                     ErrorKind::ConnectionReset | ErrorKind::TimedOut => self.closed(),
                     _ => {
-                        let fd = self.fd.load();
+                        let fd = self.fd();
                         warn(&e, format_args!("Telnet::InputReady(): read(fd = {fd})"));
                         self.closed();
                     }
@@ -1555,29 +1762,29 @@ impl Telnet {
         let mut from = 0;
         while from < from_end {
             // Stop if the connection was closed while processing the input.
-            if self.fd.load() == -1 {
+            if self.fd() == -1 {
                 return;
             }
 
             // Make sure there's room for more in the buffer.
             {
-                let mut data = self.data.lock();
-                if self.free.load() >= data.len() {
+                let mut data = self.data();
+                if self.free() >= data.len() {
                     let n = data.len();
                     data.resize(n + Self::INPUT_SIZE, Null);
                 }
             }
             let n = char::from(buf[from]);
             from += 1;
-            let state = self.state.load();
+            let state = self.state();
 
             // Telnet commands can appear anywhere in the input, even in the middle
             // of an editing sequence (such as an escape sequence or a compose
             // sequence), so save the editing state to resume after the command.
             // (Telnet command states all use values from 240 to 255.)
             if n == TelnetIAC && state != Null && state < TelnetSubnegotiationEnd {
-                self.resume_state.store(state);
-                self.state.store(TelnetIAC);
+                self.0.resume_state.store(state);
+                self.set_state(TelnetIAC);
                 continue;
             }
 
@@ -1585,39 +1792,39 @@ impl Telnet {
                 TelnetIAC => match n {
                     TelnetAbortOutput => {
                         // Abort all output data.
-                        self.output.lock().reset();
-                        self.state.store(self.resume_state.swap(Null));
+                        self.output_buffer().reset();
+                        self.resume_state();
                     }
                     TelnetAreYouThere => {
                         // Are we here?  Yes!  Queue confirmation to command queue,
                         // to be output as soon as possible.
                         self.command_str("\r\n[Yes]\r\n");
-                        self.state.store(self.resume_state.swap(Null));
+                        self.resume_state();
                     }
                     TelnetEraseCharacter => {
                         // Erase last input character.
                         self.erase_char();
-                        self.state.store(self.resume_state.swap(Null));
+                        self.resume_state();
                     }
                     TelnetEraseLine => {
                         // Erase current input line.
                         self.erase_line();
-                        self.state.store(self.resume_state.swap(Null));
+                        self.resume_state();
                     }
                     TelnetWill | TelnetWont | TelnetDo | TelnetDont | TelnetSubnegotiationBegin => {
                         // Option negotiation/subnegotiation.  Remember which type.
-                        self.state.store(n);
+                        self.set_state(n);
                     }
                     TelnetIAC => {
                         // Escaped (doubled) TelnetIAC is data.  (This abandons
                         // any interrupted editing sequence.)
                         self.insert_char(TelnetIAC);
-                        self.state.store(Null);
-                        self.resume_state.store(Null);
+                        self.set_state(Null);
+                        self.0.resume_state.store(Null);
                     }
                     _ => {
                         // Ignore any other telnet command.
-                        self.state.store(self.resume_state.swap(Null));
+                        self.resume_state();
                     }
                 },
                 TelnetWill | TelnetWont => {
@@ -1625,88 +1832,88 @@ impl Telnet {
                     match n {
                         TelnetTransmitBinary => {
                             if state == TelnetWill {
-                                self.rbin.store(self.rbin.load() | TELNET_WILL_WONT);
-                                if self.rbin.load() & TELNET_DO_DONT == 0 {
+                                self.0.rbin.store(self.rbin() | TELNET_WILL_WONT);
+                                if self.rbin() & TELNET_DO_DONT == 0 {
                                     // Turn on TRANSMIT-BINARY option.
-                                    self.rbin.store(self.rbin.load() | TELNET_DO_DONT);
+                                    self.0.rbin.store(self.rbin() | TELNET_DO_DONT);
                                     self.command(&[TelnetIAC, TelnetDo, TelnetTransmitBinary]);
 
                                     // Me, too!
-                                    if self.lbin.load() == 0 {
-                                        self.set_lbin(self.lbin_callback.load(), true);
+                                    if self.lbin() == 0 {
+                                        self.set_lbin(self.0.lbin_callback.load(), true);
                                     }
                                 }
                             } else {
-                                self.rbin.store(self.rbin.load() & !TELNET_WILL_WONT);
-                                if self.rbin.load() & TELNET_DO_DONT != 0 {
+                                self.0.rbin.store(self.rbin() & !TELNET_WILL_WONT);
+                                if self.rbin() & TELNET_DO_DONT != 0 {
                                     // Turn off TRANSMIT-BINARY option.
-                                    self.rbin.store(self.rbin.load() & !TELNET_DO_DONT);
+                                    self.0.rbin.store(self.rbin() & !TELNET_DO_DONT);
                                     self.command(&[TelnetIAC, TelnetDont, TelnetTransmitBinary]);
                                 }
                             }
-                            if let Some(callback) = self.rbin_callback.load() {
+                            if let Some(callback) = self.0.rbin_callback.load() {
                                 callback(self);
-                                self.rbin_callback.store(None);
+                                self.0.rbin_callback.store(None);
                             }
                         }
                         TelnetSuppressGoAhead => {
                             if state == TelnetWill {
-                                self.rsga.store(self.rsga.load() | TELNET_WILL_WONT);
-                                if self.rsga.load() & TELNET_DO_DONT == 0 {
+                                self.0.rsga.store(self.rsga() | TELNET_WILL_WONT);
+                                if self.rsga() & TELNET_DO_DONT == 0 {
                                     // Turn on SUPPRESS-GO-AHEAD option.
-                                    self.rsga.store(self.rsga.load() | TELNET_DO_DONT);
+                                    self.0.rsga.store(self.rsga() | TELNET_DO_DONT);
                                     self.command(&[TelnetIAC, TelnetDo, TelnetSuppressGoAhead]);
 
                                     // Me, too!
-                                    if self.lsga.load() == 0 {
-                                        self.set_lsga(self.lsga_callback.load(), true);
+                                    if self.lsga() == 0 {
+                                        self.set_lsga(self.0.lsga_callback.load(), true);
                                     }
                                 }
                             } else {
-                                self.rsga.store(self.rsga.load() & !TELNET_WILL_WONT);
-                                if self.rsga.load() & TELNET_DO_DONT != 0 {
+                                self.0.rsga.store(self.rsga() & !TELNET_WILL_WONT);
+                                if self.rsga() & TELNET_DO_DONT != 0 {
                                     // Turn off SUPPRESS-GO-AHEAD option.
-                                    self.rsga.store(self.rsga.load() & !TELNET_DO_DONT);
+                                    self.0.rsga.store(self.rsga() & !TELNET_DO_DONT);
                                     self.command(&[TelnetIAC, TelnetDont, TelnetSuppressGoAhead]);
                                 }
                             }
-                            if let Some(callback) = self.rsga_callback.load() {
+                            if let Some(callback) = self.0.rsga_callback.load() {
                                 callback(self);
-                                self.rsga_callback.store(None);
+                                self.0.rsga_callback.store(None);
                             }
                         }
                         TelnetNAWS => {
                             if state == TelnetWill {
-                                self.naws.store(self.naws.load() | TELNET_WILL_WONT);
-                                if self.naws.load() & TELNET_DO_DONT == 0 {
+                                self.0.naws.store(self.naws() | TELNET_WILL_WONT);
+                                if self.naws() & TELNET_DO_DONT == 0 {
                                     // Turn on NAWS option.
-                                    self.naws.store(self.naws.load() | TELNET_DO_DONT);
+                                    self.0.naws.store(self.naws() | TELNET_DO_DONT);
                                     self.command(&[TelnetIAC, TelnetDo, TelnetNAWS]);
                                 }
                             } else {
-                                self.naws.store(self.naws.load() & !TELNET_WILL_WONT);
-                                if self.naws.load() & TELNET_DO_DONT != 0 {
+                                self.0.naws.store(self.naws() & !TELNET_WILL_WONT);
+                                if self.naws() & TELNET_DO_DONT != 0 {
                                     // Turn off NAWS option.
-                                    self.naws.store(self.naws.load() & !TELNET_DO_DONT);
+                                    self.0.naws.store(self.naws() & !TELNET_DO_DONT);
                                     self.command(&[TelnetIAC, TelnetDont, TelnetNAWS]);
                                 }
                             }
-                            if let Some(callback) = self.naws_callback.load() {
+                            if let Some(callback) = self.0.naws_callback.load() {
                                 callback(self);
-                                self.naws_callback.store(None);
+                                self.0.naws_callback.store(None);
                             }
                         }
                         TelnetTimingMark => {
-                            if self.outstanding.load() != 0 {
-                                self.outstanding.store(self.outstanding.load() - 1);
+                            if self.outstanding() != 0 {
+                                self.set_outstanding(self.outstanding() - 1);
                             }
-                            if self.acknowledge.load()
+                            if self.acknowledge()
                                 && let Some(session) = self.session()
                             {
                                 session.acknowledge_output();
                             }
-                            if self.outstanding.load() == 0 {
-                                self.acknowledge.store(true);
+                            if self.outstanding() == 0 {
+                                self.set_acknowledge(true);
                             }
                         }
                         _ => {
@@ -1716,82 +1923,82 @@ impl Telnet {
                             }
                         }
                     }
-                    self.state.store(self.resume_state.swap(Null));
+                    self.resume_state();
                 }
                 TelnetDo | TelnetDont => {
                     // Negotiate local option.
                     match n {
                         TelnetTransmitBinary => {
                             if state == TelnetDo {
-                                self.lbin.store(self.lbin.load() | TELNET_DO_DONT);
-                                if self.lbin.load() & TELNET_WILL_WONT == 0 {
+                                self.0.lbin.store(self.lbin() | TELNET_DO_DONT);
+                                if self.lbin() & TELNET_WILL_WONT == 0 {
                                     // Turn on TRANSMIT-BINARY option.
-                                    self.lbin.store(self.lbin.load() | TELNET_WILL_WONT);
+                                    self.0.lbin.store(self.lbin() | TELNET_WILL_WONT);
                                     self.command(&[TelnetIAC, TelnetWill, TelnetTransmitBinary]);
 
                                     // You can too.
-                                    if self.rbin.load() == 0 {
-                                        self.set_rbin(self.rbin_callback.load(), true);
+                                    if self.rbin() == 0 {
+                                        self.set_rbin(self.0.rbin_callback.load(), true);
                                     }
                                 }
                             } else {
-                                self.lbin.store(self.lbin.load() & !TELNET_DO_DONT);
-                                if self.lbin.load() & TELNET_WILL_WONT != 0 {
+                                self.0.lbin.store(self.lbin() & !TELNET_DO_DONT);
+                                if self.lbin() & TELNET_WILL_WONT != 0 {
                                     // Turn off TRANSMIT-BINARY option.
-                                    self.lbin.store(self.lbin.load() & !TELNET_WILL_WONT);
+                                    self.0.lbin.store(self.lbin() & !TELNET_WILL_WONT);
                                     self.command(&[TelnetIAC, TelnetWont, TelnetTransmitBinary]);
                                 }
                             }
-                            if let Some(callback) = self.lbin_callback.load() {
+                            if let Some(callback) = self.0.lbin_callback.load() {
                                 callback(self);
-                                self.lbin_callback.store(None);
+                                self.0.lbin_callback.store(None);
                             }
                         }
                         TelnetEcho => {
                             if state == TelnetDo {
-                                self.echo.store(self.echo.load() | TELNET_DO_DONT);
-                                if self.echo.load() & TELNET_WILL_WONT == 0 {
+                                self.0.echo.store(self.echo_option() | TELNET_DO_DONT);
+                                if self.echo_option() & TELNET_WILL_WONT == 0 {
                                     // Turn on ECHO option.
-                                    self.echo.store(self.echo.load() | TELNET_WILL_WONT);
+                                    self.0.echo.store(self.echo_option() | TELNET_WILL_WONT);
                                     self.command(&[TelnetIAC, TelnetWill, TelnetEcho]);
                                 }
                             } else {
-                                self.echo.store(self.echo.load() & !TELNET_DO_DONT);
-                                if self.echo.load() & TELNET_WILL_WONT != 0 {
+                                self.0.echo.store(self.echo_option() & !TELNET_DO_DONT);
+                                if self.echo_option() & TELNET_WILL_WONT != 0 {
                                     // Turn off ECHO option.
-                                    self.echo.store(self.echo.load() & !TELNET_WILL_WONT);
+                                    self.0.echo.store(self.echo_option() & !TELNET_WILL_WONT);
                                     self.command(&[TelnetIAC, TelnetWont, TelnetEcho]);
                                 }
                             }
-                            if let Some(callback) = self.echo_callback.load() {
+                            if let Some(callback) = self.0.echo_callback.load() {
                                 callback(self);
-                                self.echo_callback.store(None);
+                                self.0.echo_callback.store(None);
                             }
                         }
                         TelnetSuppressGoAhead => {
                             if state == TelnetDo {
-                                self.lsga.store(self.lsga.load() | TELNET_DO_DONT);
-                                if self.lsga.load() & TELNET_WILL_WONT == 0 {
+                                self.0.lsga.store(self.lsga() | TELNET_DO_DONT);
+                                if self.lsga() & TELNET_WILL_WONT == 0 {
                                     // Turn on SUPPRESS-GO-AHEAD option.
-                                    self.lsga.store(self.lsga.load() | TELNET_WILL_WONT);
+                                    self.0.lsga.store(self.lsga() | TELNET_WILL_WONT);
                                     self.command(&[TelnetIAC, TelnetWill, TelnetSuppressGoAhead]);
 
                                     // You can too.
-                                    if self.rsga.load() == 0 {
-                                        self.set_rsga(self.rsga_callback.load(), true);
+                                    if self.rsga() == 0 {
+                                        self.set_rsga(self.0.rsga_callback.load(), true);
                                     }
                                 }
                             } else {
-                                self.lsga.store(self.lsga.load() & !TELNET_DO_DONT);
-                                if self.lsga.load() & TELNET_WILL_WONT != 0 {
+                                self.0.lsga.store(self.lsga() & !TELNET_DO_DONT);
+                                if self.lsga() & TELNET_WILL_WONT != 0 {
                                     // Turn off SUPPRESS-GO-AHEAD option.
-                                    self.lsga.store(self.lsga.load() & !TELNET_WILL_WONT);
+                                    self.0.lsga.store(self.lsga() & !TELNET_WILL_WONT);
                                     self.command(&[TelnetIAC, TelnetWont, TelnetSuppressGoAhead]);
                                 }
                             }
-                            if let Some(callback) = self.lsga_callback.load() {
+                            if let Some(callback) = self.0.lsga_callback.load() {
                                 callback(self);
-                                self.lsga_callback.store(None);
+                                self.0.lsga_callback.store(None);
                             }
                         }
                         _ => {
@@ -1801,34 +2008,34 @@ impl Telnet {
                             }
                         }
                     }
-                    self.state.store(self.resume_state.swap(Null));
+                    self.resume_state();
                 }
                 TelnetSubnegotiationBegin | TelnetSubnegotiationEnd => {
                     // Process option subnegotiation sequence.
                     if state == TelnetSubnegotiationBegin && n == TelnetIAC {
                         // Watch for IAC in subnegotiation sequence.
-                        self.state.store(TelnetSubnegotiationEnd);
+                        self.set_state(TelnetSubnegotiationEnd);
                         continue;
                     } else if state == TelnetSubnegotiationEnd {
                         // Received IAC during subnegotiation sequence, check for SE.
                         if n == TelnetSubnegotiationEnd {
                             // Subnegotiation sequence is complete.
-                            match self.sb_state.load() {
+                            match self.sb_state() {
                                 TelnetSubnegotiationState::NawsDone => {
                                     // NAWS subnegotiation was successful; set the new size.
-                                    self.set_width(self.naws_width.load());
-                                    self.set_height(self.naws_height.load());
+                                    self.set_width(self.naws_width());
+                                    self.set_height(self.naws_height());
                                 }
                                 _ => {
                                     // Subnegotiation was unsuccessful; do nothing.
                                 }
                             }
-                            self.state.store(self.resume_state.swap(Null));
-                            self.sb_state.store(TelnetSubnegotiationState::Idle);
+                            self.resume_state();
+                            self.set_sb_state(TelnetSubnegotiationState::Idle);
                             continue;
                         } else {
                             // Return to subnegotiation sequence processing.
-                            self.state.store(TelnetSubnegotiationBegin);
+                            self.set_state(TelnetSubnegotiationBegin);
                         }
 
                         // Allow doubled IAC to fall through as data, ignore others.
@@ -1838,39 +2045,39 @@ impl Telnet {
                     }
 
                     // Process subnegotiation data.
-                    match self.sb_state.load() {
+                    match self.sb_state() {
                         TelnetSubnegotiationState::Idle => {
                             // Get subnegotiation option.
                             match n {
                                 TelnetNAWS => {
                                     // NAWS subnegotiation started.
-                                    self.sb_state.store(TelnetSubnegotiationState::NawsWidthHigh);
+                                    self.set_sb_state(TelnetSubnegotiationState::NawsWidthHigh);
                                 }
                                 _ => {
                                     // Unknown option subnegotiation started; ignore it.
-                                    self.sb_state.store(TelnetSubnegotiationState::Unknown);
+                                    self.set_sb_state(TelnetSubnegotiationState::Unknown);
                                 }
                             }
                         }
                         TelnetSubnegotiationState::NawsWidthHigh => {
                             // Get high byte of terminal width.
-                            self.naws_width.store(n as i32 * 256);
-                            self.sb_state.store(TelnetSubnegotiationState::NawsWidthLow);
+                            self.set_naws_width(n as i32 * 256);
+                            self.set_sb_state(TelnetSubnegotiationState::NawsWidthLow);
                         }
                         TelnetSubnegotiationState::NawsWidthLow => {
                             // Get low byte of terminal width.
-                            self.naws_width.store(self.naws_width.load() + n as i32);
-                            self.sb_state.store(TelnetSubnegotiationState::NawsHeightHigh);
+                            self.set_naws_width(self.naws_width() + n as i32);
+                            self.set_sb_state(TelnetSubnegotiationState::NawsHeightHigh);
                         }
                         TelnetSubnegotiationState::NawsHeightHigh => {
                             // Get high byte of terminal height.
-                            self.naws_height.store(n as i32 * 256);
-                            self.sb_state.store(TelnetSubnegotiationState::NawsHeightLow);
+                            self.set_naws_height(n as i32 * 256);
+                            self.set_sb_state(TelnetSubnegotiationState::NawsHeightLow);
                         }
                         TelnetSubnegotiationState::NawsHeightLow => {
                             // Get low byte of terminal height.
-                            self.naws_height.store(self.naws_height.load() + n as i32);
-                            self.sb_state.store(TelnetSubnegotiationState::NawsDone);
+                            self.set_naws_height(self.naws_height() + n as i32);
+                            self.set_sb_state(TelnetSubnegotiationState::NawsDone);
                         }
                         _ => {
                             // Ignore subnegotiation data in other states.
@@ -1879,54 +2086,54 @@ impl Telnet {
                 }
                 Return => {
                     // Throw away next character.
-                    self.state.store(Null);
+                    self.set_state(Null);
                     if n != Null && n != Newline {
                         from -= 1;
                     }
                 }
                 Escape => match n {
-                    '[' | 'O' => self.state.store(CSI),
+                    '[' | 'O' => self.set_state(CSI),
                     ControlL => {
                         self.undraw_input();
                         self.output("\x1b[H\x1b[J"); // XXX ANSI!
                         self.redraw_input();
-                        self.state.store(Null);
+                        self.set_state(Null);
                     }
                     'b' => {
                         self.backward_word();
-                        self.state.store(Null);
+                        self.set_state(Null);
                     }
                     'c' => {
                         self.capitalize_word();
-                        self.state.store(Null);
+                        self.set_state(Null);
                     }
                     'd' => {
                         self.delete_word();
-                        self.state.store(Null);
+                        self.set_state(Null);
                     }
                     'f' => {
                         self.forward_word();
-                        self.state.store(Null);
+                        self.set_state(Null);
                     }
                     'l' => {
                         self.downcase_word();
-                        self.state.store(Null);
+                        self.set_state(Null);
                     }
                     't' => {
                         self.transpose_words();
-                        self.state.store(Null);
+                        self.set_state(Null);
                     }
                     'u' => {
                         self.upcase_word();
-                        self.state.store(Null);
+                        self.set_state(Null);
                     }
                     Backspace | Delete => {
                         self.erase_word();
-                        self.state.store(Null);
+                        self.set_state(Null);
                     }
                     _ => {
                         self.output_char(Bell);
-                        self.state.store(Null);
+                        self.set_state(Null);
                     }
                 },
                 CSI => {
@@ -1937,23 +2144,23 @@ impl Telnet {
                         'D' => self.backward_char(),
                         _ => self.output_char(Bell),
                     }
-                    self.state.store(Null);
+                    self.set_state(Null);
                 }
                 ControlC => {
                     // Compose character.
-                    self.state.store(Null);
+                    self.set_state(Null);
                     match n {
                         // Extended compose sequences.
-                        ControlI => self.state.store(ControlI),       // Compose Icelandic character.
-                        ControlL => self.state.store(ControlL),       // Compose ligature.
-                        ControlO => self.state.store(DegreeSign),     // Compose ring-accented character.
-                        Quote => self.state.store(Umlaut),            // Compose umlaut-accented character.
-                        Backquote => self.state.store(Backquote),     // Compose grave-accented character.
-                        SingleQuote => self.state.store(AcuteAccent), // Compose acute-accented character.
-                        Carat => self.state.store(Carat),             // Compose circumflex-accented character.
-                        Tilde => self.state.store(Tilde),             // Compose tilde-accented character.
-                        Slash => self.state.store(Slash),             // Compose slash-accented character.
-                        Comma => self.state.store(Cedilla),           // Compose cedilla-accented character.
+                        ControlI => self.set_state(ControlI),       // Compose Icelandic character.
+                        ControlL => self.set_state(ControlL),       // Compose ligature.
+                        ControlO => self.set_state(DegreeSign),     // Compose ring-accented character.
+                        Quote => self.set_state(Umlaut),            // Compose umlaut-accented character.
+                        Backquote => self.set_state(Backquote),     // Compose grave-accented character.
+                        SingleQuote => self.set_state(AcuteAccent), // Compose acute-accented character.
+                        Carat => self.set_state(Carat),             // Compose circumflex-accented character.
+                        Tilde => self.set_state(Tilde),             // Compose tilde-accented character.
+                        Slash => self.set_state(Slash),             // Compose slash-accented character.
+                        Comma => self.set_state(Cedilla),           // Compose cedilla-accented character.
 
                         // Simple compose sequences.
                         ControlN => self.insert_char(NotSign),
@@ -2002,7 +2209,7 @@ impl Telnet {
                 }
                 ControlX => {
                     // Command character.
-                    self.state.store(Null);
+                    self.set_state(Null);
                     match n {
                         ControlE => self.set_echo(!self.get_echo()), // Toggle remote echo.
                         _ => self.output_char(Bell),
@@ -2025,7 +2232,7 @@ impl Telnet {
                         'y' => self.insert_char(y_umlaut),
                         _ => self.output_char(Bell),
                     }
-                    self.state.store(Null);
+                    self.set_state(Null);
                 }
                 Backquote => {
                     // Compose grave-accented character.
@@ -2043,7 +2250,7 @@ impl Telnet {
                         'u' => self.insert_char(u_grave),
                         _ => self.output_char(Bell),
                     }
-                    self.state.store(Null);
+                    self.set_state(Null);
                 }
                 AcuteAccent => {
                     // Compose acute-accented character.
@@ -2063,7 +2270,7 @@ impl Telnet {
                         'y' => self.insert_char(y_acute),
                         _ => self.output_char(Bell),
                     }
-                    self.state.store(Null);
+                    self.set_state(Null);
                 }
                 Carat => {
                     // Compose circumflex-accented character.
@@ -2081,7 +2288,7 @@ impl Telnet {
                         'u' => self.insert_char(u_circumflex),
                         _ => self.output_char(Bell),
                     }
-                    self.state.store(Null);
+                    self.set_state(Null);
                 }
                 Tilde => {
                     // Compose tilde-accented character.
@@ -2095,7 +2302,7 @@ impl Telnet {
                         'o' => self.insert_char(o_tilde),
                         _ => self.output_char(Bell),
                     }
-                    self.state.store(Null);
+                    self.set_state(Null);
                 }
                 DegreeSign => {
                     // Compose ring-accented character.
@@ -2105,7 +2312,7 @@ impl Telnet {
                         'a' => self.insert_char(a_ring),
                         _ => self.output_char(Bell),
                     }
-                    self.state.store(Null);
+                    self.set_state(Null);
                 }
                 Slash => {
                     // Compose slash-accented character.
@@ -2118,7 +2325,7 @@ impl Telnet {
                         'o' => self.insert_char(o_slash),
                         _ => self.output_char(Bell),
                     }
-                    self.state.store(Null);
+                    self.set_state(Null);
                 }
                 Cedilla => {
                     // Compose cedilla-accented character.
@@ -2128,7 +2335,7 @@ impl Telnet {
                         'c' => self.insert_char(c_cedilla),
                         _ => self.output_char(Bell),
                     }
-                    self.state.store(Null);
+                    self.set_state(Null);
                 }
                 ControlI => {
                     // Compose Icelandic character.
@@ -2139,7 +2346,7 @@ impl Telnet {
                         't' => self.insert_char(thorn_Icelandic),
                         _ => self.output_char(Bell),
                     }
-                    self.state.store(Null);
+                    self.set_state(Null);
                 }
                 ControlL => {
                     // Compose ligature.
@@ -2149,22 +2356,22 @@ impl Telnet {
                         's' => self.insert_char(sz_ligature),
                         _ => self.output_char(Bell),
                     }
-                    self.state.store(Null);
+                    self.set_state(Null);
                 }
                 _ => {
                     // Normal data.
-                    self.state.store(Null);
+                    self.set_state(Null);
                     from -= 1; // Backup to current input character.
-                    while self.state.load() == Null && from < from_end && self.free.load() < self.data.lock().len() && self.fd.load() != -1 {
+                    while self.state() == Null && from < from_end && self.free() < self.data().len() && self.fd() != -1 {
                         let n = char::from(buf[from]);
                         from += 1;
                         match n {
-                            TelnetIAC => self.state.store(TelnetIAC),
+                            TelnetIAC => self.set_state(TelnetIAC),
                             ControlA => self.beginning_of_line(),
                             ControlB => self.backward_char(),
-                            ControlC => self.state.store(ControlC), // Compose character.
+                            ControlC => self.set_state(ControlC), // Compose character.
                             ControlD => {
-                                if self.close_on_eof.load() && self.point.load() == self.free.load() && self.free.load() == 0 {
+                                if self.close_on_eof() && self.0.point.load() == self.free() && self.free() == 0 {
                                     self.close(true);
                                 } else {
                                     self.delete_char();
@@ -2182,24 +2389,24 @@ impl Telnet {
                             ControlT => self.transpose_chars(),
                             ControlU => self.erase_line(),
                             ControlY => self.yank(),
-                            ControlX => self.state.store(ControlX), // Command character.
+                            ControlX => self.set_state(ControlX), // Command character.
                             Backspace | Delete => self.erase_char(),
                             Semicolon => self.do_semicolon(),
                             Colon => self.do_colon(),
                             Return => {
-                                self.state.store(Return);
+                                self.set_state(Return);
                                 self.accept_input();
                             }
                             Newline => self.accept_input(),
-                            Escape => self.state.store(Escape),
-                            CSI => self.state.store(CSI),
+                            Escape => self.set_state(Escape),
+                            CSI => self.set_state(CSI),
                             _ => self.insert_char(n),
                         }
                     }
                 }
             }
         }
-        if self.closing.load() && self.outstanding.load() == 0 && self.command.lock().is_empty() && self.output.lock().is_empty() {
+        if self.closing() && self.outstanding() == 0 && self.command_buffer().is_empty() && self.output_buffer().is_empty() {
             self.closed();
         }
     }
@@ -2219,17 +2426,17 @@ impl Telnet {
     }
 
     // Telnet stream can output data.
-    pub fn output_ready(self: &Arc<Self>) {
-        let Some(stream) = self.stream.lock().clone() else { return };
+    pub fn output_ready(&self) {
+        let Some(stream) = self.0.stream.lock().clone() else { return };
 
         // Send command data, if any.
-        while let Some(result) = Self::write_block(&stream, &self.command) {
+        while let Some(result) = Self::write_block(&stream, &self.0.command_buffer) {
             if let Err(e) = result {
                 match e.kind() {
                     ErrorKind::WouldBlock | ErrorKind::Interrupted => {}
                     ErrorKind::ConnectionReset | ErrorKind::TimedOut => self.closed(),
                     _ => {
-                        let fd = self.fd.load();
+                        let fd = self.fd();
                         warn(&e, format_args!("Telnet::OutputReady(): write(fd = {fd})"));
                         self.closed();
                     }
@@ -2239,13 +2446,13 @@ impl Telnet {
         }
 
         // Send user data, if any.
-        while !self.output.lock().is_empty() {
-            while let Some(result) = Self::write_block(&stream, &self.output) {
+        while !self.output_buffer().is_empty() {
+            while let Some(result) = Self::write_block(&stream, &self.0.output_buffer) {
                 if let Err(e) = result {
                     match e.kind() {
                         ErrorKind::WouldBlock | ErrorKind::Interrupted => {}
                         _ => {
-                            let fd = self.fd.load();
+                            let fd = self.fd();
                             warn(&e, format_args!("Telnet::OutputReady(): write(fd = {fd})"));
                             self.closed();
                         }
@@ -2267,7 +2474,7 @@ impl Telnet {
             // If acknowledgements are enabled, all output is dumped to the
             // Telnet buffers as it is queued.
 
-            if !self.acknowledge.load()
+            if !self.acknowledge()
                 && let Some(session) = self.session()
             {
                 session.acknowledge_output();
@@ -2279,30 +2486,30 @@ impl Telnet {
         self.no_write_select();
 
         // Close connection if ready to.
-        if self.closing.load() && self.outstanding.load() == 0 {
+        if self.closing() && self.outstanding() == 0 {
             self.closed();
             return;
         }
 
         // If closing, only TIMING-MARK replies are still awaited.  Don't wait
         // for them forever, since raw TCP clients never reply.
-        if self.closing.load() && self.close_timeout.lock().is_none() {
+        if self.closing() && self.0.close_timeout.lock().is_none() {
             // (The telnet reference is weak here too.)
-            let telnet = Arc::downgrade(self);
+            let telnet = Arc::downgrade(&self.0);
             let handle = tokio::spawn(async move {
                 sleep(Self::CLOSE_TIMEOUT_TIME).await;
 
                 let _server = SERVER.lock();
                 let id = tokio::task::id();
-                if let Some(telnet) = telnet.upgrade()
-                    && telnet.close_timeout.lock().as_ref().is_some_and(|handle| handle.id() == id)
+                if let Some(telnet) = telnet.upgrade().map(Telnet)
+                    && telnet.0.close_timeout.lock().as_ref().is_some_and(|handle| handle.id() == id)
                 {
-                    *telnet.close_timeout.lock() = None;
+                    *telnet.0.close_timeout.lock() = None;
                     telnet.closed(); // Stop waiting for TIMING-MARK replies.
-                    telnet.server.notify();
+                    telnet.server().notify();
                 }
             });
-            *self.close_timeout.lock() = Some(handle.abort_handle());
+            *self.0.close_timeout.lock() = Some(handle.abort_handle());
         }
 
         // We are NOT going to do the Go Ahead thing, it isn't worth the problems.
@@ -2310,36 +2517,31 @@ impl Telnet {
 }
 
 impl Telnet {
-    // file descriptor
-    pub fn fd(&self) -> RawFd {
-        self.fd.load()
-    }
-
     // Select fd for reading.
     pub fn read_select(&self) {
         if self.fd() != -1 {
-            self.select.set(&self.select.read, true);
+            self.0.select.set(&self.0.select.read, true);
         }
     }
 
     // Do not select fd for reading.
     pub fn no_read_select(&self) {
         if self.fd() != -1 {
-            self.select.set(&self.select.read, false);
+            self.0.select.set(&self.0.select.read, false);
         }
     }
 
     // Select fd for writing.
     pub fn write_select(&self) {
         if self.fd() != -1 {
-            self.select.set(&self.select.write, true);
+            self.0.select.set(&self.0.select.write, true);
         }
     }
 
     // Do not select fd for writing.
     pub fn no_write_select(&self) {
         if self.fd() != -1 {
-            self.select.set(&self.select.write, false);
+            self.0.select.set(&self.0.select.write, false);
         }
     }
 
@@ -2363,29 +2565,29 @@ impl Telnet {
 
     // Spawn a task to handle the selected I/O events as they occur, until the
     // connection is closed.  (This replaces the select() loop.)
-    pub fn spawn(self: &Arc<Self>) {
-        let Some(stream) = self.stream.lock().clone() else { return };
+    pub fn spawn(&self) {
+        let Some(stream) = self.0.stream.lock().clone() else { return };
         let telnet = self.clone();
         tokio::spawn(async move {
             // Handle I/O until the connection is closed.
-            while let Some(interest) = telnet.select.interest() {
+            while let Some(interest) = telnet.0.select.interest() {
                 tokio::select! {
                     ready = stream.ready(interest) => {
                         let _server = SERVER.lock();
                         match ready {
                             Ok(ready) => {
-                                if ready.is_readable() && telnet.select.reading() {
+                                if ready.is_readable() && telnet.0.select.reading() {
                                     telnet.input_ready();
                                 }
-                                if ready.is_writable() && telnet.select.writing() {
+                                if ready.is_writable() && telnet.0.select.writing() {
                                     telnet.output_ready();
                                 }
                             }
                             Err(_) => telnet.closed(),
                         }
-                        telnet.server.notify();
+                        telnet.server().notify();
                     }
-                    () = telnet.select.changed() => {}
+                    () = telnet.0.select.changed() => {}
                 }
             }
         });
