@@ -7,6 +7,7 @@
 // SPDX-License-Identifier: MIT
 //
 
+use crate::VERSION;
 use crate::server::Server;
 use crate::session::Session;
 use crate::string::{isspace, latin1, scan_int, strerror};
@@ -20,9 +21,6 @@ use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, ErrorKind, Write};
 use std::os::unix::fs::{DirBuilderExt, symlink};
 use std::process::exit;
-
-// Version of the server.
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 // TCP port number to listen on.  (TELNET protocol default is 23.)
 pub const PORT: i32 = match option_env!("PHOENIX_PORT") {

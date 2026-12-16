@@ -9,11 +9,12 @@
 
 // The telnet command and option codes keep their original names, to match
 // the character constants they are used with.
+use crate::VERSION;
 use crate::constants::*;
 use crate::name::Name;
 use crate::outbuf::OutputBuffer;
 use crate::output::OutputType;
-use crate::phoenix::{SERVER, VERSION, log, warn};
+use crate::phoenix::{SERVER, log, warn};
 use crate::sendlist::Sendlist;
 use crate::server::Server;
 use crate::session::Session;

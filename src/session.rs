@@ -7,13 +7,14 @@
 // SPDX-License-Identifier: MIT
 //
 
+use crate::VERSION;
 use crate::constants::*;
 use crate::discussion::Discussion;
 use crate::name::Name;
 use crate::outbuf::OutputBuffer;
 use crate::output::*;
 use crate::outstr::OutputStream;
-use crate::phoenix::{SERVER, SERVER_START_TIME, SERVER_START_UPTIME, VERSION, getword, log, match_, system_uptime, trim};
+use crate::phoenix::{SERVER, SERVER_START_TIME, SERVER_START_UPTIME, getword, log, match_, system_uptime, trim};
 use crate::sendlist::{Sendlist, parse_sendlist};
 use crate::server::Server;
 use crate::set::Set;

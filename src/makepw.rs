@@ -7,7 +7,7 @@
 // SPDX-License-Identifier: MIT
 //
 
-use crate::phoenix::VERSION;
+use crate::VERSION;
 use crate::string::from_latin1;
 use crate::user::hash_password;
 use std::ffi::OsString;

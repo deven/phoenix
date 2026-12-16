@@ -47,3 +47,6 @@ pub mod timestamp;
 pub mod user;
 
 pub use phoenix::{main, run};
+
+/// Phoenix server version.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
