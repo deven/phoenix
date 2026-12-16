@@ -39,7 +39,7 @@ fn drain(stream: &mut TcpStream) {
 fn debug_formatting_terminates() {
     // Find an unused port and start the server on it.
     let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap().local_addr().unwrap().port();
-    let server = Server::new(i32::from(port), true);
+    let server = Server::new(i32::from(port), true).unwrap();
     {
         let server = server.clone();
         thread::spawn(move || phoenix_cmc::run(&server));

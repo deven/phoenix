@@ -8,6 +8,7 @@
 //
 
 use crate::VERSION;
+use crate::error::PhoenixError;
 use crate::format_text;
 use crate::server::{Server, is_port_busy};
 use crate::session::Session;
@@ -16,6 +17,7 @@ use crate::timestamp::Timestamp;
 use nix::sys::wait::{WaitStatus, wait};
 use nix::unistd::{ForkResult, dup2_stderr, dup2_stdin, dup2_stdout, fork, getpid, setsid};
 use parking_lot::Mutex;
+use std::error::Error;
 use std::fmt;
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, ErrorKind, Write};
@@ -56,23 +58,60 @@ const fn parse_port(port: &str) -> i32 {
 // Global variables.
 static LOGFILE: Mutex<Option<File>> = Mutex::new(None); // log file
 
+// Error which keeps the server from starting.
+#[derive(Debug)]
+pub enum StartupError {
+    OpenLog(String, io::Error), // the log file can't be opened
+    LinkLog(String, io::Error), // the link to the log file can't be made
+    CreateDirectory(io::Error), // LIBDIR can't be created
+    ChangeDirectory(io::Error), // LIBDIR can't be entered
+    Fork(io::Error),            // no process to run in the background
+    Runtime(io::Error),         // Tokio can't start
+}
+
+impl Error for StartupError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::OpenLog(_, err) | Self::LinkLog(_, err) | Self::CreateDirectory(err) | Self::ChangeDirectory(err) | Self::Fork(err) | Self::Runtime(err) => {
+                Some(err)
+            }
+        }
+    }
+}
+
+impl fmt::Display for StartupError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (what, err) = match self {
+            Self::OpenLog(filename, err) => (format!("OpenLog(): {filename}"), err),
+            Self::LinkLog(filename, err) => (format!("OpenLog(): log -> {filename}"), err),
+            Self::CreateDirectory(err) => (format!("mkdir(\"{LIBDIR}\", 0700)"), err),
+            Self::ChangeDirectory(err) => (format!("chdir(\"{LIBDIR}\")"), err),
+            Self::Fork(err) => (String::from("main(): fork()"), err),
+            Self::Runtime(err) => (String::from("main(): tokio runtime"), err),
+        };
+        let strerror = strerror(err);
+        write!(f, "{what}: {strerror}")
+    }
+}
+
 // XXX Should logfile use non-blocking code instead?
 
 // XXX class Log?
 // Open log file.
-pub fn open_log() {
+pub fn open_log() -> Result<(), StartupError> {
     let t = Timestamp::now();
 
     let filename = t.localtime().format("logs/%Y%m%d-%H%M%S").to_string();
     match OpenOptions::new().append(true).create(true).open(&filename) {
         Ok(logfile) => *LOGFILE.lock() = Some(logfile),
-        Err(e) => error(&e, format_args!("OpenLog(): {filename}")),
+        Err(e) => return Err(StartupError::OpenLog(filename, e)),
     }
     let _ = fs::remove_file("log");
     if let Err(e) = symlink(&filename, "log") {
-        error(&e, format_args!("OpenLog(): log -> {filename}"));
+        return Err(StartupError::LinkLog(filename, e));
     }
     eprintln!("Logging on \"{filename}\".");
+    Ok(())
 }
 
 // Close log file.
@@ -113,12 +152,11 @@ pub fn warn(err: &io::Error, args: fmt::Arguments<'_>) {
 }
 
 // XXX print error message and exit
-pub fn error(err: &io::Error, args: fmt::Arguments<'_>) -> ! {
+pub fn error(err: &PhoenixError) -> ! {
     let t = Timestamp::now();
     let date = t.date(4, 15);
 
-    let strerror = strerror(err);
-    let msg = format!("{args}: {strerror}");
+    let msg = err.to_string();
     let _ = io::stderr().write_all(&latin1(&format!("\n{msg}\n")));
     if let Some(mut logfile) = LOGFILE.lock().take() {
         let _ = logfile.write_all(&latin1(&format!("[{date}] {msg}\n")));
@@ -224,14 +262,13 @@ pub fn match_(input: &mut &str, keyword: &str, min: usize) -> bool {
     true
 }
 
-// Run the server: handle events until the server shuts down.
-pub fn run(server: &Server) -> ! {
-    let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
-        Ok(runtime) => runtime,
-        Err(e) => error(&e, format_args!("main(): tokio runtime")),
-    };
+// Run the server: handle events until the server shuts down.  (This only returns if there is an error.)
+pub fn run(server: &Server) -> Result<(), PhoenixError> {
+    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().map_err(StartupError::Runtime)?;
 
-    runtime.block_on(server.run())
+    let result = runtime.block_on(server.run());
+    runtime.shutdown_background(); // (Don't wait for anything which is still being done.)
+    Ok(result?)
 }
 
 // Print usage message.
@@ -295,27 +332,32 @@ pub fn main() {
         exit(0);
     }
 
+    if let Err(e) = start(port, debug) {
+        error(&e);
+    }
+}
+
+// Start the server, in the background unless debugging, and run it.
+pub fn start(port: i32, debug: bool) -> Result<(), PhoenixError> {
     // Change to LIBDIR (create if necessary).
     if let Err(e) = std::env::set_current_dir(LIBDIR) {
         if e.kind() == ErrorKind::NotFound
             && let Err(e) = DirBuilder::new().mode(0o700).create(LIBDIR)
         {
-            error(&e, format_args!("mkdir(\"{LIBDIR}\", 0700)"));
+            return Err(StartupError::CreateDirectory(e).into());
         }
-        if let Err(e) = std::env::set_current_dir(LIBDIR) {
-            error(&e, format_args!("chdir(\"{LIBDIR}\")"));
-        }
+        std::env::set_current_dir(LIBDIR).map_err(StartupError::ChangeDirectory)?;
     }
 
     // Create logs subdirectory (ignore errors since it may exist), open log.
     let _ = DirBuilder::new().mode(0o700).create("logs"); // ignore errors
-    open_log();
+    open_log()?;
 
     // Create discussion A, so that it exists before anyone signs on.
     Session::ensure_discussion_a();
 
     // Open listening port.
-    let server = Server::new(port, debug);
+    let server = Server::new(port, debug)?;
 
     // Fork subprocess and exit parent.
     if debug {
@@ -340,13 +382,13 @@ pub fn main() {
                     log!("Started Phoenix server, version {VERSION}.");
                     log!("Listening for connections on TCP port {port}. (pid {pid})");
                 }
-                Err(e) => error(&e.into(), format_args!("main(): fork()")),
+                Err(e) => return Err(StartupError::Fork(e.into()).into()),
                 Ok(ForkResult::Parent { child }) => {
                     eprint!("Started Phoenix server, version {VERSION}.\nListening for connections on TCP port {port}. (pid {child})\n");
                     exit(0);
                 }
             },
-            Err(e) => error(&e.into(), format_args!("main(): fork()")),
+            Err(e) => return Err(StartupError::Fork(e.into()).into()),
             Ok(ForkResult::Parent { .. }) => {
                 let status = wait();
                 exit(i32::from(!matches!(status, Ok(WaitStatus::Exited(_, 0)))));
@@ -354,8 +396,13 @@ pub fn main() {
         }
     }
 
-    run(&server);
+    run(&server)
 }
+
+const fn assert_send_sync_static<T: Send + Sync + 'static>() {}
+const _: () = {
+    assert_send_sync_static::<StartupError>();
+};
 
 #[cfg(test)]
 mod tests {

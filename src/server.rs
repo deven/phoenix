@@ -10,8 +10,9 @@
 use crate::atomic::AtomicAbortHandleOption;
 use crate::discussion::Discussion;
 use crate::login::Login;
-use crate::phoenix::{SERVER_PATH, close_log, crash, duration, error, log, quit, system_uptime, warn};
+use crate::phoenix::{SERVER_PATH, close_log, crash, duration, log, quit, system_uptime, warn};
 use crate::session::Session;
+use crate::string::strerror;
 use crate::telnet::{ConnectionMsg, Telnet};
 use crate::text::Text;
 use crate::timestamp::Timestamp;
@@ -19,7 +20,9 @@ use crate::user::USER_MANAGER;
 use parking_lot::Mutex;
 use socket2::{Domain, SockAddr, Socket, Type};
 use std::collections::BTreeMap;
-use std::io::ErrorKind;
+use std::error::Error;
+use std::fmt;
+use std::io::{self, ErrorKind};
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::os::fd::RawFd;
 use std::os::unix::process::CommandExt;
@@ -48,6 +51,49 @@ pub enum ServerMsg {
     CreateDiscussion(Creation, oneshot::Sender<Option<Discussion>>), // add a discussion, unless its name is in use
     DestroyDiscussion(Discussion, oneshot::Sender<()>),              // remove a discussion
     EnsureDiscussionA(oneshot::Sender<()>),                          // make sure discussion A exists
+    Failed(ServerError),                                             // the server can't go on
+}
+
+// Error which stops the server.
+#[derive(Debug)]
+pub enum ServerError {
+    Socket(io::Error),       // no listening socket
+    ReuseAddress(io::Error), // the address can't be marked for reuse
+    Bind(i32, io::Error),    // the port can't be used, other than by being busy
+    Listen(io::Error),       // the socket can't listen
+    Nonblocking(io::Error),  // the socket can't be given to Tokio
+    Signal(i32, io::Error),  // a signal can't be handled
+    Restart(io::Error),      // the server executable can't be run
+}
+
+impl Error for ServerError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Socket(err)
+            | Self::ReuseAddress(err)
+            | Self::Bind(_, err)
+            | Self::Listen(err)
+            | Self::Nonblocking(err)
+            | Self::Signal(_, err)
+            | Self::Restart(err) => Some(err),
+        }
+    }
+}
+
+impl fmt::Display for ServerError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (what, err) = match self {
+            Self::Socket(err) => (String::from("Listen::Listen(): socket()"), err),
+            Self::ReuseAddress(err) => (String::from("Listen::Listen(): setsockopt()"), err),
+            Self::Bind(port, err) => (format!("Listen::Listen(): bind(port = {port})"), err),
+            Self::Listen(err) => (String::from("Listen::Listen(): listen()"), err),
+            Self::Nonblocking(err) => (String::from("Listen::Listen(): fcntl()"), err),
+            Self::Signal(sig, err) => (format!("main(): signal({sig})"), err),
+            Self::Restart(err) => (String::from(SERVER_PATH), err),
+        };
+        let strerror = strerror(err);
+        write!(f, "{what}: {strerror}")
+    }
 }
 
 // Discussion to be created.
@@ -85,7 +131,7 @@ const COUNTDOWN: [u64; 11] = [300, 180, 120, 60, 30, 10, 5, 4, 3, 2, 1];
 impl Server {
     // Listen on a port.  (This is done before the server runs, so that it can be done before the process forks to run
     // in the background.)
-    pub fn listen(port: i32) -> std::net::TcpListener {
+    pub fn listen(port: i32) -> Result<std::net::TcpListener, ServerError> {
         // Backlog on socket (for listen()): the one Tokio and the standard library use.  (The C++ server used 8, which
         // a burst of connections overflows; the ones left out have to try again a second later.)
         const BACKLOG: i32 = 128;
@@ -93,13 +139,8 @@ impl Server {
 
         // Initialize listening socket.
         let saddr = SockAddr::from(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, port as u16));
-        let socket = match Socket::new(Domain::IPV4, Type::STREAM, None) {
-            Ok(socket) => socket,
-            Err(e) => error(&e, format_args!("Listen::Listen(): socket()")),
-        };
-        if let Err(e) = socket.set_reuse_address(true) {
-            error(&e, format_args!("Listen::Listen(): setsockopt()"));
-        }
+        let socket = Socket::new(Domain::IPV4, Type::STREAM, None).map_err(ServerError::Socket)?;
+        socket.set_reuse_address(true).map_err(ServerError::ReuseAddress)?;
 
         // Try to bind to the port.  Try real hard.
         while let Err(e) = socket.bind(&saddr) {
@@ -110,28 +151,26 @@ impl Server {
                 tries += 1;
                 std::thread::sleep(Duration::from_secs(1));
             } else {
-                error(&e, format_args!("Listen::Listen(): bind(port = {port})"));
+                return Err(ServerError::Bind(port, e));
             }
         }
 
-        if let Err(e) = socket.listen(BACKLOG) {
-            error(&e, format_args!("Listen::Listen(): listen()"));
-        }
+        socket.listen(BACKLOG).map_err(ServerError::Listen)?;
 
-        socket.into()
+        Ok(socket.into())
     }
 
     // Create the server, listening on a port.
-    pub fn new(port: i32, debug: bool) -> Self {
+    pub fn new(port: i32, debug: bool) -> Result<Self, ServerError> {
         // Mark server start with current time and system uptime if available.
         let server_start_time = Timestamp::now().time();
         let server_start_uptime = system_uptime();
 
         let (tx, rx) = mpsc::unbounded_channel();
-        Server(Arc::new(ServerInner {
+        Ok(Server(Arc::new(ServerInner {
             port,
             debug: AtomicBool::new(debug),
-            listener: Mutex::new(Some(Self::listen(port))),
+            listener: Mutex::new(Some(Self::listen(port)?)),
             connections: Mutex::new(BTreeMap::new()),
             ready: Notify::new(),
             tx,
@@ -140,7 +179,7 @@ impl Server {
             restarting: AtomicBool::new(false),
             server_start_time,
             server_start_uptime,
-        }))
+        })))
     }
 
     pub fn port(&self) -> i32 {
@@ -282,7 +321,7 @@ impl Server {
 
     // Act on a message.  (This is only done by the server's own task, so nothing can come between finding that a name is
     // free and using it.)
-    fn handle(&self, msg: ServerMsg) {
+    fn handle(&self, msg: ServerMsg) -> Result<(), ServerError> {
         match msg {
             ServerMsg::LoginClosed(login) => Login::remove(&login),
             ServerMsg::Enter(session, reply) => {
@@ -321,7 +360,9 @@ impl Server {
                 Session::ensure_discussion_a();
                 let _ = reply.send(());
             }
+            ServerMsg::Failed(err) => return Err(err),
         }
+        Ok(())
     }
 
     // Is a name free for a session to use?  (Its own name is.)
@@ -330,35 +371,32 @@ impl Server {
             && !Session::discussions().iter().any(|discussion| discussion.name() == *name)
     }
 
-    // Run the server: handle events until the server shuts down.
+    // Run the server: handle events until the server shuts down.  (This only returns if there is an error.)
     //
     // (Sessions wait for the server to answer them, so this never waits for a session.)
-    pub async fn run(&self) -> ! {
+    pub async fn run(&self) -> Result<(), ServerError> {
         USER_MANAGER.spawn(); // Start the user manager's task.
         for discussion in Session::discussions() {
             discussion.spawn(); // Start the task of discussion A, which already exists.
         }
 
         let listener = self.0.listener.lock().take();
-        let listener = match listener.map(|listener| listener.set_nonblocking(true).and_then(|()| TcpListener::from_std(listener))) {
-            Some(Ok(listener)) => listener,
-            Some(Err(e)) => error(&e, format_args!("Listen::Listen(): fcntl()")),
-            None => crash(format_args!("Server::run(): not listening")),
-        };
+        let Some(listener) = listener else { crash(format_args!("Server::run(): not listening")) };
+        let listener = listener.set_nonblocking(true).and_then(|()| TcpListener::from_std(listener)).map_err(ServerError::Nonblocking)?;
 
         let Some(mut rx) = self.0.rx.lock().take() else { crash(format_args!("Server::run(): already running")) };
 
         // Setup signal handlers.  (Signals with a handler which is never checked are effectively ignored.)
-        let _sighup = handle_signal(SignalKind::hangup());
-        let _sigint = handle_signal(SignalKind::interrupt());
-        let _sigpipe = handle_signal(SignalKind::pipe());
-        let _sigalrm = handle_signal(SignalKind::alarm());
-        let mut sigquit = handle_signal(SignalKind::quit());
-        let mut sigterm = handle_signal(SignalKind::terminate());
+        let _sighup = handle_signal(SignalKind::hangup())?;
+        let _sigint = handle_signal(SignalKind::interrupt())?;
+        let _sigpipe = handle_signal(SignalKind::pipe())?;
+        let _sigalrm = handle_signal(SignalKind::alarm())?;
+        let mut sigquit = handle_signal(SignalKind::quit())?;
+        let mut sigterm = handle_signal(SignalKind::terminate())?;
 
         // Main loop.
         loop {
-            self.check_shutdown().await;
+            self.check_shutdown().await?;
             tokio::select! {
                 result = listener.accept() => {
                     // Accept pending telnet connection.
@@ -366,7 +404,7 @@ impl Server {
                         self.open_telnet(stream);
                     }
                 }
-                Some(msg) = rx.recv() => self.handle(msg),
+                Some(msg) = rx.recv() => self.handle(msg)?,
                 () = self.0.ready.notified() => {}
                 _ = sigquit.recv() => self.signal(SignalKind::quit()),
                 _ = sigterm.recv() => self.signal(SignalKind::terminate()),
@@ -383,20 +421,21 @@ impl Server {
     }
 
     // Exit if shutting down and no users are left.
-    pub async fn check_shutdown(&self) {
+    pub async fn check_shutdown(&self) -> Result<(), ServerError> {
         if Telnet::count() != 0 || !Login::logins().is_empty() || !Session::sessions().is_empty() {
-            return;
+            return Ok(());
         }
 
         if self.shutdown_handle().is_some() {
             if self.restarting() {
                 log!("All connections closed, restarting.");
-                self.restart_server().await;
+                return Err(self.restart_server().await);
             } else {
                 log!("All connections closed, shutting down.");
                 shutdown_server();
             }
         }
+        Ok(())
     }
 
     // Schedule a server restart, immediately if no time is given.
@@ -491,12 +530,17 @@ impl Server {
         self.shutdown_handle().is_some_and(|handle| handle.id() == id)
     }
 
-    // Perform a server shutdown or restart.
-    pub async fn perform_shutdown_or_restart(&self, restart: bool) -> ! {
-        if restart { self.restart_server().await } else { shutdown_server() }
+    // Perform a server shutdown or restart.  (This only returns if there is an error, which the server is told about.)
+    pub async fn perform_shutdown_or_restart(&self, restart: bool) {
+        if !restart {
+            shutdown_server();
+        }
+        let err = self.restart_server().await;
+        let _ = self.0.tx.send(ServerMsg::Failed(err));
     }
 
-    pub async fn restart_server(&self) -> ! {
+    // Restart the server.  (This only returns if there is an error, which is to stop the server.)
+    pub async fn restart_server(&self) -> ServerError {
         log!("Restarting server.");
         self.close_all().await; // (The log file will be closed by exec().)
 
@@ -507,20 +551,13 @@ impl Server {
             command.arg("--debug");
         }
         command.arg("--port").arg(port.to_string());
-        let err = command.exec();
-        error(&err, format_args!("{SERVER_PATH}"));
+        ServerError::Restart(command.exec())
     }
 }
 
 // Register a handler for a signal.
-pub fn handle_signal(kind: SignalKind) -> Signal {
-    match signal(kind) {
-        Ok(signal) => signal,
-        Err(e) => {
-            let sig = kind.as_raw_value();
-            error(&e, format_args!("main(): signal({sig})"))
-        }
-    }
+pub fn handle_signal(kind: SignalKind) -> Result<Signal, ServerError> {
+    signal(kind).map_err(|e| ServerError::Signal(kind.as_raw_value(), e))
 }
 
 // Warn of a scheduled shutdown or restart, with the time remaining.
@@ -567,6 +604,7 @@ pub fn is_port_busy(port: i32) -> bool {
 const fn assert_send_sync_static<T: Send + Sync + 'static>() {}
 const _: () = {
     assert_send_sync_static::<Creation>();
+    assert_send_sync_static::<ServerError>();
     assert_send_sync_static::<ServerMsg>();
     assert_send_sync_static::<Server>();
     assert_send_sync_static::<ServerInner>();

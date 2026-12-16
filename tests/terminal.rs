@@ -63,7 +63,7 @@ fn terminal_conversation() {
 
     // Find an unused port and start the server on it.
     let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap().local_addr().unwrap().port();
-    let server = Server::new(i32::from(port), true);
+    let server = Server::new(i32::from(port), true).unwrap();
     thread::spawn(move || phoenix_cmc::run(&server));
 
     // Control-D on an empty line closes the connection, until signed on.

@@ -480,7 +480,7 @@ fn mask(data: &str) -> String {
 fn transcript() {
     // Find an unused port and start the server on it.
     let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap().local_addr().unwrap().port();
-    let server = Server::new(i32::from(port), true);
+    let server = Server::new(i32::from(port), true).unwrap();
     thread::spawn(move || phoenix_cmc::run(&server));
 
     // Run the scripted session.
