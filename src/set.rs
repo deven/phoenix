@@ -23,7 +23,7 @@ impl<T: PartialEq> Set<T> for Vec<T> {
     }
 }
 
-impl<T: Clone + PartialEq> Set<T> for im::Vector<T> {
+impl<T: Clone + PartialEq> Set<T> for imbl::Vector<T> {
     fn add(&mut self, item: T) {
         if !self.contains(&item) {
             self.push_back(item);
@@ -46,7 +46,7 @@ mod tests {
 
     #[test]
     fn test_set_vector() {
-        let mut set = im::Vector::new();
+        let mut set = imbl::Vector::new();
         set.add("b");
         set.add("a");
         set.add("b");

@@ -42,7 +42,7 @@ use crate::text::Text;
 use crate::timestamp::Timestamp;
 use crate::user::{User, UserInner};
 use arc_swap::{ArcSwap, ArcSwapOption, Guard};
-use im::{HashMap, HashSet, OrdMap, OrdSet, Vector};
+use imbl::{HashMap, HashSet, OrdMap, OrdSet, Vector};
 use std::fmt;
 use std::hash::Hash;
 use std::sync::Arc;
@@ -330,12 +330,17 @@ macro_rules! atomic_collection {
 
             /// Remove a value wherever it appears (RCU), returning true if it was present.
             pub fn remove(&self, value: &$t) -> bool {
-                let prev = self.rcu(|current| {
-                    let mut next = current.clone();
-                    next.retain(|item| item != value);
-                    next
-                });
+                let prev = self.remove_if(|item| item == value);
                 prev.contains(value)
+            }
+
+            /// Remove every value the predicate is true for (RCU), returning the list as it was.
+            ///
+            /// (This doesn't use `imbl::Vector::retain()`, which damages the vector, and the memory of its elements, if
+            /// 65 or more elements have been added at the front: `FocusMut::swap()` swaps the wrong ones then.  This is
+            /// so in at least `imbl` 5.0.0 to 7.1.0.)
+            pub fn remove_if(&self, remove: impl Fn(&$t) -> bool) -> Arc<imbl::Vector<$t>> {
+                self.rcu(|current| current.iter().filter(|item| !remove(item)).cloned().collect::<imbl::Vector<$t>>())
             }
 
             /// Check if a value is present.
@@ -866,6 +871,34 @@ const _: () = {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::VecDeque;
+
+    // Add and remove elements for a long time, as sessions sign on and off, with more of them than fit in one chunk of
+    // the vector.  The list always has the right elements, in order, and each is released once when it is removed.
+    #[test]
+    fn test_atomic_vector_many() {
+        let list: AtomicVector<Arc<usize>> = AtomicVector::empty();
+        let mut expected: VecDeque<Arc<usize>> = VecDeque::new();
+        let mut all = Vec::new();
+        for i in 0..2000 {
+            let item = Arc::new(i);
+            all.push(item.clone());
+            expected.push_front(item.clone());
+            list.push_front(item);
+            if expected.len() > 200 {
+                let item = expected.remove(i * 7 % expected.len()).unwrap();
+                assert!(list.remove(&item));
+                assert!(!list.remove(&item));
+            }
+            assert!(list.iter().eq(expected.iter().cloned()), "{i}");
+        }
+        while let Some(item) = expected.pop_back() {
+            assert!(list.remove(&item));
+        }
+        assert!(list.is_empty());
+        drop(list);
+        assert!(all.iter().all(|item| Arc::strong_count(item) == 1));
+    }
 
     #[test]
     fn test_atomic_usize_option() {

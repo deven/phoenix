@@ -76,7 +76,7 @@ static DISCUSSIONS: LazyLock<AtomicVector<Discussion>> = LazyLock::new(AtomicVec
 // default session-level system variables
 pub static DEFAULTS: LazyLock<AtomicHashMap<String, String>> = LazyLock::new(|| {
     // Default session-level system variables for all users.
-    let mut map = im::HashMap::new();
+    let mut map = imbl::HashMap::new();
     map.insert(String::from("time_format"), String::from("verbose"));
     AtomicHashMap::new(map)
 });
@@ -274,7 +274,7 @@ impl Session {
     }
 
     pub fn clear_user_vars(&self) {
-        self.0.user_vars.set(im::HashMap::new());
+        self.0.user_vars.set(imbl::HashMap::new());
     }
 
     pub fn get_sys_var(&self, key: impl AsRef<str>) -> Option<String> {
@@ -290,7 +290,7 @@ impl Session {
     }
 
     pub fn clear_sys_vars(&self) {
-        self.0.sys_vars.set(im::HashMap::new());
+        self.0.sys_vars.set(imbl::HashMap::new());
     }
 
     pub fn login_time(&self) -> Timestamp {

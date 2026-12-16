@@ -17,7 +17,7 @@ use crate::session::Session;
 use crate::string::isspace;
 use crate::text::Text;
 use crate::timestamp::Timestamp;
-use im::Vector;
+use imbl::Vector;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -160,11 +160,7 @@ impl Discussion {
     // Remove all the names which refer to a session from a list of names.  (A session can match more than one entry,
     // e.g. an entry granted to the session itself, and another granted to the same user under a reserved name.)
     fn remove_names(names: &AtomicVector<Name>, session: &Session) {
-        names.rcu(|current| {
-            let mut next = current.clone();
-            next.retain(|n| !n.matches(session));
-            next
-        });
+        names.remove_if(|name| name.matches(session));
     }
 
     pub fn is_allowed(&self, session: &Session) -> bool {
@@ -201,7 +197,7 @@ impl Discussion {
     }
 
     // Get a copy of the list of members, in the order they joined.
-    pub fn members(&self) -> im::Vector<Session> {
+    pub fn members(&self) -> imbl::Vector<Session> {
         self.0.members.snapshot()
     }
 
@@ -226,11 +222,11 @@ impl Discussion {
         self.0.idle_since.set(Timestamp::now());
     }
 
-    pub fn moderators(&self) -> im::Vector<Name> {
+    pub fn moderators(&self) -> imbl::Vector<Name> {
         self.0.moderators.snapshot()
     }
 
-    pub fn set_moderators(&self, value: im::Vector<Name>) {
+    pub fn set_moderators(&self, value: imbl::Vector<Name>) {
         self.0.moderators.set(value);
     }
 
@@ -243,11 +239,11 @@ impl Discussion {
         Self::remove_names(&self.0.moderators, session);
     }
 
-    pub fn allowed(&self) -> im::Vector<Name> {
+    pub fn allowed(&self) -> imbl::Vector<Name> {
         self.0.allowed.snapshot()
     }
 
-    pub fn set_allowed(&self, value: im::Vector<Name>) {
+    pub fn set_allowed(&self, value: imbl::Vector<Name>) {
         self.0.allowed.set(value);
     }
 
@@ -260,11 +256,11 @@ impl Discussion {
         Self::remove_names(&self.0.allowed, session);
     }
 
-    pub fn denied(&self) -> im::Vector<Name> {
+    pub fn denied(&self) -> imbl::Vector<Name> {
         self.0.denied.snapshot()
     }
 
-    pub fn set_denied(&self, value: im::Vector<Name>) {
+    pub fn set_denied(&self, value: imbl::Vector<Name>) {
         self.0.denied.set(value);
     }
 
@@ -277,7 +273,7 @@ impl Discussion {
         Self::remove_names(&self.0.denied, session);
     }
 
-    pub fn set_members(&self, value: im::Vector<Session>) {
+    pub fn set_members(&self, value: imbl::Vector<Session>) {
         self.0.members.set(value);
     }
 

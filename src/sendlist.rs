@@ -14,7 +14,7 @@ use crate::session::Session;
 use crate::set::Set;
 use crate::string::isspace;
 use crate::text::Text;
-use im::Vector;
+use imbl::Vector;
 use std::fmt::Write;
 use std::sync::Arc;
 

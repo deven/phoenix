@@ -7,8 +7,6 @@
 // SPDX-License-Identifier: MIT
 //
 
-#![recursion_limit = "256"]
-
 use phoenix_cmc::server::Server;
 use phoenix_cmc::string::{from_latin1, latin1};
 use std::collections::HashMap;

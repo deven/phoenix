@@ -15,7 +15,7 @@ use crate::timestamp::Timestamp;
 use argon2::Argon2;
 use argon2::password_hash::rand_core::OsRng;
 use argon2::password_hash::{self, PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
-use im::Vector;
+use imbl::Vector;
 use parking_lot::Mutex;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
@@ -128,7 +128,7 @@ impl User {
         self.0.password.set(value);
     }
 
-    pub fn sessions(&self) -> im::OrdSet<Session> {
+    pub fn sessions(&self) -> imbl::OrdSet<Session> {
         self.0.sessions.snapshot()
     }
 
@@ -136,7 +136,7 @@ impl User {
         self.0.username.snapshot()
     }
 
-    pub fn reserved(&self) -> im::Vector<Text> {
+    pub fn reserved(&self) -> imbl::Vector<Text> {
         self.0.reserved.snapshot()
     }
 
