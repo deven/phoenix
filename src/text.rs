@@ -136,6 +136,31 @@ impl Text {
         self.slice(start..self.len())
     }
 
+    /// Returns part of this text as `slice()` does, or `None` if the range
+    /// is out of bounds or doesn't fall between characters.
+    pub fn get_text(&self, range: Range<usize>) -> Option<Self> {
+        self.get(range).map(|part| self.slice_ref(part))
+    }
+
+    /// Splits this text as `split()` does, into parts which are each a
+    /// `Text` sharing the buffer of this one.
+    pub fn split_text<'a, 'p>(&'a self, pat: impl TextPattern<'p>) -> impl DoubleEndedIterator<Item = Text> + 'a {
+        self.split(pat).map(move |part| self.slice_ref(part))
+    }
+
+    /// Splits this text into lines as `lines()` does, each a `Text` sharing
+    /// the buffer of this one.
+    pub fn lines_text(&self) -> impl DoubleEndedIterator<Item = Text> + '_ {
+        self.lines().map(move |line| self.slice_ref(line))
+    }
+
+    /// Replaces all matches of a pattern, ignoring case.  (This is what
+    /// `replace()` does; the name is for code written for the `Text` whose
+    /// `replace()` matched case exactly.)
+    pub fn replace_ignore_case(&self, from: &str, to: &str) -> Self {
+        self.replace(from, to)
+    }
+
     /// Returns the underlying string slice with original casing.
     pub fn as_str(&self) -> &str {
         self.0.as_ref()
@@ -606,6 +631,31 @@ macro_rules! add_to_text {
 }
 
 add_to_text!(Text, &Text, &TextStr);
+
+// A Text or a String given by value can be added too.
+macro_rules! add_owned_to_text {
+    ($($left:ty, $right:ty);*) => {$(
+        impl Add<$right> for $left {
+            type Output = Text;
+
+            fn add(self, rhs: $right) -> Text {
+                self + AsRef::<str>::as_ref(&rhs)
+            }
+        }
+    )*};
+}
+
+add_owned_to_text!(Text, Text; Text, String; &Text, Text; &Text, String; &TextStr, Text; &TextStr, String);
+
+// (A Text can't be added to a String: with a second kind of thing which can
+// be, `string + &other_string` no longer compiles anywhere in the crate.)
+impl Add<Text> for &str {
+    type Output = Text;
+
+    fn add(self, rhs: Text) -> Text {
+        Text::from(self) + &rhs
+    }
+}
 
 impl Add<&Text> for &str {
     type Output = Text;
