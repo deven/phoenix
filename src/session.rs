@@ -11,6 +11,7 @@ use crate::VERSION;
 use crate::atomic::{
     AtomicAwayState, AtomicEditorOption, AtomicHashMap, AtomicMessageOption, AtomicName, AtomicSendlistOption, AtomicText, AtomicTimestamp, AtomicUserOption,
 };
+use crate::config::Config;
 use crate::constants::*;
 use crate::directory::{Directory, Named};
 use crate::discussion::Discussion;
@@ -952,6 +953,10 @@ impl Session {
                 self.do_nuke(terminal, line).await;
             } else if match_(&mut line, "!passwd", 7) {
                 self.do_restore_passwd(terminal, line).await;
+            } else if match_(&mut line, "!set", 4) {
+                self.do_set_server(terminal, line).await;
+            } else if match_(&mut line, "!display", 5) {
+                self.do_display_server(terminal, line).await;
             } else if match_(&mut line, "!tasks", 6) {
                 self.do_tasks(terminal, line).await;
             } else {
@@ -1317,6 +1322,56 @@ impl Session {
             };
             Self::announce(&format!("*** {name} has shut down Phoenix! ***\n"));
             self.server().schedule_shutdown(who, Some(seconds));
+        }
+    }
+
+    // Do !set command: change a setting of the server, until it is restarted.
+    #[instrument(level = "debug", skip_all)]
+    #[framed]
+    pub async fn do_set_server(&self, terminal: &mut Terminal, args: &str) {
+        let mut args = args;
+        let Some(name) = getword(&mut args, EQUALS).filter(|_| !args.is_empty()) else {
+            terminal.output("Usage: !set <setting>=<value>\n");
+            return;
+        };
+        let name = name.to_ascii_lowercase().replace('-', "_");
+        let setting = |config: &Config| config.settings().into_iter().find(|(other, _, _)| *other == name).map(|(_, value, _)| value);
+        if setting(&self.server().config()).is_none() {
+            terminal.output(&format!("Unknown setting: \"{name}\"\n"));
+            return;
+        }
+        match self.server().set(&name, args.trim_end_matches(isspace)).await {
+            Some(Ok(before)) => {
+                let who = self.name_user();
+                let (before, value) = (setting(&before).unwrap_or_default(), setting(&self.server().config()).unwrap_or_default());
+                info!("Setting {name} changed by {who}: {value} (was {before}).");
+                terminal.output(&format!("{name} is now {value}, until the server is restarted.  (It was {before}.)\n"));
+            }
+            Some(Err(err)) => terminal.output(&format!("{err}.  (not changed)\n")),
+            None => terminal.output("The server is shutting down.  (not changed)\n"),
+        }
+    }
+
+    // Do !display command: display settings of the server.
+    #[instrument(level = "debug", skip_all)]
+    #[framed]
+    pub async fn do_display_server(&self, terminal: &mut Terminal, args: &str) {
+        let settings = self.server().config().settings();
+        if args.is_empty() {
+            terminal.output("Settings of the server:\n\n");
+            for (name, value, changeable) in settings {
+                let readonly = if changeable { "" } else { "  (can't be changed with !set)" };
+                terminal.output(&format!("   {name:<18} = {value}{readonly}\n"));
+            }
+            return;
+        }
+        let mut args = args;
+        while let Some(name) = getword(&mut args, COMMA) {
+            let name = name.to_ascii_lowercase().replace('-', "_");
+            match settings.iter().find(|(other, _, _)| *other == name) {
+                Some((name, value, _)) => terminal.output(&format!("{name} = {value}\n")),
+                None => terminal.output(&format!("Unknown setting: \"{name}\"\n")),
+            }
         }
     }
 

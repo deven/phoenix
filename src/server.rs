@@ -8,12 +8,12 @@
 //
 
 use crate::atomic::AtomicAbortHandleOption;
-use crate::config::Config;
+use crate::config::{Config, ConfigError};
 use crate::connection::{Connection, ConnectionMsg};
 use crate::directory::Directory;
 use crate::discussion::Discussion;
 use crate::inherit::pass_on;
-use crate::logging::close_log;
+use crate::logging::{close_log, set_filter};
 use crate::login::Login;
 use crate::phoenix::{SERVER_PATH, crash, duration, quit, system_uptime};
 use crate::session::{DEFAULTS, Session};
@@ -22,6 +22,7 @@ use crate::telnet::Telnet;
 use crate::text::Text;
 use crate::timestamp::Timestamp;
 use crate::user::USER_MANAGER;
+use arc_swap::ArcSwap;
 use async_backtrace::{frame, framed};
 use parking_lot::Mutex;
 use socket2::{Domain, Socket, Type};
@@ -51,14 +52,15 @@ pub struct Server(pub Arc<ServerInner>);
 // decide who gets a name.  (Sessions and discussions share their names: a name can only be used for one of either.)
 #[derive(Debug)]
 pub enum ServerMsg {
-    LoginClosed(Login),                                              // a login is finished
-    Enter(Session, oneshot::Sender<bool>),                           // add a session, unless its name is in use
-    Exit(Session, oneshot::Sender<()>),                              // remove a session
-    Rename(Session, Text, oneshot::Sender<bool>),                    // change the name of a session, unless it is in use
-    CreateDiscussion(Creation, oneshot::Sender<Option<Discussion>>), // add a discussion, unless its name is in use
-    DestroyDiscussion(Discussion, oneshot::Sender<()>),              // remove a discussion
-    EnsureDiscussionA(oneshot::Sender<()>),                          // make sure discussion A exists
-    Failed(ServerError),                                             // the server can't go on
+    LoginClosed(Login),                                                     // a login is finished
+    Enter(Session, oneshot::Sender<bool>),                                  // add a session, unless its name is in use
+    Exit(Session, oneshot::Sender<()>),                                     // remove a session
+    Rename(Session, Text, oneshot::Sender<bool>),                           // change the name of a session, unless it is in use
+    CreateDiscussion(Creation, oneshot::Sender<Option<Discussion>>),        // add a discussion, unless its name is in use
+    DestroyDiscussion(Discussion, oneshot::Sender<()>),                     // remove a discussion
+    EnsureDiscussionA(oneshot::Sender<()>),                                 // make sure discussion A exists
+    Set(String, String, oneshot::Sender<Result<Arc<Config>, ConfigError>>), // change a setting, and reply with the settings before
+    Failed(ServerError),                                                    // the server can't go on
 }
 
 // Error which stops the server.
@@ -118,7 +120,7 @@ pub struct Creation {
 // Data about the server.
 #[derive(Debug)]
 pub struct ServerInner {
-    pub config: Config,                                        // configuration of the server
+    pub config: ArcSwap<Config>,                               // configuration of the server
     pub listener: std::net::TcpListener,                       // Listening socket.
     pub lock: Option<File>,                                    // Lock file, which is locked while this server runs.
     pub stopping: AtomicBool,                                  // No more connections to be accepted?
@@ -203,7 +205,7 @@ impl Server {
             listener,
             lock,
             stopping: AtomicBool::new(false),
-            config,
+            config: ArcSwap::from_pointee(config),
             connections: Mutex::new(BTreeMap::new()),
             ready: Notify::new(),
             tx,
@@ -215,8 +217,8 @@ impl Server {
         }))
     }
 
-    pub fn config(&self) -> &Config {
-        &self.0.config
+    pub fn config(&self) -> Arc<Config> {
+        self.0.config.load_full()
     }
 
     pub fn shutdown_handle(&self) -> Option<AbortHandle> {
@@ -355,6 +357,13 @@ impl Server {
         let _ = self.request(ServerMsg::EnsureDiscussionA).await;
     }
 
+    // Change a setting, until the server is restarted.  Returns the settings there were before.
+    #[instrument(level = "debug", skip_all)]
+    #[framed]
+    pub async fn set(&self, name: &str, value: &str) -> Option<Result<Arc<Config>, ConfigError>> {
+        self.request(|reply| ServerMsg::Set(name.to_string(), value.to_string(), reply)).await
+    }
+
     // Send a request to the server's task, and wait for the reply.
     #[framed]
     async fn request<T>(&self, msg: impl FnOnce(oneshot::Sender<T>) -> ServerMsg) -> Option<T> {
@@ -399,9 +408,30 @@ impl Server {
                 Session::ensure_discussion_a();
                 let _ = reply.send(());
             }
+            ServerMsg::Set(name, value, reply) => {
+                let _ = reply.send(self.change_setting(&name, &value));
+            }
             ServerMsg::Failed(err) => return Err(err),
         }
         Ok(())
+    }
+
+    // Change a setting, and everything which depends on it.  (Most settings are looked at when they are needed.)
+    fn change_setting(&self, name: &str, value: &str) -> Result<Arc<Config>, ConfigError> {
+        let before = self.config();
+        let mut config = (*before).clone();
+        config.set(name, value)?;
+        if config.log != before.log {
+            set_filter(config.log_filter()?);
+        }
+        if config.time_format != before.time_format {
+            DEFAULTS.insert(String::from("time_format"), String::from(config.time_format.as_str()));
+        }
+        if config.enable_guests != before.enable_guests {
+            USER_MANAGER.set_guests(config.enable_guests);
+        }
+        self.0.config.store(Arc::new(config));
+        Ok(before)
     }
 
     // Run the server: handle events until the server shuts down.  (This only returns if there is an error.)

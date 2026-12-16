@@ -95,5 +95,21 @@ async fn accounts() {
     assert!(manager.get_user("dave").is_none());
     assert!(manager.get_user("erin").is_some());
 
+    // The guest account can be turned off and on, also while there is no file.
+    let guest = manager.get_user("guest").unwrap();
+    for missing in [false, true] {
+        if missing {
+            fs::remove_file("passwd").unwrap();
+        }
+        manager.set_guests(false);
+        manager.update_all().await;
+        assert!(manager.get_user("guest").is_none());
+        assert!(manager.get_user("erin").is_some() && reserved(&manager, "erin").is_some());
+        manager.set_guests(true);
+        manager.update_all().await;
+        assert_eq!(manager.get_user("guest").as_ref(), Some(&guest));
+        assert!(manager.get_user("erin").is_some());
+    }
+
     fs::remove_dir_all(&dir).unwrap();
 }

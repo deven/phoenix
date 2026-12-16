@@ -225,6 +225,7 @@ impl Accounts {
 pub enum UserManagerMsg {
     Reload(oneshot::Sender<()>),                     // read the password file again if it has changed, and reply when that is done
     Restore(oneshot::Sender<Result<(), UserError>>), // write the password file again if it is damaged
+    Guests(bool),                                    // have a guest account from now on, or none
     ChangePassword(PasswordChange, oneshot::Sender<Result<(), UserError>>), // change a password in the password file
 }
 
@@ -391,6 +392,11 @@ impl UserManager {
         let _ = updated.await;
     }
 
+    // Have a guest account from now on, or none.  (Guests who are signed on stay.)
+    pub fn set_guests(&self, guests: bool) {
+        let _ = self.0.tx.send(UserManagerMsg::Guests(guests));
+    }
+
     // Write the password file again, from the accounts as they were read last, if it is damaged or missing.
     #[instrument(level = "debug", skip_all)]
     #[framed]
@@ -450,6 +456,7 @@ impl UserManagerObj {
                         self.update_all().await;
                         let _ = reply.send(());
                     }
+                    Some(UserManagerMsg::Guests(guests)) => self.set_guests(guests).await,
                     Some(UserManagerMsg::Restore(reply)) => {
                         let _ = reply.send(self.restore().await);
                     }
@@ -461,6 +468,26 @@ impl UserManagerObj {
                 // (This way, the accounts are usually up to date already when someone signs on.)
                 _ = timer.tick() => self.update_all().await,
             }
+        }
+    }
+
+    // Have a guest account from now on, or none.
+    #[framed]
+    async fn set_guests(&mut self, guests: bool) {
+        self.guests = guests;
+        self.loaded = None; // The file is read again, since it can have a "guest" account of its own.
+        self.update_all().await;
+
+        // If the file wasn't used, the account is still there.
+        let accounts = self.manager.0.accounts.load_full();
+        if !guests && let Some(Account { user: guest, line: None }) = accounts.logins.get(TextStr::new("guest")) {
+            let mut new = Accounts { lines: accounts.lines.clone(), ..Accounts::default() };
+            for user in accounts.users.iter().filter(|user| *user != guest) {
+                new.add(user, accounts.logins.get(&user.username()).and_then(|account| account.line));
+            }
+            new.index_reserved();
+            self.manager.0.accounts.store(Arc::new(new));
+            self.removed.insert(guest.username(), guest.clone());
         }
     }
 

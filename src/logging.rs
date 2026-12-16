@@ -77,9 +77,7 @@ pub fn open_log(filter: Targets) -> Result<(), StartupError> {
     if FILTER.get().is_none() {
         start_logging();
     }
-    if let Some(handle) = FILTER.get() {
-        let _ = handle.reload(filter.clone());
-    }
+    set_filter(filter.clone());
 
     // Write what was logged before, as far as it is to be logged.
     let mut log = LOG.lock();
@@ -90,6 +88,13 @@ pub fn open_log(filter: Targets) -> Result<(), StartupError> {
     }
     *log = Log::Open(logfile);
     Ok(())
+}
+
+// Change what to log.
+pub fn set_filter(filter: Targets) {
+    if let Some(handle) = FILTER.get() {
+        let _ = handle.reload(filter);
+    }
 }
 
 // Close log file.

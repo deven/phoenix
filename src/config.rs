@@ -23,6 +23,7 @@ use std::fs;
 use std::io::{self, ErrorKind};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf, absolute};
+use std::str::FromStr;
 use std::time::Duration;
 use tracing_subscriber::filter::{LevelFilter, ParseError, Targets};
 
@@ -213,6 +214,7 @@ pub enum ConfigError {
     Read(PathBuf, io::Error),        // the file can't be read
     Parse(PathBuf, toml::de::Error), // the file isn't valid
     Value(&'static str, String),     // a setting has a value which can't be used, for this reason
+    Readonly(String),                // a setting can't be changed while the server runs
 }
 
 impl Error for ConfigError {
@@ -220,7 +222,7 @@ impl Error for ConfigError {
         match self {
             Self::Read(_, err) => Some(err),
             Self::Parse(_, err) => Some(err),
-            Self::Value(..) => None,
+            Self::Value(..) | Self::Readonly(_) => None,
         }
     }
 }
@@ -231,6 +233,7 @@ impl fmt::Display for ConfigError {
             Self::Read(path, err) => write!(f, "{}: {}", path.display(), strerror(err)),
             Self::Parse(path, err) => write!(f, "{}: {}", path.display(), err.to_string().trim_end()),
             Self::Value(name, reason) => write!(f, "{name}: {reason}"),
+            Self::Readonly(name) => write!(f, "{name} can't be changed while the server runs"),
         }
     }
 }
@@ -281,6 +284,60 @@ impl Config {
         };
         config.check()?;
         Ok(config)
+    }
+
+    // Get the names and values of all settings, as in the configuration file, and whether they can be changed while the server
+    // runs.
+    pub fn settings(&self) -> Vec<(&'static str, String, bool)> {
+        let path = |path: &Path| path.display().to_string();
+        vec![
+            ("config_file", self.config_file.as_deref().map_or_else(|| String::from("(none)"), path), false),
+            ("lib_dir", path(&self.lib_dir), false),
+            ("user", self.user.clone().unwrap_or_else(|| String::from("(not set)")), false),
+            ("bind_addr", self.bind_addr.to_string(), false),
+            ("telnet_port", self.telnet_port.to_string(), false),
+            ("log", self.log.clone(), true),
+            ("terminal_width", self.terminal.width.to_string(), true),
+            ("terminal_height", self.terminal.height.to_string(), true),
+            ("terminal_min_width", self.terminal.min_width.to_string(), true),
+            ("time_format", self.time_format.as_str().to_string(), true),
+            ("enable_guests", self.enable_guests.to_string(), true),
+            ("login_attempts", self.login_attempts.to_string(), true),
+            ("login_timeout", self.login_timeout.as_secs().to_string(), true),
+        ]
+    }
+
+    // Change a setting while the server runs.
+    pub fn set(&mut self, name: &str, value: &str) -> Result<(), ConfigError> {
+        fn parse<T: FromStr>(name: &'static str, value: &str, expected: &str) -> Result<T, ConfigError> {
+            value.parse().map_err(|_| ConfigError::Value(name, format!("\"{value}\" isn't {expected}")))
+        }
+        const NUMBER: &str = "a number which can be used here";
+
+        let mut config = self.clone();
+        match name {
+            "log" => config.log = value.to_string(),
+            "terminal_width" => config.terminal.width = parse("terminal width", value, NUMBER)?,
+            "terminal_height" => config.terminal.height = parse("terminal height", value, NUMBER)?,
+            "terminal_min_width" => config.terminal.min_width = parse("terminal min width", value, NUMBER)?,
+            "time_format" => {
+                let format = <TimeFormat as ValueEnum>::from_str(value, true);
+                config.time_format = format.map_err(|_| ConfigError::Value("time format", format!("\"{value}\" isn't \"verbose\", \"terse\" or \"both\"")))?;
+            }
+            "enable_guests" => {
+                config.enable_guests = match value.to_ascii_lowercase().as_str() {
+                    "true" | "on" | "yes" => true,
+                    "false" | "off" | "no" => false,
+                    _ => return Err(ConfigError::Value("enable guests", format!("\"{value}\" isn't \"on\" or \"off\""))),
+                }
+            }
+            "login_attempts" => config.login_attempts = parse("login attempts", value, NUMBER)?,
+            "login_timeout" => config.login_timeout = Duration::from_secs(parse("login timeout", value, NUMBER)?),
+            _ => return Err(ConfigError::Readonly(name.to_string())),
+        }
+        config.check()?;
+        *self = config;
+        Ok(())
     }
 
     // Check the values which their types allow, but which can't be used.

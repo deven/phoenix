@@ -98,5 +98,51 @@ fn settings_are_used() {
     let output = send(&mut alice, "/who");
     assert!(output.contains("Alice"), "{output}");
 
+    // An administrator can change some of the settings.
+    for (line, expected) in [
+        ("!display", "enable_guests      = false\r\n"),
+        ("!display", &*format!("telnet_port        = {port}  (can't be changed with !set)")),
+        ("!display login_timeout, Login-Attempts", "login_timeout = 3\r\nlogin_attempts = 2\r\n"),
+        ("!display nosuch", "Unknown setting: \"nosuch\""),
+        ("!set", "Usage: !set <setting>=<value>"),
+        ("!set login_timeout", "Usage: !set <setting>=<value>"),
+        ("!set nosuch=1", "Unknown setting: \"nosuch\""),
+        ("!set telnet_port=1234", "telnet_port can't be changed while the server runs.  (not changed)"),
+        ("!set login_timeout=soon", "login timeout: \"soon\" isn't a number which can be used here.  (not changed)"),
+        ("!set login_attempts=0", "login attempts: must be at least 1.  (not changed)"),
+        ("!set terminal_width=5", "terminal width: 5 is less than the smallest width, 20.  (not changed)"),
+        ("!set log=loud", "log: \"loud\" isn't a level.  (not changed)"),
+        ("!display login_timeout,login_attempts", "login_timeout = 3\r\nlogin_attempts = 2\r\n"),
+        ("!set login_timeout = 60", "login_timeout is now 60, until the server is restarted.  (It was 3.)"),
+        ("!set time_format=both\n/display time_format", "Your time format is the default: both verbose and terse."),
+        ("!set enable_guests=on", "enable_guests is now true, until the server is restarted.  (It was false.)"),
+        ("!tasks", "`- "),
+    ] {
+        let output = send(&mut alice, line);
+        assert!(output.contains(expected), "{line}: {output}");
+    }
+
+    // They apply at once: there is a guest account now, and more time to sign on.
+    let mut guest = connect(port);
+    let output = send(&mut guest, "guest");
+    assert!(output.contains("account is available") && output.contains("Enter name: "), "{output}");
+    thread::sleep(Duration::from_secs(4));
+    for line in ["Visitor", ""] {
+        send(&mut guest, line);
+    }
+    for line in ["!set login_timeout=1", "!display", "!tasks"] {
+        let output = send(&mut guest, line);
+        assert!(output.contains("Sorry, all !commands are privileged."), "{line}: {output}");
+    }
+
+    // Without a guest account, nobody else can use it, but this guest stays.
+    let output = send(&mut alice, "!set enable-guests=off");
+    assert!(output.contains("enable_guests is now false"), "{output}");
+    let mut other = connect(port);
+    let output = send(&mut other, "guest");
+    assert!(output.ends_with("Password: "), "{output}");
+    let output = send(&mut guest, "/who");
+    assert!(output.contains("Visitor"), "{output}");
+
     fs::remove_dir_all(&dir).unwrap();
 }
