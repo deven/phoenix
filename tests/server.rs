@@ -7,7 +7,6 @@
 // SPDX-License-Identifier: MIT
 //
 
-use phoenix_cmc::listen::Listen;
 use phoenix_cmc::server::Server;
 use phoenix_cmc::string::{from_latin1, latin1};
 use std::collections::HashMap;
@@ -474,7 +473,6 @@ fn transcript() {
     // Find an unused port and start the server on it.
     let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap().local_addr().unwrap().port();
     let server = Server::new(i32::from(port), true);
-    Listen::open(&server, i32::from(port));
     thread::spawn(move || phoenix_cmc::run(&server));
 
     // Run the scripted session.

@@ -7,17 +7,23 @@
 // SPDX-License-Identifier: MIT
 //
 
-use crate::fdtable::FDTABLE;
-use crate::phoenix::{SERVER, SERVER_PATH, close_log, duration, error, log, quit};
+use crate::phoenix::{SERVER, SERVER_PATH, close_log, crash, duration, error, log, quit};
 use crate::session::Session;
 use crate::telnet::Telnet;
 use crossbeam_utils::atomic::AtomicCell;
 use parking_lot::Mutex;
+use socket2::{Domain, SockAddr, Socket, Type};
+use std::collections::BTreeMap;
+use std::io::ErrorKind;
+use std::net::{Ipv4Addr, SocketAddrV4};
+use std::os::fd::RawFd;
 use std::os::unix::process::CommandExt;
 use std::process::{Command, exit};
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::net::{TcpListener, TcpStream};
 use tokio::signal::unix::{Signal, SignalKind, signal};
+use tokio::sync::Notify;
 use tokio::task::AbortHandle;
 use tokio::time::{Instant, sleep, sleep_until};
 
@@ -28,10 +34,13 @@ pub struct Server(pub Arc<ServerInner>);
 // Data about the server.
 #[derive(Debug)]
 pub struct ServerInner {
-    pub port: i32,                                   // TCP port the server listens on
-    pub debug: AtomicCell<bool>,                     // Running in the foreground?
-    pub shutdown_handle: Mutex<Option<AbortHandle>>, // Handle of shutdown or restart task, if any.
-    pub restarting: AtomicCell<bool>,                // Is the server restarting, not shutting down?
+    pub port: i32,                                    // TCP port the server listens on
+    pub debug: AtomicCell<bool>,                      // Running in the foreground?
+    listener: Mutex<Option<std::net::TcpListener>>,   // Listening socket (until the server runs).
+    connections: Mutex<BTreeMap<RawFd, Arc<Telnet>>>, // Open telnet connections, by file descriptor.
+    ready: Notify,                                    // Notified after an event is handled.
+    pub shutdown_handle: Mutex<Option<AbortHandle>>,  // Handle of shutdown or restart task, if any.
+    pub restarting: AtomicCell<bool>,                 // Is the server restarting, not shutting down?
 }
 
 // Time between the final warning and the shutdown or restart.
@@ -42,8 +51,67 @@ const FINAL_WARNING_TIME: Duration = Duration::from_secs(2);
 const COUNTDOWN: [u64; 11] = [300, 180, 120, 60, 30, 10, 5, 4, 3, 2, 1];
 
 impl Server {
+    // Check if a listening port is busy.
+    pub fn port_busy(port: i32) -> bool {
+        // Initialize listening socket.
+        let saddr = SockAddr::from(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, port as u16));
+        let Ok(socket) = Socket::new(Domain::IPV4, Type::STREAM, None) else { return false };
+        if socket.set_reuse_address(true).is_err() {
+            return false;
+        }
+        match socket.bind(&saddr) {
+            Ok(()) => false,
+            Err(e) => e.kind() == ErrorKind::AddrInUse,
+        }
+    }
+
+    // Listen on a port.  (This is done before the server runs, so that it
+    // can be done before the process forks to run in the background.)
+    fn listen(port: i32) -> std::net::TcpListener {
+        const BACKLOG: i32 = 8; // backlog on socket (for listen())
+        let mut tries = 0; // number of tries so far
+
+        // Initialize listening socket.
+        let saddr = SockAddr::from(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, port as u16));
+        let socket = match Socket::new(Domain::IPV4, Type::STREAM, None) {
+            Ok(socket) => socket,
+            Err(e) => error(&e, format_args!("Listen::Listen(): socket()")),
+        };
+        if let Err(e) = socket.set_reuse_address(true) {
+            error(&e, format_args!("Listen::Listen(): setsockopt()"));
+        }
+
+        // Try to bind to the port.  Try real hard.
+        while let Err(e) = socket.bind(&saddr) {
+            if e.kind() == ErrorKind::AddrInUse {
+                if tries == 0 {
+                    eprintln!("Waiting for port {port}.");
+                }
+                tries += 1;
+                std::thread::sleep(Duration::from_secs(1));
+            } else {
+                error(&e, format_args!("Listen::Listen(): bind(port = {port})"));
+            }
+        }
+
+        if let Err(e) = socket.listen(BACKLOG) {
+            error(&e, format_args!("Listen::Listen(): listen()"));
+        }
+
+        socket.into()
+    }
+
+    // Create the server, listening on a port.
     pub fn new(port: i32, debug: bool) -> Self {
-        Server(Arc::new(ServerInner { port, debug: AtomicCell::new(debug), shutdown_handle: Mutex::new(None), restarting: AtomicCell::new(false) }))
+        Server(Arc::new(ServerInner {
+            port,
+            debug: AtomicCell::new(debug),
+            listener: Mutex::new(Some(Self::listen(port))),
+            connections: Mutex::new(BTreeMap::new()),
+            ready: Notify::new(),
+            shutdown_handle: Mutex::new(None),
+            restarting: AtomicCell::new(false),
+        }))
     }
 
     pub fn port(&self) -> i32 {
@@ -78,8 +146,46 @@ impl Server {
         self.0.restarting.store(value);
     }
 
+    // Open a telnet connection.
+    pub fn open_telnet(&self, stream: TcpStream) {
+        let t = Telnet::new(self, stream);
+        if t.fd() == -1 {
+            return;
+        }
+        self.0.connections.lock().insert(t.fd(), t.clone());
+        t.spawn();
+    }
+
+    // A telnet connection has closed.
+    pub fn closed(&self, fd: RawFd) {
+        self.0.connections.lock().remove(&fd);
+    }
+
+    // Close all connections, and stop listening.
+    pub fn close_all(&self) {
+        drop(self.0.listener.lock().take());
+
+        let connections: Vec<Arc<Telnet>> = self.0.connections.lock().values().cloned().collect();
+        for t in connections {
+            t.closed();
+        }
+    }
+
+    // Note that an event has been handled, such as I/O on a connection, so
+    // that the main loop looks at the state of the server again.
+    pub fn notify(&self) {
+        self.0.ready.notify_one();
+    }
+
     // Run the server: handle events until the server shuts down.
     pub async fn run(&self) -> ! {
+        let listener = self.0.listener.lock().take();
+        let listener = match listener.map(|listener| listener.set_nonblocking(true).and_then(|()| TcpListener::from_std(listener))) {
+            Some(Ok(listener)) => listener,
+            Some(Err(e)) => error(&e, format_args!("Listen::Listen(): fcntl()")),
+            None => crash(format_args!("Server::run(): not listening")),
+        };
+
         // Setup signal handlers.  (Signals with a handler which is never
         // checked are effectively ignored.)
         let _sighup = handle_signal(SignalKind::hangup());
@@ -96,7 +202,14 @@ impl Server {
                 self.check_shutdown();
             }
             tokio::select! {
-                () = FDTABLE.select() => {}
+                result = listener.accept() => {
+                    // Accept pending telnet connection.
+                    if let Ok((stream, _)) = result {
+                        let _server = SERVER.lock();
+                        self.open_telnet(stream);
+                    }
+                }
+                () = self.0.ready.notified() => {}
                 _ = sigquit.recv() => {
                     let _server = SERVER.lock();
                     quit(self, SignalKind::quit().as_raw_value());
@@ -228,7 +341,7 @@ impl Server {
 
     pub fn restart_server(&self) -> ! {
         log!("Restarting server.");
-        FDTABLE.close_all(); // (The log file will be closed by exec().)
+        self.close_all(); // (The log file will be closed by exec().)
 
         // Restart server with the same port and debug mode.
         let port = self.port();

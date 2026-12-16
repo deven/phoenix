@@ -28,9 +28,6 @@
 pub mod block;
 pub mod constants;
 pub mod discussion;
-pub mod fd;
-pub mod fdtable;
-pub mod listen;
 pub mod makepw;
 pub mod name;
 pub mod outbuf;

@@ -9,7 +9,6 @@
 
 use crate::constants::*;
 use crate::discussion::Discussion;
-use crate::fdtable::FDTABLE;
 use crate::name::Name;
 use crate::outbuf::OutputBuffer;
 use crate::output::*;
@@ -427,7 +426,7 @@ impl Session {
                 log!("Closing detached session {who}; account removed.");
                 session.close(true);
             }
-            FDTABLE.notify();
+            session.server().notify();
         });
     }
 

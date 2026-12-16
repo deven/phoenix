@@ -12,8 +12,6 @@
 #![allow(non_upper_case_globals)]
 
 use crate::constants::*;
-use crate::fd::{FD, FDType, Select};
-use crate::fdtable::FDTABLE;
 use crate::name::Name;
 use crate::outbuf::OutputBuffer;
 use crate::output::OutputType;
@@ -30,7 +28,9 @@ use std::io::{self, ErrorKind};
 use std::os::fd::{AsRawFd, RawFd};
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::io::Interest;
 use tokio::net::TcpStream;
+use tokio::sync::Notify;
 use tokio::task::AbortHandle;
 use tokio::time::sleep;
 
@@ -85,9 +85,62 @@ pub type CallbackFuncPtr = fn(&Telnet);
 
 static COUNT: AtomicCell<i32> = AtomicCell::new(0); // Count of telnet connections. (global)
 
-// Data about a particular telnet connection (subclass of FD).
+// I/O events selected for a connection.  (This replaces the fd_set bits used
+// for select() by the C++ FDTable class.)
+#[derive(Debug)]
+pub struct Select {
+    read: AtomicCell<bool>,  // selected for reading?
+    write: AtomicCell<bool>, // selected for writing?
+    changed: Notify,         // notified when selection changes
+}
+
+impl Select {
+    pub const fn new() -> Self {
+        Select { read: AtomicCell::new(false), write: AtomicCell::new(false), changed: Notify::const_new() }
+    }
+
+    fn set(&self, flag: &AtomicCell<bool>, value: bool) {
+        if flag.swap(value) != value {
+            self.changed.notify_one();
+        }
+    }
+
+    // Selected for reading?
+    pub fn reading(&self) -> bool {
+        self.read.load()
+    }
+
+    // Selected for writing?
+    pub fn writing(&self) -> bool {
+        self.write.load()
+    }
+
+    // Get the I/O events currently selected, if any.
+    pub fn interest(&self) -> Option<Interest> {
+        match (self.reading(), self.writing()) {
+            (true, true) => Some(Interest::READABLE | Interest::WRITABLE),
+            (true, false) => Some(Interest::READABLE),
+            (false, true) => Some(Interest::WRITABLE),
+            (false, false) => None,
+        }
+    }
+
+    // Wait until the selection changes.
+    pub async fn changed(&self) {
+        self.changed.notified().await;
+    }
+}
+
+impl Default for Select {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+// Data about a particular telnet connection.
 #[derive(Debug)]
 pub struct Telnet {
+    pub server: Server,                                     // server this connection belongs to
     pub fd: AtomicCell<RawFd>,                              // file descriptor
     select: Select,                                         // I/O events selected
     stream: Mutex<Option<Arc<TcpStream>>>,                  // TCP connection
@@ -537,6 +590,7 @@ impl Telnet {
     // Telnet constructor.
     pub fn new(server: &Server, stream: TcpStream) -> Arc<Self> {
         let telnet = Arc::new(Telnet {
+            server: server.clone(),
             fd: AtomicCell::new(stream.as_raw_fd()), // Accepted TCP connection.
             select: Select::new(),
             stream: Mutex::new(Some(Arc::new(stream))),
@@ -741,7 +795,7 @@ impl Telnet {
             drop(session);
         } else {
             // No output pending, close immediately.
-            FDTABLE.close(self.fd.load());
+            self.closed();
         }
     }
 
@@ -768,7 +822,7 @@ impl Telnet {
             return; // Skip the rest if there's no connection.
         }
 
-        FDTABLE.closed(self.fd.load()); // Remove from FDTable.
+        self.server.closed(self.fd.load()); // Remove from the server's connections.
         let stream = self.stream.lock().take(); // Close connection.
         drop(stream);
         self.no_read_select(); // Don't select closed connections!
@@ -790,6 +844,7 @@ impl Telnet {
         // The telnet reference is weak, since the connection refers to its
         // login timeout task; if the connection is gone, there is nothing to do.
         let telnet = Arc::downgrade(self);
+        let server = self.server.clone();
         let handle = tokio::spawn(async move {
             sleep(Self::LOGIN_TIMEOUT_TIME).await;
 
@@ -801,7 +856,7 @@ impl Telnet {
                 telnet.output("\nLogin timed out!\n");
                 telnet.close(true);
             }
-            FDTABLE.notify();
+            server.notify();
         });
 
         *self.login_timeout.lock() = Some(handle.abort_handle());
@@ -2241,7 +2296,7 @@ impl Telnet {
                 {
                     *telnet.close_timeout.lock() = None;
                     telnet.closed(); // Stop waiting for TIMING-MARK replies.
-                    FDTABLE.notify();
+                    telnet.server.notify();
                 }
             });
             *self.close_timeout.lock() = Some(handle.abort_handle());
@@ -2251,49 +2306,68 @@ impl Telnet {
     }
 }
 
-impl FD for Telnet {
-    fn fd_type(&self) -> FDType {
-        FDType::Telnet // Identify as a Telnet FD.
-    }
-
-    fn fd(&self) -> RawFd {
+impl Telnet {
+    // file descriptor
+    pub fn fd(&self) -> RawFd {
         self.fd.load()
     }
 
-    fn select(&self) -> &Select {
-        &self.select
+    // Select fd for reading.
+    pub fn read_select(&self) {
+        if self.fd() != -1 {
+            self.select.set(&self.select.read, true);
+        }
     }
 
-    fn spawn(self: Arc<Self>) {
+    // Do not select fd for reading.
+    pub fn no_read_select(&self) {
+        if self.fd() != -1 {
+            self.select.set(&self.select.read, false);
+        }
+    }
+
+    // Select fd for writing.
+    pub fn write_select(&self) {
+        if self.fd() != -1 {
+            self.select.set(&self.select.write, true);
+        }
+    }
+
+    // Do not select fd for writing.
+    pub fn no_write_select(&self) {
+        if self.fd() != -1 {
+            self.select.set(&self.select.write, false);
+        }
+    }
+
+    // Spawn a task to handle the selected I/O events as they occur, until the
+    // connection is closed.  (This replaces the select() loop.)
+    pub fn spawn(self: &Arc<Self>) {
         let Some(stream) = self.stream.lock().clone() else { return };
+        let telnet = self.clone();
         tokio::spawn(async move {
             // Handle I/O until the connection is closed.
-            while let Some(interest) = self.select.interest() {
+            while let Some(interest) = telnet.select.interest() {
                 tokio::select! {
                     ready = stream.ready(interest) => {
                         let _server = SERVER.lock();
                         match ready {
                             Ok(ready) => {
-                                if ready.is_readable() && self.select.reading() {
-                                    self.input_ready();
+                                if ready.is_readable() && telnet.select.reading() {
+                                    telnet.input_ready();
                                 }
-                                if ready.is_writable() && self.select.writing() {
-                                    self.output_ready();
+                                if ready.is_writable() && telnet.select.writing() {
+                                    telnet.output_ready();
                                 }
                             }
-                            Err(_) => self.closed(),
+                            Err(_) => telnet.closed(),
                         }
-                        FDTABLE.notify();
+                        telnet.server.notify();
                     }
-                    () = self.select.changed() => {}
+                    () = telnet.select.changed() => {}
                 }
             }
         });
-    }
-
-    // Connection is closed.
-    fn closed(&self) {
-        Telnet::closed(self);
     }
 }
 

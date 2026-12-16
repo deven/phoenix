@@ -7,7 +7,6 @@
 // SPDX-License-Identifier: MIT
 //
 
-use crate::listen::Listen;
 use crate::server::Server;
 use crate::session::Session;
 use crate::string::{isspace, latin1, scan_int, strerror};
@@ -305,7 +304,7 @@ pub fn main() {
     }
 
     // If --cron option was given, check if the listening port is busy.
-    if cron && Listen::port_busy(port) {
+    if cron && Server::port_busy(port) {
         exit(0);
     }
 
@@ -334,7 +333,6 @@ pub fn main() {
 
     // Open listening port.
     let server = Server::new(port, debug);
-    Listen::open(&server, port);
 
     // Fork subprocess and exit parent.
     if debug {
