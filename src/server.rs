@@ -7,7 +7,7 @@
 // SPDX-License-Identifier: MIT
 //
 
-use crate::phoenix::{SERVER, SERVER_PATH, close_log, crash, duration, error, log, quit};
+use crate::phoenix::{SERVER, SERVER_PATH, close_log, crash, duration, error, log, quit, warn};
 use crate::session::Session;
 use crate::telnet::Telnet;
 use crossbeam_utils::atomic::AtomicCell;
@@ -148,6 +148,12 @@ impl Server {
 
     // Open a telnet connection.
     pub fn open_telnet(&self, stream: TcpStream) {
+        // Send output as it is written, without waiting to fill a packet:
+        // the connection is interactive, and each character typed is echoed.
+        if let Err(e) = stream.set_nodelay(true) {
+            warn(&e, format_args!("Server::open_telnet(): setsockopt(TCP_NODELAY)"));
+        }
+
         let t = Telnet::new(self, stream);
         if t.fd() == -1 {
             return;
