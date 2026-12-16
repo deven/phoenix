@@ -369,6 +369,24 @@ impl Session {
         self.name().blurb().cloned()
     }
 
+    // Set the current user blurb, keeping the name.
+    pub fn set_blurb(&self, value: Option<Text>) {
+        let name = self.name();
+        *self.0.name.lock() = Name::for_session(self, name.name(), value);
+    }
+
+    // Remove the current user blurb, if any.
+    pub fn remove_blurb(&self) {
+        if self.has_blurb() {
+            self.set_blurb(None);
+        }
+    }
+
+    // Set both name and blurb at once.
+    pub fn set_name_and_blurb(&self, name: impl AsRef<str>, blurb: Option<Text>) {
+        *self.0.name.lock() = Name::for_session(self, name, blurb);
+    }
+
     pub fn last_message(&self) -> Option<Arc<Message>> {
         self.0.last_message.lock().clone()
     }
@@ -1376,13 +1394,6 @@ impl Session {
                 self.set_idle_since(now);
             }
         }
-    }
-
-    // Set a new blurb.
-    pub fn set_blurb(&self, newblurb: Option<&str>) {
-        self.reset_idle(10);
-        let name = self.name();
-        *self.0.name.lock() = Name::for_session(self, name.name(), newblurb.map(Text::new));
     }
 
     // Parse a number of seconds for !restart or !down, defaulting to 30 seconds.
@@ -2400,7 +2411,8 @@ impl Session {
             let blurb = start.trim_end_matches(isspace);
             if blurb.eq_ignore_ascii_case("off") {
                 if entry || self.has_blurb() {
-                    self.set_blurb(None);
+                    self.reset_idle(10);
+                    self.remove_blurb();
                     if !entry {
                         self.output("Your blurb has been turned off.\n");
                     }
@@ -2410,13 +2422,15 @@ impl Session {
             } else {
                 let quoted = blurb.len() > 1 && blurb.starts_with('"') && blurb.ends_with('"');
                 let bracketed = blurb.starts_with('[') && blurb.ends_with(']');
-                self.set_blurb(Some(if quoted || bracketed { &blurb[1..blurb.len() - 1] } else { blurb }));
+                self.reset_idle(10);
+                self.set_blurb(Some(Text::new(if quoted || bracketed { &blurb[1..blurb.len() - 1] } else { blurb })));
                 if !entry && let Some(blurb) = self.blurb() {
                     self.output(&format!("Your blurb has been set to [{blurb}].\n"));
                 }
             }
         } else if entry {
-            self.set_blurb(None);
+            self.reset_idle(10);
+            self.remove_blurb();
         } else if let Some(blurb) = self.blurb() {
             self.output(&format!("Your blurb is currently set to [{blurb}].\n"));
         } else {
@@ -2737,7 +2751,7 @@ impl Session {
         }
         self.enqueue_others(RenameNotify::new(&self.name_only(), args, 0));
         self.output(&format!("You have changed your name to \"{args}\".\n"));
-        self.set_name(args);
+        self.set_name_and_blurb(args, self.blurb());
     }
 
     // Do /also command.
