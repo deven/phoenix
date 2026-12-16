@@ -7,6 +7,8 @@
 // SPDX-License-Identifier: MIT
 //
 
+use bytes::{Bytes, BytesMut};
+use bytestring::ByteString;
 use std::borrow::{Borrow, Cow};
 use std::cmp::Ordering;
 use std::convert::Infallible;
@@ -18,7 +20,8 @@ use std::ops::{Add, AddAssign, Deref, Index, Range};
 use std::path::Path;
 use std::slice::SliceIndex;
 use std::str::FromStr;
-use std::sync::{Arc, LazyLock};
+use std::str::Utf8Error;
+use std::sync::Arc;
 use unicase::UniCase;
 
 /// A case-insensitive, reference-counted string type.
@@ -41,19 +44,96 @@ use unicase::UniCase;
 /// ```
 #[derive(Clone, Eq, Ord, PartialOrd)]
 #[repr(transparent)]
-pub struct Text(UniCase<Arc<str>>);
+pub struct Text(UniCase<ByteString>);
 
-static EMPTY_TEXT: LazyLock<Text> = LazyLock::new(|| Text(UniCase::new(Arc::<str>::from(""))));
+const EMPTY_TEXT: Text = Text::from_bytestring_ascii(ByteString::new());
 
 impl Text {
-    /// Creates a new `Text` from any string-like type.
+    /// Creates a new `Text` from any string-like type, by copying it.
     pub fn new(s: impl AsRef<str>) -> Self {
-        Self(UniCase::new(Arc::from(s.as_ref())))
+        let s = s.as_ref();
+        if s.is_empty() { Self::default() } else { Self(UniCase::new(ByteString::from(s))) }
     }
 
-    /// Creates a `Text` from an existing `Arc<str>`.
+    /// Creates a `Text` from a `ByteString`, sharing its buffer.
+    pub fn from_bytestring(bytestring: ByteString) -> Self {
+        Self(UniCase::new(bytestring))
+    }
+
+    /// Creates a `Text` from a `ByteString` which is known not to be ASCII
+    /// only, where a constant is wanted.
+    pub const fn from_bytestring_unicode(bytestring: ByteString) -> Self {
+        Self(UniCase::unicode(bytestring))
+    }
+
+    /// Creates a `Text` from a `ByteString` which is known to be ASCII only,
+    /// where a constant is wanted.
+    pub const fn from_bytestring_ascii(bytestring: ByteString) -> Self {
+        Self(UniCase::ascii(bytestring))
+    }
+
+    /// Creates a `Text` from a string constant, without copying it.
+    pub fn from_static(src: &'static str) -> Self {
+        Self(UniCase::new(ByteString::from_static(src)))
+    }
+
+    /// Creates a `Text` from a string constant which isn't ASCII only, where
+    /// a constant is wanted: `const NAME: Text = Text::from_static_unicode("\u{c9}ric");`
+    pub const fn from_static_unicode(src: &'static str) -> Self {
+        assert!(!src.is_ascii(), "from_static_unicode() is for text which isn't ASCII only");
+        Self(UniCase::unicode(ByteString::from_static(src)))
+    }
+
+    /// Creates a `Text` from an ASCII string constant, where a constant is
+    /// wanted: `const DEFAULT: Text = Text::from_static_ascii("default");`
+    pub const fn from_static_ascii(src: &'static str) -> Self {
+        assert!(src.is_ascii(), "from_static_ascii() is for ASCII text");
+        Self(UniCase::ascii(ByteString::from_static(src)))
+    }
+
+    /// Creates a `Text` from an existing `Arc<str>`, sharing it.
     pub fn from_arc(arc: Arc<str>) -> Self {
-        Self(UniCase::new(arc))
+        // Small newtype so the owner satisfies AsRef<[u8]>
+        struct ArcStrOwner(Arc<str>);
+
+        impl AsRef<[u8]> for ArcStrOwner {
+            fn as_ref(&self) -> &[u8] {
+                self.0.as_bytes()
+            }
+        }
+
+        let bytes = Bytes::from_owner(ArcStrOwner(arc));
+        // SAFETY: the bytes are those of a str, which is valid UTF-8.
+        Self::from_bytestring(unsafe { ByteString::from_bytes_unchecked(bytes) })
+    }
+
+    /// Returns part of this text as a `Text` of its own, which shares the
+    /// buffer of this one; nothing is copied.
+    ///
+    /// The methods of `TextStr` which split or trim return a borrowed
+    /// `&TextStr`.  To keep such a part after this text is gone, turn it
+    /// into a `Text` with `slice_ref()`.
+    pub fn slice(&self, range: Range<usize>) -> Self {
+        let s = self.as_str();
+        let substring = &s[range]; // This handles UTF-8 boundaries
+        Self(UniCase::new(self.0.slice_ref(substring)))
+    }
+
+    /// Turns a part of this text, borrowed from it, into a `Text` of its own
+    /// which shares the buffer of this one.  (It panics if the string isn't
+    /// part of this text.)
+    pub fn slice_ref(&self, subset: &str) -> Self {
+        Self(UniCase::new(self.0.slice_ref(subset)))
+    }
+
+    /// Returns the start of this text, as `slice()` does.
+    pub fn slice_to(&self, end: usize) -> Self {
+        self.slice(0..end)
+    }
+
+    /// Returns the end of this text, as `slice()` does.
+    pub fn slice_from(&self, start: usize) -> Self {
+        self.slice(start..self.len())
     }
 
     /// Returns the underlying string slice with original casing.
@@ -88,21 +168,31 @@ impl Text {
         Text::from(s)
     }
 
-    /// Returns a clone of the underlying `Arc<str>`.
-    pub fn as_arc(&self) -> Arc<str> {
-        Arc::clone(&*self.0)
+    /// Returns the underlying `ByteString`.
+    pub fn as_bytestring(&self) -> &ByteString {
+        &self.0
     }
 
-    /// Extracts the underlying `Arc<str>`, consuming the `Text`.
-    pub fn into_arc(self) -> Arc<str> {
+    /// Extracts the underlying `ByteString`, consuming the `Text`.
+    pub fn into_bytestring(self) -> ByteString {
         self.0.into_inner()
+    }
+
+    /// Returns the underlying `Bytes`.
+    pub fn as_bytes(&self) -> &Bytes {
+        self.as_bytestring().as_bytes()
+    }
+
+    /// Extracts the underlying `Bytes`, consuming the `Text`.
+    pub fn into_bytes(self) -> Bytes {
+        self.into_bytestring().into_bytes()
     }
 }
 
 // Default implementation
 impl Default for Text {
     fn default() -> Self {
-        EMPTY_TEXT.clone()
+        EMPTY_TEXT
     }
 }
 
@@ -143,6 +233,18 @@ impl AsRef<str> for Text {
 impl AsRef<[u8]> for Text {
     fn as_ref(&self) -> &[u8] {
         self.as_str().as_bytes()
+    }
+}
+
+impl AsRef<ByteString> for Text {
+    fn as_ref(&self) -> &ByteString {
+        self.as_bytestring()
+    }
+}
+
+impl AsRef<Bytes> for Text {
+    fn as_ref(&self) -> &Bytes {
+        self.as_bytes()
     }
 }
 
@@ -257,12 +359,94 @@ macro_rules! text_from {
     )*};
 }
 
-text_from!(&str, &mut str, String, &String, Box<str>, Cow<'_, str>, &Text, &TextStr);
+text_from!(&str, &mut str, &String, &TextStr);
 
-// Special From for Arc<str> to avoid copying the string
+// These share the string given, or take it over, without copying it.
+impl From<ByteString> for Text {
+    fn from(bytestring: ByteString) -> Self {
+        Self::from_bytestring(bytestring)
+    }
+}
+
+impl From<String> for Text {
+    fn from(s: String) -> Self {
+        Self::from_bytestring(ByteString::from(s))
+    }
+}
+
+impl From<Box<str>> for Text {
+    fn from(s: Box<str>) -> Self {
+        Self::from_bytestring(ByteString::from(s))
+    }
+}
+
 impl From<Arc<str>> for Text {
     fn from(s: Arc<str>) -> Self {
         Text::from_arc(s)
+    }
+}
+
+impl From<Cow<'_, str>> for Text {
+    fn from(s: Cow<'_, str>) -> Self {
+        match s {
+            Cow::Borrowed(s) => Text::new(s),
+            Cow::Owned(s) => Text::from(s),
+        }
+    }
+}
+
+impl From<&Text> for Text {
+    fn from(text: &Text) -> Self {
+        text.clone()
+    }
+}
+
+// TryFrom implementations: bytes become a Text if they are valid UTF-8.
+impl TryFrom<Bytes> for Text {
+    type Error = Utf8Error;
+
+    fn try_from(bytes: Bytes) -> Result<Self, Self::Error> {
+        Ok(Self::from_bytestring(ByteString::try_from(bytes)?))
+    }
+}
+
+impl TryFrom<BytesMut> for Text {
+    type Error = Utf8Error;
+
+    fn try_from(bytes: BytesMut) -> Result<Self, Self::Error> {
+        Ok(Self::from_bytestring(ByteString::try_from(bytes)?))
+    }
+}
+
+impl TryFrom<&[u8]> for Text {
+    type Error = Utf8Error;
+
+    fn try_from(bytes: &[u8]) -> Result<Self, Self::Error> {
+        Ok(Self::from_bytestring(ByteString::try_from(bytes)?))
+    }
+}
+
+impl TryFrom<Vec<u8>> for Text {
+    type Error = Utf8Error;
+
+    fn try_from(bytes: Vec<u8>) -> Result<Self, Self::Error> {
+        Ok(Self::from_bytestring(ByteString::try_from(bytes)?))
+    }
+}
+
+impl<const N: usize> TryFrom<[u8; N]> for Text {
+    type Error = Utf8Error;
+
+    fn try_from(bytes: [u8; N]) -> Result<Self, Self::Error> {
+        Text::try_from(&bytes[..])
+    }
+}
+
+impl<const N: usize> TryFrom<&[u8; N]> for Text {
+    type Error = Utf8Error;
+
+    fn try_from(bytes: &[u8; N]) -> Result<Self, Self::Error> {
+        Text::try_from(&bytes[..])
     }
 }
 
@@ -326,7 +510,13 @@ impl From<Text> for String {
 
 impl From<Text> for Arc<str> {
     fn from(text: Text) -> Self {
-        text.into_arc()
+        Arc::from(text.as_str())
+    }
+}
+
+impl From<Text> for ByteString {
+    fn from(text: Text) -> Self {
+        text.into_bytestring()
     }
 }
 
@@ -436,6 +626,31 @@ impl Add<&TextStr> for &str {
 impl<T: AsRef<str> + ?Sized> AddAssign<&T> for Text {
     fn add_assign(&mut self, rhs: &T) {
         *self = &*self + rhs;
+    }
+}
+
+// A Text is serialized as a string.
+mod serde {
+    use super::Text;
+    use serde::de::{Deserialize, Deserializer};
+    use serde::ser::{Serialize, Serializer};
+
+    impl Serialize for Text {
+        fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+        where
+            S: Serializer,
+        {
+            serializer.serialize_str(self.as_str())
+        }
+    }
+
+    impl<'de> Deserialize<'de> for Text {
+        fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+        where
+            D: Deserializer<'de>,
+        {
+            String::deserialize(deserializer).map(Text::from)
+        }
     }
 }
 
@@ -1920,6 +2135,112 @@ mod tests {
         // As a path or a file name.
         assert_eq!(Path::new(&text), Path::new("Hello"));
         assert_eq!(Path::new(&text[..4]).file_name(), Some(OsStr::new("Hell")));
+    }
+
+    // Is one string stored inside the other, and not a copy of it?
+    fn shares(part: &str, whole: &str) -> bool {
+        let (part, whole) = (part.as_bytes().as_ptr_range(), whole.as_bytes().as_ptr_range());
+        whole.start <= part.start && part.end <= whole.end
+    }
+
+    #[test]
+    fn test_slices_share_the_buffer() {
+        let text = Text::new("Hello, World");
+
+        let hello = text.slice(0..5);
+        let world = text.slice_from(7);
+        let start = text.slice_to(5);
+        assert!(hello.eq_exact("Hello") && world.eq_exact("World") && start.eq_exact("Hello"));
+        assert!(shares(&hello, &text) && shares(&world, &text) && shares(&start, &text));
+
+        // A slice still ignores case, and outlives the text it came from.
+        assert!(world == "WORLD");
+        drop(text);
+        assert!(hello == "hello");
+
+        // A borrowed part becomes a Text of its own without being copied.
+        let text = Text::new("  alpha, BETA  ");
+        let beta = text.slice_ref(text.trim().split(", ").next_back().unwrap());
+        assert!(beta.eq_exact("BETA") && shares(&beta, &text));
+        let parts: Vec<Text> = text.trim().split(", ").map(|part| text.slice_ref(part)).collect();
+        drop(text);
+        assert!(parts == ["ALPHA", "beta"]);
+
+        // to_text() copies; a clone shares.
+        let text = Text::new("Hello");
+        assert!(!shares(&text[..2].to_text(), &text));
+        assert!(shares(&text.clone(), &text));
+        assert!(shares(&Text::from(&text), &text));
+    }
+
+    #[test]
+    #[should_panic]
+    fn test_slice_ref_of_another_string() {
+        let _ = Text::new("Hello").slice_ref("Hello");
+    }
+
+    #[test]
+    fn test_take_over_without_copying() {
+        let string = String::from("Hello, World");
+        let ptr = string.as_ptr();
+        assert_eq!(Text::from(string).as_ptr(), ptr);
+
+        let boxed = Box::<str>::from("Hello, World");
+        let ptr = boxed.as_ptr();
+        assert_eq!(Text::from(boxed).as_ptr(), ptr);
+
+        let shared = Arc::<str>::from("Hello, World");
+        let text = Text::from(shared.clone());
+        assert_eq!(text.as_ptr(), shared.as_ptr());
+        assert_eq!(Arc::strong_count(&shared), 2);
+        drop(text);
+        assert_eq!(Arc::strong_count(&shared), 1);
+
+        assert_eq!(Text::from(Cow::<str>::Owned(String::from("Hello"))), "hello");
+        assert_eq!(Text::from_static("Hello").as_ptr(), "Hello".as_ptr());
+    }
+
+    #[test]
+    fn test_bytes() {
+        let text = Text::new("Hello");
+
+        assert_eq!(text.as_bytestring(), "Hello");
+        assert_eq!(&text.as_bytes()[..], b"Hello");
+        assert_eq!(AsRef::<Bytes>::as_ref(&text).len(), 5);
+        assert_eq!(ByteString::from(text.clone()), "Hello");
+        assert_eq!(&text.clone().into_bytes()[..], b"Hello");
+        let from_bytestring = Text::from(ByteString::from_static("Hello"));
+        assert!(from_bytestring == text);
+
+        assert!(Text::try_from(Bytes::from_static(b"Hello")).unwrap() == text);
+        assert!(Text::try_from(BytesMut::from(&b"Hello"[..])).unwrap() == text);
+        assert!(Text::try_from(&b"Hello"[..]).unwrap() == text);
+        assert!(Text::try_from(b"Hello".to_vec()).unwrap() == text);
+        assert!(Text::try_from(*b"Hello").unwrap() == text);
+        assert!(Text::try_from(b"Hello").unwrap() == text);
+        assert!(Text::try_from(&b"\xc9cole"[..]).is_err()); // ISO Latin-1, not UTF-8
+    }
+
+    #[test]
+    fn test_text_constants() {
+        const DEFAULT: Text = Text::from_static_ascii("default");
+        const ERIC: Text = Text::from_static_unicode("\u{c9}ric");
+
+        assert!(DEFAULT == "DEFAULT" && DEFAULT == Text::new("Default"));
+        assert!(ERIC == "\u{e9}RIC" && ERIC == Text::new("\u{e9}ric"));
+
+        // A constant must compare and hash as the same text made any other way.
+        assert_eq!(hash_of(&DEFAULT), hash_of(&Text::new("DEFAULT")));
+        assert_eq!(hash_of(&ERIC), hash_of(&Text::new("\u{c9}RIC")));
+        assert_eq!(hash_of(&DEFAULT), hash_of(TextStr::new("Default")));
+        assert_eq!(hash_of(&Text::default()), hash_of(&Text::new("")));
+        assert!(Text::default().is_empty() && Text::new("").is_empty());
+    }
+
+    #[test]
+    fn test_serde() {
+        fn assert_serde<T: ::serde::Serialize + ::serde::de::DeserializeOwned>() {}
+        assert_serde::<Text>();
     }
 
     #[test]
