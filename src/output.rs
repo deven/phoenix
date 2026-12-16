@@ -360,14 +360,13 @@ impl OutputObj for CreateNotify {
     fn output(&self, telnet: &Telnet) {
         let discussion = &self.discussion;
         let Some(creator) = &discussion.creator() else { return };
-        let name = creator;
         let disc = &discussion.name();
         let title = &discussion.title();
         let stamp = self.base.time.stamp();
         if self.public {
-            telnet.output(&format!("*** {name} has created discussion {disc}, \"{title}\". [{stamp}] ***\n"));
+            telnet.output(&format!("*** {creator} has created discussion {disc}, \"{title}\". [{stamp}] ***\n"));
         } else {
-            telnet.output(&format!("*** {name} has created private discussion {disc}. [{stamp}] ***\n"));
+            telnet.output(&format!("*** {creator} has created private discussion {disc}. [{stamp}] ***\n"));
         }
     }
 }
