@@ -12,7 +12,7 @@ use crate::discussion::Discussion;
 use crate::login::Login;
 use crate::phoenix::{SERVER, SERVER_PATH, close_log, crash, duration, error, log, quit, system_uptime, warn};
 use crate::session::Session;
-use crate::telnet::Telnet;
+use crate::telnet::{ConnectionMsg, Telnet};
 use crate::text::Text;
 use crate::timestamp::Timestamp;
 use crate::user::USER_MANAGER;
@@ -216,13 +216,18 @@ impl Server {
 
         let connections: Vec<Telnet> = self.0.connections.lock().values().cloned().collect();
 
-        // First stop all of them sending, so that nobody is told of the others being detached.  (A connection which is
-        // finished with does nothing more without the server lock, which is held here.)
+        // First stop all of them sending, so that nobody is told of the others being detached.
         for t in &connections {
             t.finish();
         }
-        for t in connections {
-            t.closed().await;
+
+        // Their own tasks close them, and their sessions detach from them, which only takes a moment.
+        for t in &connections {
+            t.send(ConnectionMsg::TimedOut);
+        }
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while (Telnet::count() != 0 || Session::sessions().iter().any(|session| session.editor().is_some())) && Instant::now() < deadline {
+            sleep(Duration::from_millis(1)).await;
         }
     }
 
@@ -474,7 +479,7 @@ impl Server {
 
             sleep(FINAL_WARNING_TIME).await;
 
-            let _server = SERVER.lock().await;
+            // (Not under the server lock, which the sessions need to detach.)
             if !server.shutdown_scheduled() {
                 return;
             }

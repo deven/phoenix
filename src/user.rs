@@ -8,7 +8,7 @@
 //
 
 use crate::atomic::{AtomicOrdSet, AtomicText, AtomicTextOption, AtomicVector};
-use crate::session::Session;
+use crate::session::{Session, SessionMsg};
 use crate::string::{atoi, from_latin1, isspace, latin1};
 use crate::text::Text;
 use crate::timestamp::Timestamp;
@@ -314,7 +314,7 @@ impl UserManagerObj {
                 // Close any detached sessions, which could never be reattached.  (Not immediately, since sessions may
                 // be in use by the caller.)
                 for s in g.sessions().iter().filter(|s| s.editor().is_none()) {
-                    s.removed_user_event();
+                    s.send(SessionMsg::UserRemoved);
                 }
             }
 

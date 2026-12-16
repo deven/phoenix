@@ -7,7 +7,7 @@
 // SPDX-License-Identifier: MIT
 //
 
-use crate::atomic::{AtomicAbortHandleOption, AtomicEditorOption, AtomicLoginState, AtomicText, AtomicUserOption, AtomicVector};
+use crate::atomic::{AtomicAbortHandleOption, AtomicEditorOption, AtomicLoginState, AtomicSessionOption, AtomicText, AtomicUserOption, AtomicVector};
 use crate::constants::*;
 use crate::editor::{EchoControl, Editor};
 use crate::outbuf::OutputBuffer;
@@ -86,6 +86,7 @@ pub struct LoginInner {
     pub login_timeout: AtomicAbortHandleOption, // login timeout task
     pub attempts: AtomicI32,                    // login attempts
     pub name: AtomicText,                       // name entered
+    pub attach_to: AtomicSessionOption,         // session which takes over the connection, once known
 }
 
 impl Login {
@@ -105,6 +106,7 @@ impl Login {
             login_timeout: AtomicAbortHandleOption::new(None),
             attempts: AtomicI32::new(0), // No login attempts yet.
             name: AtomicText::new(Text::default()),
+            attach_to: AtomicSessionOption::new(None),
         }));
 
         // Add login to list.
@@ -262,8 +264,12 @@ impl Login {
         self.0.pending.reset();
     }
 
-    // Detach login from the editor of a connection.  (There is nothing to keep, so the login is closed.)
-    pub fn detach(&self, _t: &Editor, _intentional: bool) {
+    // The connection belongs to a session now, so this login is finished.
+    pub fn release(&self) {
+        if let Some(editor) = self.editor() {
+            editor.set_login(None);
+        }
+        self.set_editor(None);
         self.close(true, None);
     }
 
@@ -290,7 +296,9 @@ impl Login {
         tokio::spawn(async move {
             let _server = SERVER.lock().await;
             login.handle_input(&mut terminal).await;
-            match editor.session() {
+            let session = login.0.attach_to.snapshot();
+            login.0.attach_to.set(None);
+            match session {
                 Some(session) => session.send(SessionMsg::Attach(terminal, editor)),
                 None => terminal.release(),
             }
@@ -443,7 +451,7 @@ impl Login {
 
     // Check name availability.
     pub async fn check_name_availability(&self, terminal: &mut Terminal, name: &str, double_check: bool, transferring: bool) -> bool {
-        let (Some(user), Some(editor)) = (self.user(), self.editor()) else { return false };
+        let Some(user) = self.user() else { return false };
 
         if name.eq_ignore_ascii_case("me") {
             terminal.output("The keyword \"me\" is reserved.  Choose another name.\n");
@@ -479,12 +487,7 @@ impl Login {
                     if session.editor().is_some() {
                         if transferring {
                             terminal.output("Transferring active session...\n");
-                            self.login_sequence_finished();
-                            editor.set_login(None);
-                            session.transfer(&editor);
-                            self.set_editor(None);
-                            self.close(true, None);
-                            terminal.set_prompt(""); // The terminal goes on with the session, which has no prompt.
+                            self.0.attach_to.set(Some(session));
                         } else {
                             let now = if double_check { " now" } else { "" };
                             terminal.output(&format!("You are{now} attached elsewhere under that name.\n"));
@@ -492,12 +495,7 @@ impl Login {
                         }
                     } else {
                         terminal.output("Attaching to detached session...\n");
-                        self.login_sequence_finished();
-                        editor.set_login(None);
-                        session.attach(&editor);
-                        self.set_editor(None);
-                        self.close(true, None);
-                        terminal.set_prompt(""); // The terminal goes on with the session, which has no prompt.
+                        self.0.attach_to.set(Some(session));
                     }
                 } else {
                     let found_name = session.name_only();
@@ -588,10 +586,9 @@ impl Login {
 
         // The login sequence is finished: the session takes over the connection from this login.
         self.login_sequence_finished();
-        editor.set_login(None);
-        editor.set_session(Some(session.clone()));
-        self.set_editor(None);
-        self.close(true, None);
+        self.release();
+        editor.link_session(&session);
+        self.0.attach_to.set(Some(session.clone()));
 
         terminal.set_prompt(""); // The terminal goes on with the session, which has no prompt.
         session.sign_on(terminal).await;

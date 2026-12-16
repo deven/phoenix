@@ -112,11 +112,11 @@ impl Attached {
         }
     }
 
-    // Detach from the editor of a connection.
-    pub async fn detach(&self, editor: &Editor, intentional: bool) {
+    // Detach from the editor of a connection, which has closed or is closing.
+    pub fn detach(&self, editor: &Editor, intentional: bool) {
         match self {
-            Attached::Login(login) => login.detach(editor, intentional),
-            Attached::Session(session) => session.detach(editor, intentional).await,
+            Attached::Login(login) => login.close(true, None),
+            Attached::Session(session) => session.send(SessionMsg::Detached(editor.clone(), intentional)),
         }
     }
 }
@@ -161,6 +161,7 @@ pub struct EditorInner {
     pub new_size: Mutex<Option<(i32, i32)>>,                   // window size received while the terminal is away
     pub out: Mutex<String>,                                    // output for the connection which hasn't been sent to it yet
     pub closing: AtomicBool,                                   // connection being closed?
+    pub gone: AtomicBool,                                      // connection closed, or closing, and no longer to be attached to anything?
     pub submitted: AtomicBool,                                 // input line submitted, and still displayed?
     pub submitted_echo: AtomicBool,                            // was input being echoed when the line was submitted?
     pub data: Mutex<Vec<char>>,                                // input data (allocated block)
@@ -197,6 +198,7 @@ impl Editor {
             new_size: Mutex::new(None),
             out: Mutex::new(String::new()),
             closing: AtomicBool::new(false),
+            gone: AtomicBool::new(false),
             submitted: AtomicBool::new(false),
             submitted_echo: AtomicBool::new(false),
             data: Mutex::new(vec![NULL; Self::INPUT_SIZE]), // Allocate input line buffer.
@@ -466,6 +468,26 @@ impl Editor {
 
     pub fn set_session(&self, value: Option<Session>) {
         self.0.session.set(value);
+    }
+
+    // Link this connection to a session, which has just been created for it or attached to it.  If the connection closed
+    // in the meantime, the session is detached again.  (A connection is marked as gone before its links are looked at, so
+    // either that finds the session, or this finds the mark.)
+    pub fn link_session(&self, session: &Session) {
+        self.set_session(Some(session.clone()));
+        if self.0.gone.load(Ordering::SeqCst) {
+            session.send(SessionMsg::Detached(self.clone(), false));
+        }
+    }
+
+    // The connection has closed, or is closing: detach the login or session.
+    pub fn detach(&self, intentional: bool) {
+        self.0.gone.store(true, Ordering::SeqCst);
+        if let Some(attached) = self.attached() {
+            attached.detach(self, intentional);
+        }
+        self.set_login(None);
+        self.set_session(None);
     }
 
     // Get the login for this connection, while it is still logging in.

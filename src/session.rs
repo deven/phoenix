@@ -75,8 +75,18 @@ pub enum SessionMsg {
     Acknowledged(Editor, usize), // the editor's connection has acknowledged this many more entries of the history
     InputLine(Terminal),         // an input line, in the terminal it was typed on
     Attach(Terminal, Editor),    // a login has created this session or attached to it, and is finished with the terminal
-    Detached(Editor),            // the session was detached from the editor
+    Detached(Editor, bool),      // the editor's connection has closed, or is closing (and whether that was intended)
+    Nuke(Nuke),                  // !nuke command
+    UserRemoved,                 // the session's user has been removed from the password file
     Closed,                      // the session has closed
+}
+
+// Request to nuke a session.
+#[derive(Debug)]
+pub struct Nuke {
+    by: Name,      // who is doing this
+    by_user: Text, // and their user name, for the log
+    drain: bool,   // drain the connection first?
 }
 
 // Session actor: the state of a session which only its own task uses.  The task lasts for as long as the session is
@@ -143,23 +153,34 @@ impl SessionObj {
                     self.session.server().notify();
                 }
                 SessionMsg::Attach(terminal, editor) => {
+                    let _server = SERVER.lock().await;
                     if self.to.as_ref() == Some(&editor) {
                         // The session was just created for this connection.  (The blurb was typed at the last prompt of
                         // the login, so it isn't recorded as an input line.)
                         self.respond(terminal, None);
                     } else {
-                        terminal.release();
-
-                        // Review detached output.
-                        self.history.enqueue(None, TextOutput::new("*** End of reviewed output. ***\n").into());
-                        self.history.attach(Some(&editor));
-                        self.to = Some(editor);
+                        self.attach(terminal, editor);
                     }
                 }
-                SessionMsg::Detached(editor) => {
-                    if self.to.as_ref() == Some(&editor) {
-                        self.to = None;
+                SessionMsg::Detached(editor, intentional) => {
+                    let _server = SERVER.lock().await;
+                    self.detach(&editor, intentional).await;
+                    self.session.server().notify();
+                }
+                SessionMsg::Nuke(nuke) => {
+                    let _server = SERVER.lock().await;
+                    self.nuke(nuke).await;
+                    self.session.server().notify();
+                }
+                SessionMsg::UserRemoved => {
+                    let _server = SERVER.lock().await;
+                    USER_MANAGER.update_all().await; // Update user accounts.  (The user may be back.)
+                    if self.session.editor().is_none() && self.session.user().is_some_and(|user| user.removed()) {
+                        let who = self.session.name_user();
+                        log!("Closing detached session {who}; account removed.");
+                        self.session.close(true, None).await;
                     }
+                    self.session.server().notify();
                 }
                 SessionMsg::Closed => return,
             }
@@ -182,6 +203,78 @@ impl SessionObj {
             self.recent.push_back(out.clone());
         }
         self.history.enqueue(None, out);
+    }
+
+    // Attach the session to the connection of a login, which gives up the connection and its terminal.  If the session is
+    // attached to another connection, it is transferred from that one.
+    fn attach(&mut self, mut terminal: Terminal, editor: Editor) {
+        if let Some(login) = editor.login() {
+            login.login_sequence_finished();
+            login.release();
+        }
+        terminal.set_prompt(""); // A session has no prompt.
+
+        let who = self.session.name_user();
+        let new_fd = editor.fd();
+        let old = self.session.editor();
+        self.session.set_editor(Some(editor.clone()));
+        if let Some(old) = old {
+            let old_fd = old.fd();
+            log!("Transfer: {who} from fd {old_fd} to fd {new_fd}.");
+            old.set_session(None);
+            old.display("*** This session has been transferred to a new connection. ***\n");
+            old.close(true);
+            self.session.enqueue_others(TransferNotify::new(self.session.name()));
+        } else {
+            log!("Attach: {who} on fd {new_fd}.");
+            self.session.enqueue_others(AttachNotify::new(self.session.name()));
+        }
+        terminal.release();
+
+        // Review detached output.
+        self.history.enqueue(None, TextOutput::new("*** End of reviewed output. ***\n").into());
+        self.history.attach(Some(&editor));
+        self.to = Some(editor.clone());
+        editor.link_session(&self.session);
+    }
+
+    // Detach the session from a connection, or close the session if it can't be attached again.
+    async fn detach(&mut self, editor: &Editor, intentional: bool) {
+        if self.session.editor().as_ref() != Some(editor) {
+            return; // (The session has already left this connection.)
+        }
+        USER_MANAGER.update_all().await; // Update user accounts.
+        if self.session.priv_level() > 0 && !self.session.user().is_some_and(|user| user.removed()) {
+            let who = self.session.name_user();
+            let fd = editor.fd();
+            if intentional {
+                log!("Detach: {who} on fd {fd}. (intentional)");
+            } else {
+                log!("Detach: {who} on fd {fd}. (accidental)");
+            }
+            self.session.enqueue_others(DetachNotify::new(self.session.name(), intentional));
+            self.session.set_editor(None);
+            self.to = None;
+        } else {
+            self.session.close(true, None).await;
+        }
+    }
+
+    // Nuke the session: detach it (unintentionally), notifying others, or close it if it can't be detached, and close its
+    // connection.
+    async fn nuke(&mut self, nuke: Nuke) {
+        let Nuke { by, by_user, drain } = nuke;
+        let who = self.session.name_user();
+        if let Some(editor) = self.session.editor() {
+            let fd = editor.fd();
+            log!("{who} on fd {fd} has been nuked by {by_user}.");
+            editor.display(&format!("\x07\x07\x07*** You have been nuked by {by}. ***\n"));
+            self.detach(&editor, false).await;
+            editor.close(drain);
+        } else {
+            log!("{who}, detached, has been nuked by {by_user}.");
+            self.session.close(true, None).await;
+        }
     }
 
     // Send the terminal home with the response to an input line, after recording the line and its response in the
@@ -555,24 +648,6 @@ impl Session {
         format_text!("{name} ({user_name})")
     }
 
-    // Close a detached session if its user has been removed from the password file, since it could never be reattached.
-    // (This is done after the current event has been handled.  Check again, in case the user was restored in the
-    // meantime.)
-    pub fn removed_user_event(&self) {
-        let Ok(runtime) = tokio::runtime::Handle::try_current() else { return };
-        let session = self.clone();
-        runtime.spawn(async move {
-            let _server = SERVER.lock().await;
-            USER_MANAGER.update_all().await; // Update user accounts.
-            if session.signed_on() && session.editor().is_none() && session.user().is_some_and(|user| user.removed()) {
-                let who = session.name_user();
-                log!("Closing detached session {who}; account removed.");
-                session.close(true, None).await;
-            }
-            session.server().notify();
-        });
-    }
-
     // Sign on: the session has just been added to the signed-on list.
     pub async fn sign_on(&self, terminal: &mut Terminal) {
         let (Some(user), Some(editor)) = (self.user(), self.editor()) else { return };
@@ -638,55 +713,6 @@ impl Session {
         self.set_default_sendlist(None);
         self.set_last_sendlist(None);
         self.send(SessionMsg::Closed);
-    }
-
-    // Transfer session to the editor of a connection.
-    pub fn transfer(&self, t: &Editor) {
-        let old = self.editor();
-        self.set_editor(Some(t.clone()));
-        let Some(old) = old else { return };
-        t.set_session(Some(self.clone()));
-        old.set_session(None);
-        let who = self.name_user();
-        let old_fd = old.fd();
-        let new_fd = t.fd();
-        log!("Transfer: {who} from fd {old_fd} to fd {new_fd}.");
-        old.display("*** This session has been transferred to a new connection. ***\n");
-        old.close(true);
-        self.enqueue_others(TransferNotify::new(self.name()));
-    }
-
-    // Attach session to the editor of a connection.
-    pub fn attach(&self, t: &Editor) {
-        self.set_editor(Some(t.clone()));
-        t.set_session(Some(self.clone()));
-        let who = self.name_user();
-        let fd = t.fd();
-        log!("Attach: {who} on fd {fd}.");
-        self.enqueue_others(AttachNotify::new(self.name()));
-    }
-
-    // Detach session from the editor of a connection.
-    pub async fn detach(&self, t: &Editor, intentional: bool) {
-        if self.signed_on() && self.priv_level() > 0 {
-            if self.editor().is_some_and(|editor| editor == *t) && self.user().is_some_and(|user| user.removed()) {
-                // The session could never be reattached, so close it instead.
-                self.close(true, None).await;
-            } else if self.editor().is_some_and(|editor| editor == *t) {
-                let who = self.name_user();
-                let fd = t.fd();
-                if intentional {
-                    log!("Detach: {who} on fd {fd}. (intentional)");
-                } else {
-                    log!("Detach: {who} on fd {fd}. (accidental)");
-                }
-                self.enqueue_others(DetachNotify::new(self.name(), intentional));
-                self.set_editor(None);
-                self.send(SessionMsg::Detached(t.clone()));
-            }
-        } else {
-            self.close(true, None).await;
-        }
     }
 
     // The lists of sessions and discussions are only changed by the server's task, with these functions.
@@ -1305,12 +1331,7 @@ impl Session {
 
         match self.find_session(target) {
             (Some(session), _) => {
-                let who = session.name_user();
                 let name = session.name_only();
-                let by_who = self.name_user();
-                let by_name = self.name();
-
-                USER_MANAGER.update_all().await; // Update user accounts.
 
                 // Nuke target session.  // XXX Should require confirmation!
                 if drain {
@@ -1319,26 +1340,7 @@ impl Session {
                     terminal.output(&format!("\"{name}\" has been nuked immediately.\n"));
                 }
 
-                if let Some(editor) = session.editor() {
-                    let fd = editor.fd();
-                    log!("{who} on fd {fd} has been nuked by {by_who}.");
-                    if session == *self {
-                        // (Nuking yourself: this terminal is in hand, so the notice is part of the response, and the
-                        // connection is closed after it.)
-                        terminal.output(&format!("\x07\x07\x07*** You have been nuked by {by_name}. ***\n"));
-                        session.detach(&editor, false).await;
-                        terminal.close(drain);
-                    } else {
-                        editor.display(&format!("\x07\x07\x07*** You have been nuked by {by_name}. ***\n"));
-                        // Detach the session (unintentionally), notifying others, or close the session if it can't be
-                        // detached, then close the connection.
-                        session.detach(&editor, false).await;
-                        editor.close(drain);
-                    }
-                } else {
-                    log!("{who}, detached, has been nuked by {by_who}.");
-                    session.close(true, None).await;
-                }
+                session.send(SessionMsg::Nuke(Nuke { by: self.name(), by_user: self.name_user(), drain }));
             }
             (_, matches) => {
                 terminal.output("\x07\x07");
@@ -3394,6 +3396,7 @@ const fn assert_send_sync_static<T: Send + Sync + 'static>() {}
 const _: () = {
     assert_send_sync_static::<Sendable>();
     assert_send_sync_static::<AwayState>();
+    assert_send_sync_static::<Nuke>();
     assert_send_sync_static::<SessionMsg>();
     assert_send_sync_static::<SessionObj>();
     assert_send_sync_static::<Session>();

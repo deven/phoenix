@@ -15,10 +15,9 @@ use crate::constants::*;
 use crate::editor::{EchoControl, Editor, EditorMsg};
 use crate::login::Login;
 use crate::outbuf::OutputBuffer;
-use crate::phoenix::{SERVER, log, warn};
+use crate::phoenix::{log, warn};
 use crate::server::Server;
 use crate::terminal::{Terminal, TerminalType};
-use crate::user::USER_MANAGER;
 use crossbeam_utils::atomic::AtomicCell;
 use parking_lot::{Mutex, MutexGuard};
 use std::fmt;
@@ -791,25 +790,14 @@ impl Telnet {
         self.0.finished.store(true, Ordering::Relaxed);
     }
 
-    // Detach associated login or session.  (This is done under the server lock.)
-    pub async fn detach(&self) {
-        if let Some(attached) = self.editor().attached() {
-            attached.detach(self.editor(), self.closing()).await;
-        }
-        self.editor().set_login(None);
-        let session = self.editor().session();
-        self.editor().set_session(None);
-        drop(session);
-    }
-
     // Connection is closed.
-    pub async fn closed(&self) {
+    pub fn closed(&self) {
         // Cancel close timeout, if any.  (The login timeout is cancelled when the login is closed.)
         if let Some(handle) = self.0.close_timeout.swap(None) {
             handle.abort();
         }
 
-        self.detach().await;
+        self.editor().detach(self.closing()); // Detach associated login or session.
 
         if self.fd() == -1 {
             return; // Skip the rest if there's no connection.
@@ -1378,12 +1366,10 @@ impl Telnet {
                 let detaching = telnet.0.detaching.swap(false, Ordering::Relaxed);
                 let finished = telnet.0.finished.load(Ordering::Relaxed);
                 if detaching || finished {
-                    let _server = SERVER.lock().await;
-                    USER_MANAGER.update_all().await; // Update user accounts.  (A removed user's session is closed.)
                     if finished {
-                        telnet.closed().await;
+                        telnet.closed();
                     } else {
-                        telnet.detach().await;
+                        telnet.editor().detach(telnet.closing());
                     }
                     telnet.server().notify();
                 }
