@@ -148,8 +148,9 @@ macro_rules! atomic_enum {
 /// guard-backed borrow type.  Read-modify-write operations follow the RCU rule
 /// (see module documentation); `set()` performs wholesale replacement.
 ///
-/// The `@core` arm generates the wrapper itself; the `@set_ops` and `@map_ops`
-/// arms add element-level operations for set-like and map-like collections.
+/// The `@core` arm generates the wrapper itself; the `@set_ops`, `@vector_ops`
+/// and `@map_ops` arms add element-level operations for set-like, list-like
+/// and map-like collections.
 macro_rules! atomic_collection {
     (@core $atomic:ident, $borrow:ident, $coll:ident<$($g:ident),+>, [$($bounds:tt)+]) => {
         #[doc = concat!("Lock-free atomic `", stringify!($coll), "` storage using arc_swap.")]
@@ -242,6 +243,59 @@ macro_rules! atomic_collection {
             }
 
             /// Get an iterator over a snapshot of the values.
+            pub fn iter(&self) -> impl Iterator<Item = $t> + '_ {
+                self.snapshot().into_iter()
+            }
+        }
+    };
+    (@vector_ops $atomic:ident, $t:ident, [$($bounds:tt)+]) => {
+        impl<$($bounds)+> $atomic<$t> {
+            /// Append a value (RCU).
+            pub fn push_back(&self, value: $t) {
+                self.rcu(|current| {
+                    let mut next = current.clone();
+                    next.push_back(value.clone());
+                    next
+                });
+            }
+
+            /// Prepend a value (RCU).
+            pub fn push_front(&self, value: $t) {
+                self.rcu(|current| {
+                    let mut next = current.clone();
+                    next.push_front(value.clone());
+                    next
+                });
+            }
+
+            /// Append a value unless it is already present (RCU), returning true if it was added.
+            pub fn insert(&self, value: $t) -> bool {
+                let prev = self.rcu(|current| {
+                    let mut next = current.clone();
+                    if !next.contains(&value) {
+                        next.push_back(value.clone());
+                    }
+                    next
+                });
+                !prev.contains(&value)
+            }
+
+            /// Remove a value wherever it appears (RCU), returning true if it was present.
+            pub fn remove(&self, value: &$t) -> bool {
+                let prev = self.rcu(|current| {
+                    let mut next = current.clone();
+                    next.retain(|item| item != value);
+                    next
+                });
+                prev.contains(value)
+            }
+
+            /// Check if a value is present.
+            pub fn contains(&self, value: &$t) -> bool {
+                self.0.load().contains(value)
+            }
+
+            /// Get an iterator over a snapshot of the values, in order.
             pub fn iter(&self) -> impl Iterator<Item = $t> + '_ {
                 self.snapshot().into_iter()
             }
@@ -600,6 +654,7 @@ atomic_collection!(@core AtomicHashSet, HashSetBorrow, HashSet<T>, [T: Hash + Eq
 atomic_collection!(@set_ops AtomicHashSet, HashSet, T, [T: Hash + Eq + Clone]);
 
 atomic_collection!(@core AtomicVector, VectorBorrow, Vector<T>, [T: Clone]);
+atomic_collection!(@vector_ops AtomicVector, T, [T: Clone + PartialEq]);
 
 atomic_collection!(@core AtomicOrdMap, OrdMapBorrow, OrdMap<K, V>, [K: Ord + Clone, V: Clone]);
 atomic_collection!(@map_ops AtomicOrdMap, K, V, [K: Ord + Clone, V: Clone], [Ord]);
@@ -873,6 +928,22 @@ mod tests {
         assert_eq!(map.remove(&1), Some(11));
         assert_eq!(map.remove(&1), None);
         assert!(map.is_empty());
+    }
+
+    #[test]
+    fn test_atomic_vector_ops() {
+        let list: AtomicVector<u32> = AtomicVector::empty();
+        list.push_back(2);
+        list.push_back(3);
+        list.push_front(1);
+        assert!(list.insert(4));
+        assert!(!list.insert(2));
+        assert!(list.contains(&3));
+        // A vector keeps its order.
+        assert_eq!(list.iter().collect::<Vec<_>>(), [1, 2, 3, 4]);
+        assert!(list.remove(&2));
+        assert!(!list.remove(&2));
+        assert_eq!(list.iter().collect::<Vec<_>>(), [1, 3, 4]);
     }
 
     #[test]

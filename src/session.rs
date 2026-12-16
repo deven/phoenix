@@ -234,9 +234,7 @@ impl Session {
         }));
 
         // Add session to initializing list.
-        let mut inits = INITS.snapshot();
-        inits.push_back(session.clone());
-        INITS.set(inits);
+        INITS.push_back(session.clone());
 
         session
     }
@@ -312,16 +310,22 @@ impl Session {
     }
 
     pub fn set_user_var(&self, key: impl Into<String>, value: impl Into<String>) {
-        let mut vars = (**self.0.user_vars.load()).clone();
-        vars.insert(key.into(), value.into());
-        self.0.user_vars.store(Arc::new(vars));
+        let (key, value) = (key.into(), value.into());
+        self.0.user_vars.rcu(|vars| {
+            let mut vars = (**vars).clone();
+            vars.insert(key.clone(), value.clone());
+            vars
+        });
     }
 
     pub fn remove_user_var(&self, key: impl AsRef<str>) -> Option<String> {
-        let mut vars = (**self.0.user_vars.load()).clone();
-        let old = vars.remove(key.as_ref());
-        self.0.user_vars.store(Arc::new(vars));
-        old
+        let key = key.as_ref();
+        let prev = self.0.user_vars.rcu(|vars| {
+            let mut vars = (**vars).clone();
+            vars.remove(key);
+            vars
+        });
+        prev.get(key).cloned()
     }
 
     pub fn clear_user_vars(&self) {
@@ -333,16 +337,22 @@ impl Session {
     }
 
     pub fn set_sys_var(&self, key: impl Into<String>, value: impl Into<String>) {
-        let mut vars = (**self.0.sys_vars.load()).clone();
-        vars.insert(key.into(), value.into());
-        self.0.sys_vars.store(Arc::new(vars));
+        let (key, value) = (key.into(), value.into());
+        self.0.sys_vars.rcu(|vars| {
+            let mut vars = (**vars).clone();
+            vars.insert(key.clone(), value.clone());
+            vars
+        });
     }
 
     pub fn remove_sys_var(&self, key: impl AsRef<str>) -> Option<String> {
-        let mut vars = (**self.0.sys_vars.load()).clone();
-        let old = vars.remove(key.as_ref());
-        self.0.sys_vars.store(Arc::new(vars));
-        old
+        let key = key.as_ref();
+        let prev = self.0.sys_vars.rcu(|vars| {
+            let mut vars = (**vars).clone();
+            vars.remove(key);
+            vars
+        });
+        prev.get(key).cloned()
     }
 
     pub fn clear_sys_vars(&self) {
@@ -554,12 +564,8 @@ impl Session {
 
     // Close session.
     pub fn close(&self, drain: bool) {
-        let mut inits = INITS.snapshot();
-        inits.retain(|session| session != self);
-        INITS.set(inits);
-        let mut sessions = SESSIONS.snapshot();
-        sessions.retain(|session| session != self);
-        SESSIONS.set(sessions);
+        INITS.remove(self);
+        SESSIONS.remove(self);
 
         if self.signed_on() {
             self.notify_exit(); // Notify and log exit if signed on.
@@ -710,19 +716,15 @@ impl Session {
 
     // Remove a discussion from the user's list of discussions.
     pub fn remove_discussion(discussion: &Discussion) {
-        let mut discussions = DISCUSSIONS.snapshot();
-        discussions.retain(|d| d != discussion);
-        DISCUSSIONS.set(discussions);
+        DISCUSSIONS.remove(discussion);
     }
 
     // Make sure discussion A exists.
     pub fn ensure_discussion_a() {
-        let mut discussions = DISCUSSIONS.snapshot();
-        if !discussions.iter().any(|discussion| discussion.name() == "A") {
+        if !DISCUSSIONS.iter().any(|discussion| discussion.name() == "A") {
             // Silently create the discussion. (no creator)
             let discussion = Discussion::new(None, "A", "General Discussion", true);
-            discussions.push_front(discussion);
-            DISCUSSIONS.set(discussions);
+            DISCUSSIONS.push_front(discussion);
         }
     }
 
@@ -1168,16 +1170,12 @@ impl Session {
         self.set_signed_on(true); // Session is signed on.
         self.set_priv_level(user.priv_level()); // Initialize privilege level from User.
         // Add session to signed-on list.
-        let mut sessions = SESSIONS.snapshot();
-        sessions.push_front(self.clone());
-        SESSIONS.set(sessions);
+        SESSIONS.push_front(self.clone());
 
         user.add_session(self.clone()); // Add session to user list.
 
         // Remove session from initializing list.
-        let mut inits = INITS.snapshot();
-        inits.retain(|session| session != self);
-        INITS.set(inits);
+        INITS.remove(self);
 
         self.notify_entry(); // Notify other users of entry.
 
@@ -2651,9 +2649,7 @@ impl Session {
             _ => {}
         }
         let discussion = Discussion::new(Some(self), name, args, public);
-        let mut discussions = DISCUSSIONS.snapshot();
-        discussions.push_back(discussion.clone());
-        DISCUSSIONS.set(discussions);
+        DISCUSSIONS.push_back(discussion.clone());
         self.enqueue_others(CreateNotify::new(discussion.clone()));
         let disc = &discussion.name();
         let title = &discussion.title();

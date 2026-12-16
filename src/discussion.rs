@@ -148,19 +148,23 @@ impl Discussion {
 
     // Add a name to a list of names, unless that Name object is in the list already.
     fn add_name(names: &AtomicVector<Name>, name: Name) {
-        let mut next = names.snapshot();
-        if !next.iter().any(|n| n.same(&name)) {
-            next.push_back(name);
-            names.set(next);
-        }
+        names.rcu(|current| {
+            let mut next = current.clone();
+            if !next.iter().any(|n| n.same(&name)) {
+                next.push_back(name.clone());
+            }
+            next
+        });
     }
 
     // Remove all the names which refer to a session from a list of names.  (A session can match more than one entry,
     // e.g. an entry granted to the session itself, and another granted to the same user under a reserved name.)
     fn remove_names(names: &AtomicVector<Name>, session: &Session) {
-        let mut next = names.snapshot();
-        next.retain(|n| !n.matches(session));
-        names.set(next);
+        names.rcu(|current| {
+            let mut next = current.clone();
+            next.retain(|n| !n.matches(session));
+            next
+        });
     }
 
     pub fn is_allowed(&self, session: &Session) -> bool {
@@ -279,17 +283,11 @@ impl Discussion {
 
     // Add a member, after the others, unless already one.
     pub fn add_member(&self, session: Session) {
-        let mut members = self.0.members.snapshot();
-        if !members.contains(&session) {
-            members.push_back(session);
-        }
-        self.0.members.set(members);
+        self.0.members.insert(session);
     }
 
     pub fn remove_member(&self, session: &Session) {
-        let mut members = self.0.members.snapshot();
-        members.retain(|member| member != session);
-        self.0.members.set(members);
+        self.0.members.remove(session);
     }
 
     pub fn enqueue_others(&self, out: impl Into<Arc<Output>>, sender: &Session) {

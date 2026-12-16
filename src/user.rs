@@ -16,6 +16,7 @@ use argon2::Argon2;
 use argon2::password_hash::rand_core::OsRng;
 use argon2::password_hash::{self, PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
 use im::Vector;
+use parking_lot::Mutex;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::sync::atomic::{AtomicI32, AtomicI64, AtomicUsize, Ordering};
@@ -111,15 +112,11 @@ impl User {
     }
 
     pub fn add_session(&self, session: Session) {
-        let mut sessions = self.0.sessions.snapshot();
-        sessions.insert(session);
-        self.0.sessions.set(sessions);
+        self.0.sessions.insert(session);
     }
 
     pub fn remove_session(&self, session: &Session) {
-        let mut sessions = self.0.sessions.snapshot();
-        sessions.remove(session);
-        self.0.sessions.set(sessions);
+        self.0.sessions.remove(session);
     }
 
     // Get the password, which may be an empty one.
@@ -163,7 +160,7 @@ impl User {
     // Check if the user has been removed from the password file.
     pub fn removed(&self) -> bool {
         USER_MANAGER.update_all(); // Update user accounts.
-        !USERS.snapshot().contains(self)
+        !USERS.contains(self)
     }
 
     // Find the reserved name (if any) of this user which matches the given name.
@@ -181,11 +178,12 @@ pub struct UserManager(pub Arc<UserManagerInner>);
 #[derive(Debug)]
 pub struct UserManagerInner {
     pub last_update: AtomicI64, // When the password file read last was modified.
+    pub update_lock: Mutex<()>, // Held while the password file is read.
 }
 
 impl UserManager {
     pub fn new() -> Self {
-        UserManager(Arc::new(UserManagerInner { last_update: AtomicI64::new(0) }))
+        UserManager(Arc::new(UserManagerInner { last_update: AtomicI64::new(0), update_lock: Mutex::new(()) }))
     }
 
     pub fn get_user(&self, login: &str) -> Option<User> {
@@ -198,14 +196,12 @@ impl UserManager {
             // sessions still refer to the same user.
             let u = match REMOVED.snapshot().iter().find(|u| u.username() == login) {
                 Some(u) => {
-                    REMOVED.set(REMOVED.snapshot().into_iter().filter(|other| other != u).collect());
+                    REMOVED.remove(u);
                     u.clone()
                 }
                 None => User::new(login, pass, names, defblurb, p),
             };
-            let mut users = USERS.snapshot();
-            users.push_back(u.clone());
-            USERS.set(users);
+            USERS.push_back(u.clone());
             u
         });
         u.set_password(pass.map(Text::new));
@@ -217,6 +213,10 @@ impl UserManager {
 
     // Update all user entries from password file.
     pub fn update_all(&self) {
+        // Serialize passwd reloads, so that two of them can't both see a stale
+        // modification time and both add the same users.
+        let _reload_guard = self.0.update_lock.lock();
+
         // Skip update if password file is unchanged.
         let mtime = fs::metadata("passwd").map_or(0, |st| st.mtime());
         if mtime != 0 && mtime == self.0.last_update.load(Ordering::Relaxed) {
@@ -245,12 +245,9 @@ impl UserManager {
             found.extend(self.get_user("guest"));
 
             // Remove any users no longer in the password file.
-            let (users, gone): (Vec<User>, Vec<User>) = USERS.snapshot().into_iter().partition(|u| found.contains(u));
-            USERS.set(users.into_iter().collect());
-            for g in gone {
-                let mut removed = REMOVED.snapshot();
-                removed.push_back(g.clone());
-                REMOVED.set(removed);
+            for g in USERS.snapshot().iter().filter(|u| !found.contains(u)) {
+                REMOVED.push_back(g.clone());
+                USERS.remove(g);
 
                 // Close any detached sessions, which could never be reattached.  (Not immediately, since sessions may
                 // be in use by the caller.)

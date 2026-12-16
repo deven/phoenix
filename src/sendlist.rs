@@ -88,15 +88,11 @@ impl Sendlist {
 
     // Add a session, after the others, unless already there.
     pub fn add_session(&self, session: Session) {
-        let mut sessions = self.0.sessions.snapshot();
-        sessions.add(session);
-        self.0.sessions.set(sessions);
+        self.0.sessions.insert(session);
     }
 
     pub fn remove_session(&self, session: &Session) {
-        let mut sessions = self.0.sessions.snapshot();
-        sessions.retain(|s| s != session);
-        self.0.sessions.set(sessions);
+        self.0.sessions.remove(session);
     }
 
     pub fn set_discussions(&self, value: Vector<Discussion>) {
@@ -105,15 +101,11 @@ impl Sendlist {
 
     // Add a discussion, after the others, unless already there.
     pub fn add_discussion(&self, discussion: Discussion) {
-        let mut discussions = self.0.discussions.snapshot();
-        discussions.add(discussion);
-        self.0.discussions.set(discussions);
+        self.0.discussions.insert(discussion);
     }
 
     pub fn remove_discussion(&self, discussion: &Discussion) {
-        let mut discussions = self.0.discussions.snapshot();
-        discussions.retain(|d| d != discussion);
-        self.0.discussions.set(discussions);
+        self.0.discussions.remove(discussion);
     }
 
     pub fn new(sender: &Session, typed: &str, multi: bool, do_sessions: bool, do_discussions: bool) -> Self {
