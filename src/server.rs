@@ -121,6 +121,9 @@ pub struct ServerInner {
     pub server_start_uptime: i64,                              // system uptime when server started
 }
 
+// Time to wait before accepting connections again, after an error.
+const ACCEPT_RETRY_TIME: Duration = Duration::from_secs(1);
+
 // Time between the final warning and the shutdown or restart.
 const FINAL_WARNING_TIME: Duration = Duration::from_secs(2);
 
@@ -394,16 +397,34 @@ impl Server {
         let mut sigquit = handle_signal(SignalKind::quit())?;
         let mut sigterm = handle_signal(SignalKind::terminate())?;
 
+        let mut accept_error = None; // error from accepting the last connection, if any
+        let mut accept_at = None; // when to accept connections again, after an error
+
         // Main loop.
         loop {
             self.check_shutdown().await?;
             tokio::select! {
-                result = listener.accept() => {
+                result = listener.accept(), if accept_at.is_none() => match result {
                     // Accept pending telnet connection.
-                    if let Ok((stream, _)) = result {
+                    Ok((stream, _)) => {
+                        accept_error = None;
                         self.open_telnet(stream);
                     }
-                }
+
+                    // The client has gone already.
+                    Err(e) if matches!(e.kind(), ErrorKind::ConnectionAborted | ErrorKind::ConnectionReset | ErrorKind::Interrupted) => {}
+
+                    // The connection is still pending, so trying again at once would fail again at once, e.g. when there
+                    // are too many open files.  Wait a while first, and only report the error once.
+                    Err(e) => {
+                        if accept_error != Some(e.raw_os_error()) {
+                            warn(&e, format_args!("Server::run(): accept()"));
+                            accept_error = Some(e.raw_os_error());
+                        }
+                        accept_at = Some(Instant::now() + ACCEPT_RETRY_TIME);
+                    }
+                },
+                () = sleep_until(accept_at.unwrap_or_else(Instant::now)), if accept_at.is_some() => accept_at = None,
                 Some(msg) = rx.recv() => self.handle(msg)?,
                 () = self.0.ready.notified() => {}
                 _ = sigquit.recv() => self.signal(SignalKind::quit()),
