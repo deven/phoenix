@@ -12,13 +12,12 @@
 #![allow(non_upper_case_globals)]
 
 use crate::constants::*;
-use crate::event::{CloseTimeoutEvent, Event, EventType, LoginTimeoutEvent};
 use crate::fd::{FD, FDType, Select};
 use crate::fdtable::FDTABLE;
 use crate::name::Name;
 use crate::outbuf::OutputBuffer;
 use crate::output::OutputType;
-use crate::phoenix::{EVENTS, SERVER, SHUTDOWN, VERSION, log, warn};
+use crate::phoenix::{RESTARTING, SERVER, SHUTDOWN_HANDLE, VERSION, log, warn};
 use crate::sendlist::Sendlist;
 use crate::session::Session;
 use crate::string::{isalpha, islower, isupper, length};
@@ -30,7 +29,10 @@ use std::fmt;
 use std::io::{self, ErrorKind};
 use std::os::fd::{AsRawFd, RawFd};
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::net::TcpStream;
+use tokio::task::AbortHandle;
+use tokio::time::sleep;
 
 // Telnet commands.
 pub const TelnetSubnegotiationEnd: char = '\u{f0}';
@@ -94,8 +96,8 @@ pub struct Telnet {
     pub naws_width: AtomicCell<i32>,                        // NAWS negotiated screen width
     pub naws_height: AtomicCell<i32>,                       // NAWS negotiated screen height
     pub session: Mutex<Option<Arc<Session>>>,               // link to session object
-    pub login_timeout: Mutex<Option<Arc<dyn Event>>>,       // login timeout event
-    pub close_timeout: Mutex<Option<Arc<dyn Event>>>,       // close timeout event
+    pub login_timeout: Mutex<Option<AbortHandle>>,          // login timeout task
+    pub close_timeout: Mutex<Option<AbortHandle>>,          // close timeout task
     pub data: Mutex<Vec<char>>,                             // input data (allocated block)
     pub free: AtomicCell<usize>,                            // start of free area of allocated block
     pub point: AtomicCell<usize>,                           // current point location
@@ -131,8 +133,8 @@ pub struct Telnet {
 }
 
 impl Telnet {
-    pub const LOGIN_TIMEOUT_TIME: i64 = 60; // login timeout (seconds)
-    pub const CLOSE_TIMEOUT_TIME: i64 = 10; // close timeout (seconds)
+    pub const LOGIN_TIMEOUT_TIME: Duration = Duration::from_secs(60); // login timeout
+    pub const CLOSE_TIMEOUT_TIME: Duration = Duration::from_secs(10); // close timeout
     pub const BUF_SIZE: usize = 32768; // size of input buffer
     pub const INPUT_SIZE: usize = 1024; // default size of input line buffer
     pub const DEFAULT_WIDTH: i32 = 80; // XXX Hardcoded default screen width
@@ -459,8 +461,8 @@ impl Telnet {
         }
 
         // Warn if about to shut down or restart!
-        if let Some(shutdown) = SHUTDOWN.lock().as_ref() {
-            if shutdown.event_type() == EventType::Restart {
+        if SHUTDOWN_HANDLE.lock().is_some() {
+            if RESTARTING.load() {
                 self.output("*** This server is about to restart! ***\n\n");
             } else {
                 self.output("*** This server is about to shut down! ***\n\n");
@@ -767,7 +769,7 @@ impl Telnet {
         for timeout in [&self.login_timeout, &self.close_timeout] {
             let timeout = timeout.lock().take();
             if let Some(timeout) = timeout {
-                EVENTS.dequeue(&timeout);
+                timeout.abort();
             }
         }
 
@@ -797,15 +799,30 @@ impl Telnet {
 
     // Reset login timeout.
     pub fn reset_login_timeout(self: &Arc<Self>) {
-        let login_timeout = self.login_timeout.lock().clone();
+        // Cancel the existing login timeout, if any.
+        let login_timeout = self.login_timeout.lock().take();
         if let Some(login_timeout) = login_timeout {
-            login_timeout.set_rel_time(Self::LOGIN_TIMEOUT_TIME);
-            EVENTS.requeue(&login_timeout);
-        } else {
-            let login_timeout: Arc<dyn Event> = LoginTimeoutEvent::new(self, Self::LOGIN_TIMEOUT_TIME);
-            *self.login_timeout.lock() = Some(login_timeout.clone());
-            EVENTS.enqueue(login_timeout);
+            login_timeout.abort();
         }
+
+        // The telnet reference is weak, since the connection refers to its
+        // login timeout task; if the connection is gone, there is nothing to do.
+        let telnet = Arc::downgrade(self);
+        let handle = tokio::spawn(async move {
+            sleep(Self::LOGIN_TIMEOUT_TIME).await;
+
+            let _server = SERVER.lock();
+            let id = tokio::task::id();
+            if let Some(telnet) = telnet.upgrade()
+                && telnet.login_timeout.lock().as_ref().is_some_and(|handle| handle.id() == id)
+            {
+                telnet.output("\nLogin timed out!\n");
+                telnet.close(true);
+            }
+            FDTABLE.notify();
+        });
+
+        *self.login_timeout.lock() = Some(handle.abort_handle());
     }
 
     // Login sequence is finished.
@@ -813,7 +830,7 @@ impl Telnet {
         self.close_on_eof.store(false);
         let login_timeout = self.login_timeout.lock().take();
         if let Some(login_timeout) = login_timeout {
-            EVENTS.dequeue(&login_timeout);
+            login_timeout.abort();
         }
     }
 
@@ -2230,9 +2247,22 @@ impl Telnet {
         // If closing, only TIMING-MARK replies are still awaited.  Don't wait
         // for them forever, since raw TCP clients never reply.
         if self.closing.load() && self.close_timeout.lock().is_none() {
-            let close_timeout: Arc<dyn Event> = CloseTimeoutEvent::new(self, Self::CLOSE_TIMEOUT_TIME);
-            *self.close_timeout.lock() = Some(close_timeout.clone());
-            EVENTS.enqueue(close_timeout);
+            // (The telnet reference is weak here too.)
+            let telnet = Arc::downgrade(self);
+            let handle = tokio::spawn(async move {
+                sleep(Self::CLOSE_TIMEOUT_TIME).await;
+
+                let _server = SERVER.lock();
+                let id = tokio::task::id();
+                if let Some(telnet) = telnet.upgrade()
+                    && telnet.close_timeout.lock().as_ref().is_some_and(|handle| handle.id() == id)
+                {
+                    *telnet.close_timeout.lock() = None;
+                    telnet.closed(); // Stop waiting for TIMING-MARK replies.
+                    FDTABLE.notify();
+                }
+            });
+            *self.close_timeout.lock() = Some(handle.abort_handle());
         }
 
         // We are NOT going to do the Go Ahead thing, it isn't worth the problems.

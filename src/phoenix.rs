@@ -7,8 +7,6 @@
 // SPDX-License-Identifier: MIT
 //
 
-use crate::event::{Event, ShutdownEvent};
-use crate::eventqueue::EventQueue;
 use crate::fdtable::FDTABLE;
 use crate::listen::Listen;
 use crate::session::Session;
@@ -22,9 +20,12 @@ use std::fmt;
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, ErrorKind, Write};
 use std::os::unix::fs::{DirBuilderExt, symlink};
-use std::process::exit;
-use std::sync::Arc;
+use std::os::unix::process::CommandExt;
+use std::process::{Command, exit};
+use std::time::Duration;
 use tokio::signal::unix::{Signal, SignalKind, signal};
+use tokio::task::AbortHandle;
+use tokio::time::sleep;
 
 // Version of the server.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -61,8 +62,8 @@ const fn parse_port(port: &str) -> i32 {
 }
 
 // Global variables.
-pub static EVENTS: EventQueue = EventQueue::new(); // Server event queue.
-pub static SHUTDOWN: Mutex<Option<Arc<dyn Event>>> = Mutex::new(None); // Pointer to Shutdown event, if any.
+pub static SHUTDOWN_HANDLE: Mutex<Option<AbortHandle>> = Mutex::new(None); // Handle of shutdown or restart task, if any.
+pub static RESTARTING: AtomicCell<bool> = AtomicCell::new(false); // Is the server restarting, not shutting down?
 static LOGFILE: Mutex<Option<File>> = Mutex::new(None); // log file
 pub static SERVER_START_TIME: AtomicCell<i64> = AtomicCell::new(0); // time server started
 pub static SERVER_START_UPTIME: AtomicCell<i32> = AtomicCell::new(0); // system uptime when server started
@@ -73,7 +74,9 @@ pub static SERVER_DEBUG: AtomicCell<bool> = AtomicCell::new(false); // server ru
 // output on a connection, a timed event or a signal) is handled completely
 // before the next one.  Events are handled by separate tasks here, possibly
 // on different threads, so every task holds this lock while it handles an
-// event, to keep that guarantee.
+// event, to keep that guarantee.  Timed events are tasks which sleep until
+// the event is due.  A task which is aborted while it waits for this lock
+// still runs when it gets the lock, so it must check that it is still wanted.
 pub static SERVER: Mutex<()> = Mutex::new(());
 
 // XXX Should logfile use non-blocking code instead?
@@ -159,15 +162,130 @@ pub fn crash(args: fmt::Arguments) -> ! {
     std::process::abort();
 }
 
+// Time between the final warning and the shutdown or restart.
+const FINAL_WARNING_TIME: Duration = Duration::from_secs(3);
+
+// Schedule a server restart, immediately if no time is given.
+pub fn schedule_restart(who: &str, seconds: Option<i64>) {
+    schedule_shutdown_or_restart(who, seconds, true);
+}
+
+// Schedule a server shutdown, immediately if no time is given.
+pub fn schedule_shutdown(who: &str, seconds: Option<i64>) {
+    schedule_shutdown_or_restart(who, seconds, false);
+}
+
+// Cancel a server shutdown or restart, return true if it was a restart.
+pub fn cancel_shutdown() -> Option<bool> {
+    let restarting = RESTARTING.load();
+    let handle = SHUTDOWN_HANDLE.lock().take()?;
+
+    handle.abort();
+    Some(restarting)
+}
+
+// Schedule a server shutdown or restart, immediately if no time is given.
+pub fn schedule_shutdown_or_restart(who: &str, seconds: Option<i64>, restart: bool) {
+    // Cancel any existing shutdown.
+    cancel_shutdown();
+
+    RESTARTING.store(restart);
+
+    match seconds {
+        Some(seconds) => shutdown_warning(who, seconds, restart),
+        None => {
+            if restart {
+                log!("Immediate restart requested by {who}.");
+            } else {
+                log!("Immediate shutdown requested by {who}.");
+            }
+            final_warning(restart);
+        }
+    }
+
+    let handle = tokio::spawn(async move {
+        if let Some(seconds) = seconds {
+            sleep(Duration::from_secs(u64::try_from(seconds).unwrap_or(0))).await;
+
+            let _server = SERVER.lock();
+            if !shutdown_scheduled() {
+                return;
+            }
+            final_warning(restart);
+        }
+
+        sleep(FINAL_WARNING_TIME).await;
+
+        let _server = SERVER.lock();
+        if !shutdown_scheduled() {
+            return;
+        }
+        perform_shutdown_or_restart(restart);
+    });
+
+    *SHUTDOWN_HANDLE.lock() = Some(handle.abort_handle());
+}
+
+// Is the current task still the scheduled shutdown or restart task?
+fn shutdown_scheduled() -> bool {
+    let id = tokio::task::id();
+    SHUTDOWN_HANDLE.lock().as_ref().is_some_and(|handle| handle.id() == id)
+}
+
+// Warn of a scheduled shutdown or restart.
+fn shutdown_warning(by: &str, when: i64, restart: bool) {
+    if restart {
+        log!("Restart requested by {by} in {when} seconds.");
+        Session::announce(format_args!("\x07>>> This server will restart in {when} seconds... <<<\n\x07"));
+    } else {
+        log!("Shutdown requested by {by} in {when} seconds.");
+        Session::announce(format_args!("\x07>>> This server will shutdown in {when} seconds... <<<\n\x07"));
+    }
+}
+
+// Give the final warning of a shutdown or restart.
+fn final_warning(restart: bool) {
+    if restart {
+        log!("Final restart warning.");
+        Session::announce(format_args!("\x07>>> Server restarting NOW!  Goodbye. <<<\n\x07"));
+    } else {
+        log!("Final shutdown warning.");
+        Session::announce(format_args!("\x07>>> Server shutting down NOW!  Goodbye. <<<\n\x07"));
+    }
+}
+
+// Perform a server shutdown or restart.
+pub fn perform_shutdown_or_restart(restart: bool) -> ! {
+    if restart { restart_server() } else { shutdown_server() }
+}
+
+pub fn shutdown_server() -> ! {
+    log!("Server down.");
+    close_log();
+    exit(0);
+}
+
+pub fn restart_server() -> ! {
+    log!("Restarting server.");
+    FDTABLE.close_all(); // (The log file will be closed by exec().)
+
+    // Restart server with the same port and debug mode.
+    let mut command = Command::new(SERVER_PATH);
+    if SERVER_DEBUG.load() {
+        command.arg("--debug");
+    }
+    command.arg("--port").arg(SERVER_PORT.load().to_string());
+    let err = command.exec();
+    error(&err, format_args!("{SERVER_PATH}"));
+}
+
 // received SIGQUIT or SIGTERM
 pub fn quit(sig: i32) {
-    if SHUTDOWN.lock().is_some() {
+    if SHUTDOWN_HANDLE.lock().is_some() {
         log!("Additional shutdown signal {sig} received.");
     } else {
         let signal = format!("signal {sig}");
-        let event: Arc<dyn Event> = ShutdownEvent::new(&signal, 5);
-        *SHUTDOWN.lock() = Some(event.clone());
-        EVENTS.enqueue(event);
+        schedule_shutdown(&signal, Some(5));
     }
 }
 
@@ -252,13 +370,12 @@ pub fn run() -> ! {
 
         // Main loop.
         loop {
-            let timeout = {
+            {
                 let _server = SERVER.lock();
                 Session::check_shutdown();
-                EVENTS.execute()
-            };
+            }
             tokio::select! {
-                () = FDTABLE.select(timeout) => {}
+                () = FDTABLE.select() => {}
                 _ = sigquit.recv() => {
                     let _server = SERVER.lock();
                     quit(SignalKind::quit().as_raw_value());

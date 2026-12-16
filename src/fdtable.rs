@@ -14,7 +14,6 @@ use parking_lot::Mutex;
 use std::collections::BTreeMap;
 use std::os::fd::RawFd;
 use std::sync::Arc;
-use std::time::Duration;
 use tokio::net::TcpStream;
 use tokio::sync::Notify;
 
@@ -76,23 +75,18 @@ impl FDTable {
         }
     }
 
-    // Wait for I/O to be handled on any connection, with specified timeout.
-    pub async fn select(&self, timeout: Option<Duration>) {
+    // Wait for an event to be handled, such as I/O on any connection.
+    pub async fn select(&self) {
         // Start handling I/O for any new file descriptors.
         let unselected = std::mem::take(&mut *self.unselected.lock());
         for fd in unselected {
             fd.spawn();
         }
 
-        match timeout {
-            Some(timeout) => {
-                let _ = tokio::time::timeout(timeout, self.ready.notified()).await;
-            }
-            None => self.ready.notified().await,
-        }
+        self.ready.notified().await;
     }
 
-    // Note that I/O has been handled on a connection.
+    // Note that an event has been handled, such as I/O on a connection.
     pub fn notify(&self) {
         self.ready.notify_one();
     }

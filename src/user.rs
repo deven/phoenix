@@ -7,8 +7,6 @@
 // SPDX-License-Identifier: MIT
 //
 
-use crate::event::RemovedUserEvent;
-use crate::phoenix::EVENTS;
 use crate::session::Session;
 use crate::string::{atoi, from_latin1, isspace, latin1};
 use crate::timestamp::Timestamp;
@@ -137,7 +135,7 @@ impl User {
                 // Close any detached sessions, which could never be reattached.
                 // (Not immediately, since sessions may be in use by the caller.)
                 for s in g.sessions.lock().iter().filter(|s| s.telnet().is_none()) {
-                    EVENTS.enqueue(RemovedUserEvent::new(s));
+                    s.removed_user_event();
                 }
                 REMOVED.lock().push(g);
             }

@@ -9,12 +9,15 @@
 
 use crate::constants::*;
 use crate::discussion::Discussion;
-use crate::event::{Event, EventType, RestartEvent, ShutdownEvent};
+use crate::fdtable::FDTABLE;
 use crate::name::Name;
 use crate::outbuf::OutputBuffer;
 use crate::output::*;
 use crate::outstr::OutputStream;
-use crate::phoenix::{EVENTS, SERVER_START_TIME, SERVER_START_UPTIME, SHUTDOWN, VERSION, getword, log, match_, system_uptime, trim};
+use crate::phoenix::{
+    RESTARTING, SERVER, SERVER_START_TIME, SERVER_START_UPTIME, SHUTDOWN_HANDLE, VERSION, cancel_shutdown, getword, log, match_, restart_server,
+    schedule_restart, schedule_shutdown, shutdown_server, system_uptime, trim,
+};
 use crate::sendlist::{Sendlist, parse_sendlist};
 use crate::set::Set;
 use crate::string::{atoi, isalpha, isdigit, isspace, length};
@@ -203,6 +206,24 @@ impl Session {
     // Get the current name object.  (Only valid once the blurb has been set.)
     pub fn name_obj(&self) -> Arc<Name> {
         self.name_obj.lock().clone().expect("session has no name object")
+    }
+
+    // Close a detached session if its user has been removed from the password
+    // file, since it could never be reattached.  (This is done after the current
+    // event has been handled.  Check again, in case the user was restored in the
+    // meantime.)
+    pub fn removed_user_event(self: &Arc<Self>) {
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else { return };
+        let session = self.clone();
+        runtime.spawn(async move {
+            let _server = SERVER.lock();
+            if session.signed_on.load() && session.telnet().is_none() && session.user().is_some_and(|user| user.removed()) {
+                let who = session.name_user();
+                log!("Closing detached session {who}; account removed.");
+                session.close(true);
+            }
+            FDTABLE.notify();
+        });
     }
 
     // Close session.
@@ -1172,46 +1193,27 @@ impl Session {
         let name = self.name_blurb();
 
         if args == "!" {
-            let shutdown = SHUTDOWN.lock().clone();
-            if let Some(shutdown) = shutdown {
-                EVENTS.dequeue(&shutdown);
-            }
             Self::announce(format_args!("*** {name} has restarted Phoenix! ***\n"));
-            let event: Arc<dyn Event> = RestartEvent::immediate(&who);
-            *SHUTDOWN.lock() = Some(event.clone());
-            EVENTS.enqueue(event);
+            schedule_restart(&who, None);
         } else if match_(&mut args, "cancel", 0) {
-            let shutdown = SHUTDOWN.lock().clone();
-            if let Some(shutdown) = shutdown {
-                match shutdown.event_type() {
-                    EventType::Shutdown => {
-                        log!("Shutdown cancelled by {who}.");
-                        Self::announce(format_args!("*** {name} has cancelled the server shutdown. ***\n"));
-                    }
-                    EventType::Restart => {
-                        log!("Restart cancelled by {who}.");
-                        Self::announce(format_args!("*** {name} has cancelled the server restart. ***\n"));
-                    }
-                    _ => {} // Should never get here!
+            match cancel_shutdown() {
+                Some(false) => {
+                    log!("Shutdown cancelled by {who}.");
+                    Self::announce(format_args!("*** {name} has cancelled the server shutdown. ***\n"));
                 }
-                EVENTS.dequeue(&shutdown);
-                *SHUTDOWN.lock() = None;
-            } else {
-                self.output("The server was not about to shut down.\n");
+                Some(true) => {
+                    log!("Restart cancelled by {who}.");
+                    Self::announce(format_args!("*** {name} has cancelled the server restart. ***\n"));
+                }
+                None => self.output("The server was not about to shut down.\n"),
             }
         } else {
             let Some(seconds) = Self::parse_seconds(args) else {
                 self.output("Usage: !restart [<seconds>|!|cancel]\n");
                 return;
             };
-            let shutdown = SHUTDOWN.lock().clone();
-            if let Some(shutdown) = shutdown {
-                EVENTS.dequeue(&shutdown);
-            }
             Self::announce(format_args!("*** {name} has restarted Phoenix! ***\n"));
-            let event: Arc<dyn Event> = RestartEvent::new(&who, seconds);
-            *SHUTDOWN.lock() = Some(event.clone());
-            EVENTS.enqueue(event);
+            schedule_restart(&who, Some(seconds));
         }
     }
 
@@ -1222,46 +1224,27 @@ impl Session {
         let name = self.name_blurb();
 
         if args == "!" {
-            let shutdown = SHUTDOWN.lock().clone();
-            if let Some(shutdown) = shutdown {
-                EVENTS.dequeue(&shutdown);
-            }
             Self::announce(format_args!("*** {name} has shut down Phoenix! ***\n"));
-            let event: Arc<dyn Event> = ShutdownEvent::immediate(&who);
-            *SHUTDOWN.lock() = Some(event.clone());
-            EVENTS.enqueue(event);
+            schedule_shutdown(&who, None);
         } else if match_(&mut args, "cancel", 0) {
-            let shutdown = SHUTDOWN.lock().clone();
-            if let Some(shutdown) = shutdown {
-                match shutdown.event_type() {
-                    EventType::Shutdown => {
-                        log!("Shutdown cancelled by {who}.");
-                        Self::announce(format_args!("*** {name} has cancelled the server shutdown. ***\n"));
-                    }
-                    EventType::Restart => {
-                        log!("Restart cancelled by {who}.");
-                        Self::announce(format_args!("*** {name} has cancelled the server restart. ***\n"));
-                    }
-                    _ => {} // Should never get here!
+            match cancel_shutdown() {
+                Some(false) => {
+                    log!("Shutdown cancelled by {who}.");
+                    Self::announce(format_args!("*** {name} has cancelled the server shutdown. ***\n"));
                 }
-                EVENTS.dequeue(&shutdown);
-                *SHUTDOWN.lock() = None;
-            } else {
-                self.output("The server was not about to shut down.\n");
+                Some(true) => {
+                    log!("Restart cancelled by {who}.");
+                    Self::announce(format_args!("*** {name} has cancelled the server restart. ***\n"));
+                }
+                None => self.output("The server was not about to shut down.\n"),
             }
         } else {
             let Some(seconds) = Self::parse_seconds(args) else {
                 self.output("Usage: !down [<seconds>|!|cancel]\n");
                 return;
             };
-            let shutdown = SHUTDOWN.lock().clone();
-            if let Some(shutdown) = shutdown {
-                EVENTS.dequeue(&shutdown);
-            }
             Self::announce(format_args!("*** {name} has shut down Phoenix! ***\n"));
-            let event: Arc<dyn Event> = ShutdownEvent::new(&who, seconds);
-            *SHUTDOWN.lock() = Some(event.clone());
-            EVENTS.enqueue(event);
+            schedule_shutdown(&who, Some(seconds));
         }
     }
 
@@ -3171,18 +3154,13 @@ impl Session {
             return;
         }
 
-        let shutdown = SHUTDOWN.lock().clone();
-        if let Some(shutdown) = shutdown {
-            match shutdown.event_type() {
-                EventType::Shutdown => {
-                    log!("All connections closed, shutting down.");
-                    ShutdownEvent::shutdown_server();
-                }
-                EventType::Restart => {
-                    log!("All connections closed, restarting.");
-                    RestartEvent::restart_server();
-                }
-                _ => {} // Should never get here!
+        if SHUTDOWN_HANDLE.lock().is_some() {
+            if RESTARTING.load() {
+                log!("All connections closed, restarting.");
+                restart_server();
+            } else {
+                log!("All connections closed, shutting down.");
+                shutdown_server();
             }
         }
     }
