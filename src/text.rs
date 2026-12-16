@@ -7,21 +7,28 @@
 // SPDX-License-Identifier: MIT
 //
 
+//#![no_std]
+
+extern crate alloc;
+
+use alloc::borrow::Cow;
+use alloc::boxed::Box;
+use alloc::string::String;
+use alloc::sync::Arc;
+use alloc::vec::Vec;
 use bytes::{Bytes, BytesMut};
 use bytestring::ByteString;
-use std::borrow::{Borrow, Cow};
-use std::cmp::Ordering;
-use std::convert::Infallible;
-use std::ffi::OsStr;
-use std::fmt;
-use std::hash::{Hash, Hasher};
-use std::iter::FusedIterator;
-use std::ops::{Add, AddAssign, Deref, Index, Range};
+use core::borrow::Borrow;
+use core::cmp::Ordering;
+use core::convert::Infallible;
+use core::fmt;
+use core::hash::{Hash, Hasher};
+use core::iter::FusedIterator;
+use core::ops::{Add, AddAssign, Deref, Index, Range};
+use core::slice::SliceIndex;
+use core::str::{FromStr, Utf8Error};
+use std::ffi::OsStr; // (These two are all that needs "std".)
 use std::path::Path;
-use std::slice::SliceIndex;
-use std::str::FromStr;
-use std::str::Utf8Error;
-use std::sync::Arc;
 use unicase::UniCase;
 
 /// A case-insensitive, reference-counted string type.
@@ -56,23 +63,27 @@ impl Text {
     }
 
     /// Creates a `Text` from a `ByteString`, sharing its buffer.
+    #[inline]
     pub fn from_bytestring(bytestring: ByteString) -> Self {
         Self(UniCase::new(bytestring))
     }
 
     /// Creates a `Text` from a `ByteString` which is known not to be ASCII
     /// only, where a constant is wanted.
+    #[inline]
     pub const fn from_bytestring_unicode(bytestring: ByteString) -> Self {
         Self(UniCase::unicode(bytestring))
     }
 
     /// Creates a `Text` from a `ByteString` which is known to be ASCII only,
     /// where a constant is wanted.
+    #[inline]
     pub const fn from_bytestring_ascii(bytestring: ByteString) -> Self {
         Self(UniCase::ascii(bytestring))
     }
 
     /// Creates a `Text` from a string constant, without copying it.
+    #[inline]
     pub fn from_static(src: &'static str) -> Self {
         Self(UniCase::new(ByteString::from_static(src)))
     }
@@ -91,22 +102,6 @@ impl Text {
         Self(UniCase::ascii(ByteString::from_static(src)))
     }
 
-    /// Creates a `Text` from an existing `Arc<str>`, sharing it.
-    pub fn from_arc(arc: Arc<str>) -> Self {
-        // Small newtype so the owner satisfies AsRef<[u8]>
-        struct ArcStrOwner(Arc<str>);
-
-        impl AsRef<[u8]> for ArcStrOwner {
-            fn as_ref(&self) -> &[u8] {
-                self.0.as_bytes()
-            }
-        }
-
-        let bytes = Bytes::from_owner(ArcStrOwner(arc));
-        // SAFETY: the bytes are those of a str, which is valid UTF-8.
-        Self::from_bytestring(unsafe { ByteString::from_bytes_unchecked(bytes) })
-    }
-
     /// Returns part of this text as a `Text` of its own, which shares the
     /// buffer of this one; nothing is copied.
     ///
@@ -122,34 +117,40 @@ impl Text {
     /// Turns a part of this text, borrowed from it, into a `Text` of its own
     /// which shares the buffer of this one.  (It panics if the string isn't
     /// part of this text.)
+    #[inline]
     pub fn slice_ref(&self, subset: &str) -> Self {
         Self(UniCase::new(self.0.slice_ref(subset)))
     }
 
     /// Returns the start of this text, as `slice()` does.
+    #[inline]
     pub fn slice_to(&self, end: usize) -> Self {
         self.slice(0..end)
     }
 
     /// Returns the end of this text, as `slice()` does.
+    #[inline]
     pub fn slice_from(&self, start: usize) -> Self {
         self.slice(start..self.len())
     }
 
     /// Returns part of this text as `slice()` does, or `None` if the range
     /// is out of bounds or doesn't fall between characters.
+    #[inline]
     pub fn get_text(&self, range: Range<usize>) -> Option<Self> {
         self.get(range).map(|part| self.slice_ref(part))
     }
 
     /// Splits this text as `split()` does, into parts which are each a
     /// `Text` sharing the buffer of this one.
+    #[inline]
     pub fn split_text<'a, 'p>(&'a self, pat: impl TextPattern<'p>) -> impl DoubleEndedIterator<Item = Text> + 'a {
         self.split(pat).map(move |part| self.slice_ref(part))
     }
 
     /// Splits this text into lines as `lines()` does, each a `Text` sharing
     /// the buffer of this one.
+    #[inline]
     pub fn lines_text(&self) -> impl DoubleEndedIterator<Item = Text> + '_ {
         self.lines().map(move |line| self.slice_ref(line))
     }
@@ -157,11 +158,13 @@ impl Text {
     /// Replaces all matches of a pattern, ignoring case.  (This is what
     /// `replace()` does; the name is for code written for the `Text` whose
     /// `replace()` matched case exactly.)
+    #[inline]
     pub fn replace_ignore_case(&self, from: &str, to: &str) -> Self {
         self.replace(from, to)
     }
 
     /// Returns the underlying string slice with original casing.
+    #[inline]
     pub fn as_str(&self) -> &str {
         self.0.as_ref()
     }
@@ -194,21 +197,25 @@ impl Text {
     }
 
     /// Returns the underlying `ByteString`.
+    #[inline]
     pub fn as_bytestring(&self) -> &ByteString {
         &self.0
     }
 
     /// Extracts the underlying `ByteString`, consuming the `Text`.
+    #[inline]
     pub fn into_bytestring(self) -> ByteString {
         self.0.into_inner()
     }
 
     /// Returns the underlying `Bytes`.
+    #[inline]
     pub fn as_bytes(&self) -> &Bytes {
         self.as_bytestring().as_bytes()
     }
 
     /// Extracts the underlying `Bytes`, consuming the `Text`.
+    #[inline]
     pub fn into_bytes(self) -> Bytes {
         self.into_bytestring().into_bytes()
     }
@@ -216,6 +223,7 @@ impl Text {
 
 // Default implementation
 impl Default for Text {
+    #[inline]
     fn default() -> Self {
         EMPTY_TEXT
     }
@@ -227,6 +235,7 @@ impl Default for Text {
 impl Deref for Text {
     type Target = TextStr;
 
+    #[inline]
     fn deref(&self) -> &Self::Target {
         TextStr::new(self.as_str())
     }
@@ -250,36 +259,42 @@ impl fmt::Display for Text {
 
 // AsRef implementations
 impl AsRef<str> for Text {
+    #[inline]
     fn as_ref(&self) -> &str {
         self.as_str()
     }
 }
 
 impl AsRef<[u8]> for Text {
+    #[inline]
     fn as_ref(&self) -> &[u8] {
         self.as_str().as_bytes()
     }
 }
 
 impl AsRef<ByteString> for Text {
+    #[inline]
     fn as_ref(&self) -> &ByteString {
         self.as_bytestring()
     }
 }
 
 impl AsRef<Bytes> for Text {
+    #[inline]
     fn as_ref(&self) -> &Bytes {
         self.as_bytes()
     }
 }
 
 impl AsRef<OsStr> for Text {
+    #[inline]
     fn as_ref(&self) -> &OsStr {
         self.as_str().as_ref()
     }
 }
 
 impl AsRef<Path> for Text {
+    #[inline]
     fn as_ref(&self) -> &Path {
         self.as_str().as_ref()
     }
@@ -290,12 +305,14 @@ impl AsRef<Path> for Text {
 // doesn't: a map keyed by Text could then be searched with a &str, and would
 // never find anything.
 impl Borrow<TextStr> for Text {
+    #[inline]
     fn borrow(&self) -> &TextStr {
         TextStr::new(self.as_str())
     }
 }
 
 impl AsRef<TextStr> for Text {
+    #[inline]
     fn as_ref(&self) -> &TextStr {
         TextStr::new(self.as_str())
     }
@@ -303,6 +320,7 @@ impl AsRef<TextStr> for Text {
 
 // PartialEq implementations - all case-insensitive
 impl PartialEq for Text {
+    #[inline]
     fn eq(&self, other: &Self) -> bool {
         self.0 == other.0
     }
@@ -310,6 +328,7 @@ impl PartialEq for Text {
 
 // Hash implementation - case-insensitive
 impl Hash for Text {
+    #[inline]
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.0.hash(state);
     }
@@ -330,24 +349,28 @@ fn cmp_text(left: &str, right: &str) -> Ordering {
 macro_rules! compare_as_text {
     ($($text:ty, $other:ty;)*) => {$(
         impl PartialEq<$other> for $text {
+            #[inline]
             fn eq(&self, other: &$other) -> bool {
                 eq_text(AsRef::<str>::as_ref(self), AsRef::<str>::as_ref(other))
             }
         }
 
         impl PartialEq<$text> for $other {
+            #[inline]
             fn eq(&self, other: &$text) -> bool {
                 eq_text(AsRef::<str>::as_ref(self), AsRef::<str>::as_ref(other))
             }
         }
 
         impl PartialOrd<$other> for $text {
+            #[inline]
             fn partial_cmp(&self, other: &$other) -> Option<Ordering> {
                 Some(cmp_text(AsRef::<str>::as_ref(self), AsRef::<str>::as_ref(other)))
             }
         }
 
         impl PartialOrd<$text> for $other {
+            #[inline]
             fn partial_cmp(&self, other: &$text) -> Option<Ordering> {
                 Some(cmp_text(AsRef::<str>::as_ref(self), AsRef::<str>::as_ref(other)))
             }
@@ -377,6 +400,7 @@ compare_as_text! {
 macro_rules! text_from {
     ($($from:ty),*) => {$(
         impl From<$from> for Text {
+            #[inline]
             fn from(s: $from) -> Self {
                 Text::new(AsRef::<str>::as_ref(&s))
             }
@@ -388,26 +412,41 @@ text_from!(&str, &mut str, &String, &TextStr);
 
 // These share the string given, or take it over, without copying it.
 impl From<ByteString> for Text {
+    #[inline]
     fn from(bytestring: ByteString) -> Self {
         Self::from_bytestring(bytestring)
     }
 }
 
 impl From<String> for Text {
+    #[inline]
     fn from(s: String) -> Self {
         Self::from_bytestring(ByteString::from(s))
     }
 }
 
 impl From<Box<str>> for Text {
+    #[inline]
     fn from(s: Box<str>) -> Self {
         Self::from_bytestring(ByteString::from(s))
     }
 }
 
+// Small newtype so the owner satisfies AsRef<[u8]>
+struct ArcStrOwner(Arc<str>);
+
+impl AsRef<[u8]> for ArcStrOwner {
+    #[inline]
+    fn as_ref(&self) -> &[u8] {
+        self.0.as_bytes()
+    }
+}
+
 impl From<Arc<str>> for Text {
     fn from(s: Arc<str>) -> Self {
-        Text::from_arc(s)
+        let bytes = Bytes::from_owner(ArcStrOwner(s));
+        // SAFETY: the bytes are those of a str, which is valid UTF-8.
+        Self::from_bytestring(unsafe { ByteString::from_bytes_unchecked(bytes) })
     }
 }
 
@@ -421,6 +460,7 @@ impl From<Cow<'_, str>> for Text {
 }
 
 impl From<&Text> for Text {
+    #[inline]
     fn from(text: &Text) -> Self {
         text.clone()
     }
@@ -430,6 +470,7 @@ impl From<&Text> for Text {
 impl TryFrom<Bytes> for Text {
     type Error = Utf8Error;
 
+    #[inline]
     fn try_from(bytes: Bytes) -> Result<Self, Self::Error> {
         Ok(Self::from_bytestring(ByteString::try_from(bytes)?))
     }
@@ -438,6 +479,7 @@ impl TryFrom<Bytes> for Text {
 impl TryFrom<BytesMut> for Text {
     type Error = Utf8Error;
 
+    #[inline]
     fn try_from(bytes: BytesMut) -> Result<Self, Self::Error> {
         Ok(Self::from_bytestring(ByteString::try_from(bytes)?))
     }
@@ -446,6 +488,7 @@ impl TryFrom<BytesMut> for Text {
 impl TryFrom<&[u8]> for Text {
     type Error = Utf8Error;
 
+    #[inline]
     fn try_from(bytes: &[u8]) -> Result<Self, Self::Error> {
         Ok(Self::from_bytestring(ByteString::try_from(bytes)?))
     }
@@ -454,6 +497,7 @@ impl TryFrom<&[u8]> for Text {
 impl TryFrom<Vec<u8>> for Text {
     type Error = Utf8Error;
 
+    #[inline]
     fn try_from(bytes: Vec<u8>) -> Result<Self, Self::Error> {
         Ok(Self::from_bytestring(ByteString::try_from(bytes)?))
     }
@@ -462,6 +506,7 @@ impl TryFrom<Vec<u8>> for Text {
 impl<const N: usize> TryFrom<[u8; N]> for Text {
     type Error = Utf8Error;
 
+    #[inline]
     fn try_from(bytes: [u8; N]) -> Result<Self, Self::Error> {
         Text::try_from(&bytes[..])
     }
@@ -470,12 +515,14 @@ impl<const N: usize> TryFrom<[u8; N]> for Text {
 impl<const N: usize> TryFrom<&[u8; N]> for Text {
     type Error = Utf8Error;
 
+    #[inline]
     fn try_from(bytes: &[u8; N]) -> Result<Self, Self::Error> {
         Text::try_from(&bytes[..])
     }
 }
 
 impl From<char> for Text {
+    #[inline]
     fn from(c: char) -> Self {
         Text::new(c.encode_utf8(&mut [0; 4]))
     }
@@ -484,6 +531,7 @@ impl From<char> for Text {
 impl FromStr for Text {
     type Err = Infallible;
 
+    #[inline]
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         Ok(Text::new(s))
     }
@@ -515,12 +563,14 @@ text_from_iter! {
 }
 
 impl FromIterator<char> for Text {
+    #[inline]
     fn from_iter<I: IntoIterator<Item = char>>(iter: I) -> Self {
         Text::from(iter.into_iter().collect::<String>())
     }
 }
 
 impl<'a> FromIterator<&'a char> for Text {
+    #[inline]
     fn from_iter<I: IntoIterator<Item = &'a char>>(iter: I) -> Self {
         Text::from(iter.into_iter().collect::<String>())
     }
@@ -528,66 +578,77 @@ impl<'a> FromIterator<&'a char> for Text {
 
 // Into conversions
 impl From<Text> for String {
+    #[inline]
     fn from(text: Text) -> Self {
         text.as_str().to_string()
     }
 }
 
 impl From<Text> for Arc<str> {
+    #[inline]
     fn from(text: Text) -> Self {
         Arc::from(text.as_str())
     }
 }
 
 impl From<Text> for ByteString {
+    #[inline]
     fn from(text: Text) -> Self {
         text.into_bytestring()
     }
 }
 
 impl From<Text> for Box<str> {
+    #[inline]
     fn from(text: Text) -> Self {
         Box::from(text.as_str())
     }
 }
 
 impl From<Text> for Cow<'_, str> {
+    #[inline]
     fn from(text: Text) -> Self {
         Cow::Owned(text.into())
     }
 }
 
 impl<'a> From<&'a Text> for Cow<'a, str> {
+    #[inline]
     fn from(text: &'a Text) -> Self {
         Cow::Borrowed(text.as_str())
     }
 }
 
 impl From<&Text> for String {
+    #[inline]
     fn from(text: &Text) -> Self {
         text.as_str().to_string()
     }
 }
 
 impl<'a> From<&'a TextStr> for Cow<'a, str> {
+    #[inline]
     fn from(text: &'a TextStr) -> Self {
         Cow::Borrowed(text.as_str())
     }
 }
 
 impl From<&TextStr> for String {
+    #[inline]
     fn from(text: &TextStr) -> Self {
         text.as_str().to_string()
     }
 }
 
 impl From<&TextStr> for Arc<str> {
+    #[inline]
     fn from(text: &TextStr) -> Self {
         Arc::from(text.as_str())
     }
 }
 
 impl From<&TextStr> for Box<str> {
+    #[inline]
     fn from(text: &TextStr) -> Self {
         Box::from(text.as_str())
     }
@@ -595,18 +656,21 @@ impl From<&TextStr> for Box<str> {
 
 // A Cow of TextStr borrows a TextStr or owns a Text.
 impl From<Text> for Cow<'_, TextStr> {
+    #[inline]
     fn from(text: Text) -> Self {
         Cow::Owned(text)
     }
 }
 
 impl<'a> From<&'a Text> for Cow<'a, TextStr> {
+    #[inline]
     fn from(text: &'a Text) -> Self {
         Cow::Borrowed(text)
     }
 }
 
 impl<'a> From<&'a TextStr> for Cow<'a, TextStr> {
+    #[inline]
     fn from(text: &'a TextStr) -> Self {
         Cow::Borrowed(text)
     }
@@ -638,6 +702,7 @@ macro_rules! add_owned_to_text {
         impl Add<$right> for $left {
             type Output = Text;
 
+            #[inline]
             fn add(self, rhs: $right) -> Text {
                 self + AsRef::<str>::as_ref(&rhs)
             }
@@ -652,6 +717,7 @@ add_owned_to_text!(Text, Text; Text, String; &Text, Text; &Text, String; &TextSt
 impl Add<Text> for &str {
     type Output = Text;
 
+    #[inline]
     fn add(self, rhs: Text) -> Text {
         Text::from(self) + &rhs
     }
@@ -660,6 +726,7 @@ impl Add<Text> for &str {
 impl Add<&Text> for &str {
     type Output = Text;
 
+    #[inline]
     fn add(self, rhs: &Text) -> Text {
         Text::from(self) + rhs
     }
@@ -668,12 +735,14 @@ impl Add<&Text> for &str {
 impl Add<&TextStr> for &str {
     type Output = Text;
 
+    #[inline]
     fn add(self, rhs: &TextStr) -> Text {
         Text::from(self) + rhs
     }
 }
 
 impl<T: AsRef<str> + ?Sized> AddAssign<&T> for Text {
+    #[inline]
     fn add_assign(&mut self, rhs: &T) {
         *self = &*self + rhs;
     }
@@ -892,60 +961,70 @@ impl<'p> Matcher<'p> {
 }
 
 impl<'p> TextPattern<'p> for &str {
+    #[inline]
     fn into_matcher(self) -> Matcher<'p> {
         Matcher::Text(fold_case(self))
     }
 }
 
 impl<'p> TextPattern<'p> for &&str {
+    #[inline]
     fn into_matcher(self) -> Matcher<'p> {
         Matcher::Text(fold_case(self))
     }
 }
 
 impl<'p> TextPattern<'p> for &String {
+    #[inline]
     fn into_matcher(self) -> Matcher<'p> {
         Matcher::Text(fold_case(self))
     }
 }
 
 impl<'p> TextPattern<'p> for &Text {
+    #[inline]
     fn into_matcher(self) -> Matcher<'p> {
         Matcher::Text(fold_case(self.as_str()))
     }
 }
 
 impl<'p> TextPattern<'p> for &TextStr {
+    #[inline]
     fn into_matcher(self) -> Matcher<'p> {
         Matcher::Text(fold_case(self.as_str()))
     }
 }
 
 impl<'p> TextPattern<'p> for char {
+    #[inline]
     fn into_matcher(self) -> Matcher<'p> {
         Matcher::Text(fold_char(self))
     }
 }
 
 impl<'p, const N: usize> TextPattern<'p> for [char; N] {
+    #[inline]
     fn into_matcher(self) -> Matcher<'p> {
         Matcher::char_set(self)
     }
 }
 
 impl<'p, const N: usize> TextPattern<'p> for &[char; N] {
+    #[inline]
     fn into_matcher(self) -> Matcher<'p> {
         Matcher::char_set(self.iter().copied())
     }
 }
 
 impl<'p> TextPattern<'p> for &[char] {
+    #[inline]
     fn into_matcher(self) -> Matcher<'p> {
         Matcher::char_set(self.iter().copied())
     }
 }
 
 impl<'p, F: FnMut(char) -> bool + 'p> TextPattern<'p> for F {
+    #[inline]
     fn into_matcher(self) -> Matcher<'p> {
         Matcher::Char(Box::new(self))
     }
@@ -960,6 +1039,7 @@ pub struct Parts<'a> {
 }
 
 impl<'a> Parts<'a> {
+    #[inline]
     fn new(text: &'a TextStr, ranges: Vec<Range<usize>>) -> Self {
         Parts { text, ranges: ranges.into_iter() }
     }
@@ -978,6 +1058,7 @@ impl<'a> Iterator for Parts<'a> {
         Some(self.part(range))
     }
 
+    #[inline]
     fn size_hint(&self) -> (usize, Option<usize>) {
         self.ranges.size_hint()
     }
@@ -1005,6 +1086,7 @@ impl<'a> Iterator for PartIndices<'a> {
         Some((range.start, self.0.part(range)))
     }
 
+    #[inline]
     fn size_hint(&self) -> (usize, Option<usize>) {
         self.0.size_hint()
     }
@@ -1094,16 +1176,19 @@ impl TextStr {
         unsafe { &*(s as *const str as *const TextStr) }
     }
 
+    #[inline]
     pub fn as_str(&self) -> &str {
         &self.0
     }
 
     /// Makes a `Text` of this text.
+    #[inline]
     pub fn to_text(&self) -> Text {
         Text::new(&self.0)
     }
 
     // The same case-insensitive view of the string which Text holds.
+    #[inline]
     fn unicase(&self) -> UniCase<&str> {
         UniCase::new(&self.0)
     }
@@ -1160,16 +1245,19 @@ impl TextStr {
     }
 
     /// Checks if this text contains a match of the pattern.
+    #[inline]
     pub fn contains<'p>(&self, pat: impl TextPattern<'p>) -> bool {
         self.find(pat).is_some()
     }
 
     /// Checks if this text starts with a match of the pattern.
+    #[inline]
     pub fn starts_with<'p>(&self, pat: impl TextPattern<'p>) -> bool {
         self.prefix_len(&mut pat.into_matcher()).is_some()
     }
 
     /// Checks if this text ends with a match of the pattern.
+    #[inline]
     pub fn ends_with<'p>(&self, pat: impl TextPattern<'p>) -> bool {
         self.suffix_start(&mut pat.into_matcher()).is_some()
     }
@@ -1282,45 +1370,53 @@ impl TextStr {
     }
 
     /// Returns the matches of the pattern in this text.
+    #[inline]
     pub fn matches<'p>(&self, pat: impl TextPattern<'p>) -> Parts<'_> {
         Parts::new(self, self.match_ranges(&mut pat.into_matcher()))
     }
 
     /// Returns the matches of the pattern in this text, from the right.
+    #[inline]
     pub fn rmatches<'p>(&self, pat: impl TextPattern<'p>) -> Parts<'_> {
         Parts::new(self, self.rmatch_ranges(&mut pat.into_matcher()))
     }
 
     /// Returns the matches of the pattern in this text, with the byte index
     /// of each.
+    #[inline]
     pub fn match_indices<'p>(&self, pat: impl TextPattern<'p>) -> PartIndices<'_> {
         PartIndices(self.matches(pat))
     }
 
     /// Returns the matches of the pattern in this text with the byte index of
     /// each, from the right.
+    #[inline]
     pub fn rmatch_indices<'p>(&self, pat: impl TextPattern<'p>) -> PartIndices<'_> {
         PartIndices(self.rmatches(pat))
     }
 
     /// Removes a match of the pattern from the start of this text, if there
     /// is one.
+    #[inline]
     pub fn strip_prefix<'p>(&self, prefix: impl TextPattern<'p>) -> Option<&TextStr> {
         self.prefix_len(&mut prefix.into_matcher()).map(|len| &self[len..])
     }
 
     /// Removes a match of the pattern from the end of this text, if there is
     /// one.
+    #[inline]
     pub fn strip_suffix<'p>(&self, suffix: impl TextPattern<'p>) -> Option<&TextStr> {
         self.suffix_start(&mut suffix.into_matcher()).map(|start| &self[..start])
     }
 
     /// Returns this text without a match of the pattern at the start.
+    #[inline]
     pub fn trim_prefix<'p>(&self, prefix: impl TextPattern<'p>) -> &TextStr {
         self.strip_prefix(prefix).unwrap_or(self)
     }
 
     /// Returns this text without a match of the pattern at the end.
+    #[inline]
     pub fn trim_suffix<'p>(&self, suffix: impl TextPattern<'p>) -> &TextStr {
         self.strip_suffix(suffix).unwrap_or(self)
     }
@@ -1344,11 +1440,13 @@ impl TextStr {
     }
 
     /// Returns this text without any matches of the pattern at the start.
+    #[inline]
     pub fn trim_start_matches<'p>(&self, pat: impl TextPattern<'p>) -> &TextStr {
         self.trim_start_with(&mut pat.into_matcher())
     }
 
     /// Returns this text without any matches of the pattern at the end.
+    #[inline]
     pub fn trim_end_matches<'p>(&self, pat: impl TextPattern<'p>) -> &TextStr {
         self.trim_end_with(&mut pat.into_matcher())
     }
@@ -1360,6 +1458,7 @@ impl TextStr {
     }
 
     /// Replaces every match of the pattern with another string.
+    #[inline]
     pub fn replace<'p>(&self, from: impl TextPattern<'p>, to: &str) -> Text {
         self.replacen(from, to, usize::MAX)
     }
@@ -1383,46 +1482,55 @@ impl TextStr {
     // which no longer ignores case.  These return a &TextStr.
 
     /// Returns this text without leading and trailing whitespace.
+    #[inline]
     pub fn trim(&self) -> &TextStr {
         TextStr::new(self.0.trim())
     }
 
     /// Returns this text without leading whitespace.
+    #[inline]
     pub fn trim_start(&self) -> &TextStr {
         TextStr::new(self.0.trim_start())
     }
 
     /// Returns this text without trailing whitespace.
+    #[inline]
     pub fn trim_end(&self) -> &TextStr {
         TextStr::new(self.0.trim_end())
     }
 
     /// Returns this text without leading and trailing ASCII whitespace.
+    #[inline]
     pub fn trim_ascii(&self) -> &TextStr {
         TextStr::new(self.0.trim_ascii())
     }
 
     /// Returns this text without leading ASCII whitespace.
+    #[inline]
     pub fn trim_ascii_start(&self) -> &TextStr {
         TextStr::new(self.0.trim_ascii_start())
     }
 
     /// Returns this text without trailing ASCII whitespace.
+    #[inline]
     pub fn trim_ascii_end(&self) -> &TextStr {
         TextStr::new(self.0.trim_ascii_end())
     }
 
     /// Splits this text by whitespace.
+    #[inline]
     pub fn split_whitespace(&self) -> impl DoubleEndedIterator<Item = &TextStr> {
         self.0.split_whitespace().map(TextStr::new)
     }
 
     /// Splits this text by ASCII whitespace.
+    #[inline]
     pub fn split_ascii_whitespace(&self) -> impl DoubleEndedIterator<Item = &TextStr> {
         self.0.split_ascii_whitespace().map(TextStr::new)
     }
 
     /// Returns the lines of this text.
+    #[inline]
     pub fn lines(&self) -> impl DoubleEndedIterator<Item = &TextStr> {
         self.0.lines().map(TextStr::new)
     }
@@ -1440,11 +1548,13 @@ impl TextStr {
     }
 
     /// Returns part of this text, if the range is on character boundaries.
+    #[inline]
     pub fn get<I: SliceIndex<str, Output = str>>(&self, index: I) -> Option<&TextStr> {
         self.0.get(index).map(TextStr::new)
     }
 
     /// Repeats this text `n` times.
+    #[inline]
     pub fn repeat(&self, n: usize) -> Text {
         Text::from(self.0.repeat(n))
     }
@@ -1453,6 +1563,7 @@ impl TextStr {
     ///
     /// Use this when you need exact matching instead of the default
     /// case-insensitive comparison.
+    #[inline]
     pub fn eq_exact(&self, other: &str) -> bool {
         self.as_str() == other
     }
@@ -1461,18 +1572,21 @@ impl TextStr {
 impl Deref for TextStr {
     type Target = str;
 
+    #[inline]
     fn deref(&self) -> &Self::Target {
         &self.0
     }
 }
 
 impl fmt::Debug for TextStr {
+    #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.0.fmt(f)
     }
 }
 
 impl fmt::Display for TextStr {
+    #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.0.fmt(f)
     }
@@ -1500,6 +1614,7 @@ pub trait AsText {
 }
 
 impl AsText for str {
+    #[inline]
     fn as_text(&self) -> &TextStr {
         TextStr::new(self)
     }
@@ -1509,54 +1624,63 @@ impl AsText for str {
 impl<I: SliceIndex<str, Output = str>> Index<I> for TextStr {
     type Output = TextStr;
 
+    #[inline]
     fn index(&self, index: I) -> &TextStr {
         TextStr::new(&self.0[index])
     }
 }
 
 impl AsRef<str> for TextStr {
+    #[inline]
     fn as_ref(&self) -> &str {
         &self.0
     }
 }
 
 impl AsRef<[u8]> for TextStr {
+    #[inline]
     fn as_ref(&self) -> &[u8] {
         self.0.as_bytes()
     }
 }
 
 impl AsRef<OsStr> for TextStr {
+    #[inline]
     fn as_ref(&self) -> &OsStr {
         self.0.as_ref()
     }
 }
 
 impl AsRef<Path> for TextStr {
+    #[inline]
     fn as_ref(&self) -> &Path {
         self.0.as_ref()
     }
 }
 
 impl Default for &TextStr {
+    #[inline]
     fn default() -> Self {
         TextStr::from_static("")
     }
 }
 
 impl AsRef<TextStr> for TextStr {
+    #[inline]
     fn as_ref(&self) -> &TextStr {
         self
     }
 }
 
 impl AsRef<TextStr> for str {
+    #[inline]
     fn as_ref(&self) -> &TextStr {
         TextStr::new(self)
     }
 }
 
 impl AsRef<TextStr> for String {
+    #[inline]
     fn as_ref(&self) -> &TextStr {
         TextStr::new(self)
     }
@@ -1565,6 +1689,7 @@ impl AsRef<TextStr> for String {
 impl ToOwned for TextStr {
     type Owned = Text;
 
+    #[inline]
     fn to_owned(&self) -> Text {
         Text::new(&self.0)
     }
@@ -1572,6 +1697,7 @@ impl ToOwned for TextStr {
 
 // TextStr must compare, order and hash exactly as Text does.
 impl PartialEq for TextStr {
+    #[inline]
     fn eq(&self, other: &Self) -> bool {
         self.unicase() == other.unicase()
     }
@@ -1580,18 +1706,21 @@ impl PartialEq for TextStr {
 impl Eq for TextStr {}
 
 impl PartialOrd for TextStr {
+    #[inline]
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         Some(self.cmp(other))
     }
 }
 
 impl Ord for TextStr {
+    #[inline]
     fn cmp(&self, other: &Self) -> Ordering {
         self.unicase().cmp(&other.unicase())
     }
 }
 
 impl Hash for TextStr {
+    #[inline]
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.unicase().hash(state);
     }
