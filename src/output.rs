@@ -140,7 +140,7 @@ impl OutputObj for EntryNotify {
         let name = &self.name.name;
         let blurb = &self.name.blurb;
         let stamp = self.base.time.stamp();
-        telnet.print(format_args!("*** {name}{blurb} has entered Phoenix! [{stamp}] ***\n"));
+        telnet.output(&format!("*** {name}{blurb} has entered Phoenix! [{stamp}] ***\n"));
     }
 }
 
@@ -165,7 +165,7 @@ impl OutputObj for ExitNotify {
         let name = &self.name.name;
         let blurb = &self.name.blurb;
         let stamp = self.base.time.stamp();
-        telnet.print(format_args!("*** {name}{blurb} has left Phoenix! [{stamp}] ***\n"));
+        telnet.output(&format!("*** {name}{blurb} has left Phoenix! [{stamp}] ***\n"));
     }
 }
 
@@ -190,7 +190,7 @@ impl OutputObj for TransferNotify {
         let name = &self.name.name;
         let blurb = &self.name.blurb;
         let stamp = self.base.time.stamp();
-        telnet.print(format_args!("*** {name}{blurb} has transferred to new connection. [{stamp}] ***\n"));
+        telnet.output(&format!("*** {name}{blurb} has transferred to new connection. [{stamp}] ***\n"));
     }
 }
 
@@ -215,7 +215,7 @@ impl OutputObj for AttachNotify {
         let name = &self.name.name;
         let blurb = &self.name.blurb;
         let stamp = self.base.time.stamp();
-        telnet.print(format_args!("*** {name}{blurb} is now attached. [{stamp}] ***\n"));
+        telnet.output(&format!("*** {name}{blurb} is now attached. [{stamp}] ***\n"));
     }
 }
 
@@ -242,9 +242,9 @@ impl OutputObj for DetachNotify {
         let blurb = &self.name.blurb;
         let stamp = self.base.time.stamp();
         if self.intentional {
-            telnet.print(format_args!("*** {name}{blurb} has intentionally detached. [{stamp}] ***\n"));
+            telnet.output(&format!("*** {name}{blurb} has intentionally detached. [{stamp}] ***\n"));
         } else {
-            telnet.print(format_args!("*** {name}{blurb} has accidentally detached. [{stamp}] ***\n"));
+            telnet.output(&format!("*** {name}{blurb} has accidentally detached. [{stamp}] ***\n"));
         }
     }
 }
@@ -270,7 +270,7 @@ impl OutputObj for HereNotify {
         let name = &self.name.name;
         let blurb = &self.name.blurb;
         let stamp = self.base.time.stamp();
-        telnet.print(format_args!("*** {name}{blurb} is now here. [{stamp}] ***\n"));
+        telnet.output(&format!("*** {name}{blurb} is now here. [{stamp}] ***\n"));
     }
 }
 
@@ -295,7 +295,7 @@ impl OutputObj for AwayNotify {
         let name = &self.name.name;
         let blurb = &self.name.blurb;
         let stamp = self.base.time.stamp();
-        telnet.print(format_args!("*** {name}{blurb} is now away. [{stamp}] ***\n"));
+        telnet.output(&format!("*** {name}{blurb} is now away. [{stamp}] ***\n"));
     }
 }
 
@@ -320,7 +320,7 @@ impl OutputObj for BusyNotify {
         let name = &self.name.name;
         let blurb = &self.name.blurb;
         let stamp = self.base.time.stamp();
-        telnet.print(format_args!("*** {name}{blurb} is now busy. [{stamp}] ***\n"));
+        telnet.output(&format!("*** {name}{blurb} is now busy. [{stamp}] ***\n"));
     }
 }
 
@@ -345,7 +345,7 @@ impl OutputObj for GoneNotify {
         let name = &self.name.name;
         let blurb = &self.name.blurb;
         let stamp = self.base.time.stamp();
-        telnet.print(format_args!("*** {name}{blurb} is now gone. [{stamp}] ***\n"));
+        telnet.output(&format!("*** {name}{blurb} is now gone. [{stamp}] ***\n"));
     }
 }
 
@@ -377,9 +377,9 @@ impl OutputObj for CreateNotify {
         let title = &discussion.title;
         let stamp = self.base.time.stamp();
         if self.public {
-            telnet.print(format_args!("*** {name}{blurb} has created discussion {disc}, \"{title}\". [{stamp}] ***\n"));
+            telnet.output(&format!("*** {name}{blurb} has created discussion {disc}, \"{title}\". [{stamp}] ***\n"));
         } else {
-            telnet.print(format_args!("*** {name}{blurb} has created private discussion {disc}. [{stamp}] ***\n"));
+            telnet.output(&format!("*** {name}{blurb} has created private discussion {disc}. [{stamp}] ***\n"));
         }
     }
 }
@@ -411,7 +411,7 @@ impl OutputObj for DestroyNotify {
         let blurb = &self.name.blurb;
         let disc = &self.discussion.name;
         let stamp = self.base.time.stamp();
-        telnet.print(format_args!("*** {name}{blurb} has destroyed discussion {disc}. [{stamp}] ***\n"));
+        telnet.output(&format!("*** {name}{blurb} has destroyed discussion {disc}. [{stamp}] ***\n"));
     }
 }
 
@@ -438,7 +438,7 @@ impl OutputObj for JoinNotify {
         let blurb = &self.name.blurb;
         let disc = &self.discussion.name;
         let stamp = self.base.time.stamp();
-        telnet.print(format_args!("*** {name}{blurb} has joined discussion {disc}. [{stamp}] ***\n"));
+        telnet.output(&format!("*** {name}{blurb} has joined discussion {disc}. [{stamp}] ***\n"));
     }
 }
 
@@ -465,7 +465,7 @@ impl OutputObj for QuitNotify {
         let blurb = &self.name.blurb;
         let disc = &self.discussion.name;
         let stamp = self.base.time.stamp();
-        telnet.print(format_args!("*** {name}{blurb} has quit discussion {disc}. [{stamp}] ***\n"));
+        telnet.output(&format!("*** {name}{blurb} has quit discussion {disc}. [{stamp}] ***\n"));
     }
 }
 
@@ -496,7 +496,7 @@ impl OutputObj for PublicNotify {
         let blurb = &self.name.blurb;
         let disc = &self.discussion.name;
         let stamp = self.base.time.stamp();
-        telnet.print(format_args!("*** {name}{blurb} has made discussion {disc} public. [{stamp}] ***\n"));
+        telnet.output(&format!("*** {name}{blurb} has made discussion {disc} public. [{stamp}] ***\n"));
     }
 }
 
@@ -527,7 +527,7 @@ impl OutputObj for PrivateNotify {
         let blurb = &self.name.blurb;
         let disc = &self.discussion.name;
         let stamp = self.base.time.stamp();
-        telnet.print(format_args!("*** {name}{blurb} has made discussion {disc} private. [{stamp}] ***\n"));
+        telnet.output(&format!("*** {name}{blurb} has made discussion {disc} private. [{stamp}] ***\n"));
     }
 }
 
@@ -565,14 +565,14 @@ impl OutputObj for PermitNotify {
         let stamp = self.base.time.stamp();
         if self.public {
             if self.is_explicit {
-                telnet.print(format_args!("*** {name}{blurb} has repermitted you to discussion {disc}. [{stamp}] ***\n"));
+                telnet.output(&format!("*** {name}{blurb} has repermitted you to discussion {disc}. [{stamp}] ***\n"));
             } else {
-                telnet.print(format_args!("*** {name}{blurb} has explicitly permitted you to public discussion {disc}. [{stamp}] ***\n"));
+                telnet.output(&format!("*** {name}{blurb} has explicitly permitted you to public discussion {disc}. [{stamp}] ***\n"));
             }
         } else if self.is_explicit {
-            telnet.print(format_args!("*** {name}{blurb} has repermitted you to private discussion {disc}. [{stamp}] ***\n"));
+            telnet.output(&format!("*** {name}{blurb} has repermitted you to private discussion {disc}. [{stamp}] ***\n"));
         } else {
-            telnet.print(format_args!("*** {name}{blurb} has permitted you to private discussion {disc}. [{stamp}] ***\n"));
+            telnet.output(&format!("*** {name}{blurb} has permitted you to private discussion {disc}. [{stamp}] ***\n"));
         }
     }
 }
@@ -618,25 +618,25 @@ impl OutputObj for DepermitNotify {
                 let removed_name = &removed.name;
                 let removed_blurb = &removed.blurb;
                 if telnet.session_id() == self.removed_session {
-                    telnet.print(format_args!("*** {name}{blurb} has depermitted and removed you from discussion {disc}. [{stamp}] ***\n"));
+                    telnet.output(&format!("*** {name}{blurb} has depermitted and removed you from discussion {disc}. [{stamp}] ***\n"));
                 } else {
-                    telnet.print(format_args!("*** {removed_name}{removed_blurb} has been removed from discussion {disc}. [{stamp}] ***\n"));
+                    telnet.output(&format!("*** {removed_name}{removed_blurb} has been removed from discussion {disc}. [{stamp}] ***\n"));
                 }
             } else {
-                telnet.print(format_args!("*** {name}{blurb} has depermitted you from discussion {disc}. [{stamp}] ***\n"));
+                telnet.output(&format!("*** {name}{blurb} has depermitted you from discussion {disc}. [{stamp}] ***\n"));
             }
         } else if self.is_explicit {
-            telnet.print(format_args!("*** {name}{blurb} has explicitly depermitted you from private discussion {disc}. [{stamp}] ***\n"));
+            telnet.output(&format!("*** {name}{blurb} has explicitly depermitted you from private discussion {disc}. [{stamp}] ***\n"));
         } else if let Some(removed) = &self.removed {
             let removed_name = &removed.name;
             let removed_blurb = &removed.blurb;
             if telnet.session_id() == self.removed_session {
-                telnet.print(format_args!("*** {name}{blurb} has depermitted and removed you from private discussion {disc}. [{stamp}] ***\n"));
+                telnet.output(&format!("*** {name}{blurb} has depermitted and removed you from private discussion {disc}. [{stamp}] ***\n"));
             } else {
-                telnet.print(format_args!("*** {removed_name}{removed_blurb} has been removed from discussion {disc}. [{stamp}] ***\n"));
+                telnet.output(&format!("*** {removed_name}{removed_blurb} has been removed from discussion {disc}. [{stamp}] ***\n"));
             }
         } else {
-            telnet.print(format_args!("*** {name}{blurb} has depermitted you from private discussion {disc}. [{stamp}] ***\n"));
+            telnet.output(&format!("*** {name}{blurb} has depermitted you from private discussion {disc}. [{stamp}] ***\n"));
         }
     }
 }
@@ -675,9 +675,9 @@ impl OutputObj for AppointNotify {
         let disc = &self.discussion.name;
         let stamp = self.base.time.stamp();
         if telnet.session_id() == Some(self.appointee_session) {
-            telnet.print(format_args!("*** {appointer_name}{appointer_blurb} has appointed you as a moderator of discussion {disc}. [{stamp}] ***\n"));
+            telnet.output(&format!("*** {appointer_name}{appointer_blurb} has appointed you as a moderator of discussion {disc}. [{stamp}] ***\n"));
         } else {
-            telnet.print(format_args!(
+            telnet.output(&format!(
                 "*** {appointer_name}{appointer_blurb} has appointed {appointee_name}{appointee_blurb} as a moderator of discussion {disc}. [{stamp}] ***\n"
             ));
         }
@@ -718,9 +718,9 @@ impl OutputObj for UnappointNotify {
         let disc = &self.discussion.name;
         let stamp = self.base.time.stamp();
         if telnet.session_id() == Some(self.unappointee_session) {
-            telnet.print(format_args!("*** {unappointer_name}{unappointer_blurb} has unappointed you as a moderator of discussion {disc}. [{stamp}] ***\n"));
+            telnet.output(&format!("*** {unappointer_name}{unappointer_blurb} has unappointed you as a moderator of discussion {disc}. [{stamp}] ***\n"));
         } else {
-            telnet.print(format_args!("*** {unappointer_name}{unappointer_blurb} has unappointed {unappointee_name}{unappointee_blurb} as a moderator of discussion {disc}. [{stamp}] ***\n"));
+            telnet.output(&format!("*** {unappointer_name}{unappointer_blurb} has unappointed {unappointee_name}{unappointee_blurb} as a moderator of discussion {disc}. [{stamp}] ***\n"));
         }
     }
 }
@@ -751,6 +751,6 @@ impl OutputObj for RenameNotify {
         let oldname = &self.oldname;
         let newname = &self.newname;
         let stamp = self.base.time.stamp();
-        telnet.print(format_args!("*** {oldname} has renamed to {newname}. [{stamp}] ***\n"));
+        telnet.output(&format!("*** {oldname} has renamed to {newname}. [{stamp}] ***\n"));
     }
 }

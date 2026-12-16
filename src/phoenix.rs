@@ -290,9 +290,9 @@ fn shutdown_scheduled() -> bool {
 fn shutdown_warning(remaining: u64, restart: bool) {
     let when = duration(remaining);
     if restart {
-        Session::announce(format_args!("\x07>>> This server will restart in {when}... <<<\n\x07"));
+        Session::announce(&format!("\x07>>> This server will restart in {when}... <<<\n\x07"));
     } else {
-        Session::announce(format_args!("\x07>>> This server will shutdown in {when}... <<<\n\x07"));
+        Session::announce(&format!("\x07>>> This server will shutdown in {when}... <<<\n\x07"));
     }
 }
 
@@ -300,10 +300,10 @@ fn shutdown_warning(remaining: u64, restart: bool) {
 fn final_warning(restart: bool) {
     if restart {
         log!("Final restart warning.");
-        Session::announce(format_args!("\x07>>> Server restarting NOW!  Goodbye. <<<\n\x07"));
+        Session::announce("\x07>>> Server restarting NOW!  Goodbye. <<<\n\x07");
     } else {
         log!("Final shutdown warning.");
-        Session::announce(format_args!("\x07>>> Server shutting down NOW!  Goodbye. <<<\n\x07"));
+        Session::announce("\x07>>> Server shutting down NOW!  Goodbye. <<<\n\x07");
     }
 }
 

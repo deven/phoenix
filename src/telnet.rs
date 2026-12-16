@@ -25,7 +25,6 @@ use crate::timestamp::Timestamp;
 use crossbeam_utils::atomic::AtomicCell;
 use parking_lot::Mutex;
 use std::collections::VecDeque;
-use std::fmt;
 use std::io::{self, ErrorKind};
 use std::os::fd::{AsRawFd, RawFd};
 use std::sync::Arc;
@@ -203,11 +202,6 @@ impl Telnet {
         }
     }
 
-    // formatted write
-    pub fn print(&self, args: fmt::Arguments) {
-        self.output(&args.to_string());
-    }
-
     // Should input be echoed right now?
     fn echoing(&self) -> bool {
         self.echo.load() == TELNET_ENABLED && self.do_echo.load() && !self.undrawn.load()
@@ -231,13 +225,6 @@ impl Telnet {
     pub fn echo_chars(&self, buf: &[char]) {
         if self.echoing() {
             self.output_chars(buf);
-        }
-    }
-
-    // formatted echo
-    pub fn echo_print(&self, args: fmt::Arguments) {
-        if self.echoing() {
-            self.output(&args.to_string());
         }
     }
 
@@ -279,7 +266,7 @@ impl Telnet {
                 }
                 let from_name = &from.name;
                 let from_blurb = &from.blurb;
-                self.print(format_args!("\n -> From {from_name}{from_blurb} to everyone:"));
+                self.output(&format!("\n -> From {from_name}{from_blurb} to everyone:"));
             }
             OutputType::PrivateMessage => {
                 // Save name to reply to.
@@ -356,7 +343,7 @@ impl Telnet {
                             self.output("; ");
                         }
                         let s = if to.discussions.len() == 1 { "" } else { "s" };
-                        self.print(format_args!("discussion{s} "));
+                        self.output(&format!("discussion{s} "));
                         first = true;
 
                         for discussion in &to.discussions {
@@ -380,7 +367,7 @@ impl Telnet {
 
         // Print timestamp. (XXX make optional?)
         let stamp = time.stamp();
-        self.print(format_args!(" [{stamp}]\n - "));
+        self.output(&format!(" [{stamp}]\n - "));
 
         let text: Vec<char> = start.chars().collect();
         let mut start = 0;
@@ -618,7 +605,7 @@ impl Telnet {
         telnet.set_naws(None, true);
 
         // Send welcome banner.
-        telnet.print(format_args!("\nWelcome to Phoenix! ({VERSION})\n\n"));
+        telnet.output(&format!("\nWelcome to Phoenix! ({VERSION})\n\n"));
 
         telnet
     }
@@ -853,7 +840,7 @@ impl Telnet {
         };
         // XXX ANSI!
         if lines != 0 {
-            self.print(format_args!("\r\x1b[{lines}A\x1b[J")); // Move cursor up and erase.
+            self.output(&format!("\r\x1b[{lines}A\x1b[J")); // Move cursor up and erase.
         } else {
             self.output("\r\x1b[J"); // Erase line.
         }
@@ -881,13 +868,13 @@ impl Telnet {
                 let columns = self.end_column() - self.point_column();
                 // XXX ANSI!
                 if lines != 0 {
-                    self.echo_print(format_args!("\x1b[{lines}A"));
+                    self.echo(&format!("\x1b[{lines}A"));
                 }
                 if columns > 0 {
-                    self.echo_print(format_args!("\x1b[{columns}D"));
+                    self.echo(&format!("\x1b[{columns}D"));
                 } else if columns < 0 {
                     let columns = -columns;
-                    self.echo_print(format_args!("\x1b[{columns}C"));
+                    self.echo(&format!("\x1b[{columns}C"));
                 }
             }
         }
@@ -968,13 +955,13 @@ impl Telnet {
             let columns = self.end_column() - self.point_column();
             // XXX ANSI!
             if lines != 0 {
-                self.echo_print(format_args!("\x1b[{lines}A"));
+                self.echo(&format!("\x1b[{lines}A"));
             }
             if columns > 0 {
-                self.echo_print(format_args!("\x1b[{columns}D"));
+                self.echo(&format!("\x1b[{columns}D"));
             } else if columns < 0 {
                 let columns = -columns;
-                self.echo_print(format_args!("\x1b[{columns}C"));
+                self.echo(&format!("\x1b[{columns}C"));
             }
         }
     }
@@ -985,13 +972,13 @@ impl Telnet {
             let lines = self.point_line() - self.start_line();
             let columns = self.point_column() - self.start_column();
             if lines != 0 {
-                self.echo_print(format_args!("\x1b[{lines}A")); // XXX ANSI!
+                self.echo(&format!("\x1b[{lines}A")); // XXX ANSI!
             }
             if columns > 0 {
-                self.echo_print(format_args!("\x1b[{columns}D")); // XXX ANSI!
+                self.echo(&format!("\x1b[{columns}D")); // XXX ANSI!
             } else if columns < 0 {
                 let columns = -columns;
-                self.echo_print(format_args!("\x1b[{columns}C")); // XXX ANSI!
+                self.echo(&format!("\x1b[{columns}C")); // XXX ANSI!
             }
         }
         self.point.store(0);
@@ -1003,13 +990,13 @@ impl Telnet {
             let lines = self.end_line() - self.point_line();
             let columns = self.end_column() - self.point_column();
             if lines != 0 {
-                self.echo_print(format_args!("\x1b[{lines}B")); // XXX ANSI!
+                self.echo(&format!("\x1b[{lines}B")); // XXX ANSI!
             }
             if columns > 0 {
-                self.echo_print(format_args!("\x1b[{columns}C")); // XXX ANSI!
+                self.echo(&format!("\x1b[{columns}C")); // XXX ANSI!
             } else if columns < 0 {
                 let columns = -columns;
-                self.echo_print(format_args!("\x1b[{columns}D")); // XXX ANSI!
+                self.echo(&format!("\x1b[{columns}D")); // XXX ANSI!
             }
         }
         self.point.store(self.free.load());
@@ -1251,12 +1238,12 @@ impl Telnet {
                     let columns = 1 - self.point_column();
                     // XXX ANSI!
                     let lines = self.end_line() - self.point_line();
-                    self.echo_print(format_args!("\x1b[{lines}A"));
+                    self.echo(&format!("\x1b[{lines}A"));
                     if columns > 0 {
-                        self.echo_print(format_args!("\x1b[{columns}D"));
+                        self.echo(&format!("\x1b[{columns}D"));
                     } else if columns < 0 {
                         let columns = -columns;
-                        self.echo_print(format_args!("\x1b[{columns}C"));
+                        self.echo(&format!("\x1b[{columns}C"));
                     }
                 }
                 // Insert character at point, echo if necessary.
@@ -1297,7 +1284,7 @@ impl Telnet {
             } else {
                 // Move to end of previous screen line.
                 let columns = self.width.load() - 1;
-                self.echo_print(format_args!("\x1b[A\x1b[{columns}C")); // XXX ANSI!
+                self.echo(&format!("\x1b[A\x1b[{columns}C")); // XXX ANSI!
             }
             self.point.store(self.point.load() - 1); // Change point in buffer.
         }
@@ -1326,7 +1313,7 @@ impl Telnet {
                     lines -= 1;
                     // Go to the end of the current line.
                     let columns = self.width.load() - 1;
-                    self.echo_print(format_args!("\r\x1b[{columns}C")); // XXX ANSI!
+                    self.echo(&format!("\r\x1b[{columns}C")); // XXX ANSI!
                     wrap += self.width.load(); // Find wrapped character.
                     self.echo_char(if wrap < free as i32 { self.data_at(wrap as usize) } else { Space }); // Echo wrapped character.
                     // Force line wrap and delete a character.
@@ -1337,12 +1324,12 @@ impl Telnet {
                     let columns = -self.point_column();
                     // XXX ANSI!
                     let lines = self.end_line() - self.point_line();
-                    self.echo_print(format_args!("\x1b[{lines}A"));
+                    self.echo(&format!("\x1b[{lines}A"));
                     if columns > 0 {
-                        self.echo_print(format_args!("\x1b[{columns}D"));
+                        self.echo(&format!("\x1b[{columns}D"));
                     } else if columns < 0 {
                         let columns = -columns;
-                        self.echo_print(format_args!("\x1b[{columns}C"));
+                        self.echo(&format!("\x1b[{columns}C"));
                     }
                 }
             }

@@ -27,7 +27,6 @@ use crate::user::{User, verify_password};
 use crossbeam_utils::atomic::AtomicCell;
 use parking_lot::Mutex;
 use std::collections::{HashMap, VecDeque};
-use std::fmt;
 use std::sync::{Arc, LazyLock};
 
 // Degrees of "away" status.
@@ -392,22 +391,15 @@ impl Session {
         }
     }
 
-    // Print formatted output.
-    pub fn print(&self, args: fmt::Arguments) {
-        self.output(&args.to_string());
-    }
-
     // Print to all sessions.
-    pub fn announce(args: fmt::Arguments) {
-        let msg = args.to_string();
-
+    pub fn announce(msg: &str) {
         for session in Self::sessions() {
-            session.output(&msg);
+            session.output(msg);
             session.enqueue_output();
         }
 
         for session in Self::inits() {
-            session.output(&msg);
+            session.output(msg);
             session.enqueue_output();
         }
     }
@@ -569,11 +561,11 @@ impl Session {
 
         if !matches.is_empty() {
             let count = matches.len();
-            self.print(format_args!("\"{tmp}\" matches {count} names: "));
+            self.output(&format!("\"{tmp}\" matches {count} names: "));
             self.print_sessions(matches);
             self.output(".\n");
         } else {
-            self.print(format_args!("No names matched \"{tmp}\".\n"));
+            self.output(&format!("No names matched \"{tmp}\".\n"));
         }
     }
 
@@ -583,11 +575,11 @@ impl Session {
 
         if !matches.is_empty() {
             let count = matches.len();
-            self.print(format_args!("\"{tmp}\" matches {count} discussions: "));
+            self.output(&format!("\"{tmp}\" matches {count} discussions: "));
             self.print_discussions(matches);
             self.output(".\n");
         } else {
-            self.print(format_args!("No discussions matched \"{tmp}\".\n"));
+            self.output(&format!("No discussions matched \"{tmp}\".\n"));
         }
     }
 
@@ -598,7 +590,7 @@ impl Session {
 
         let mut reserved = reserved.iter();
         if let Some(name) = reserved.next() {
-            telnet.print(format_args!("\nYour default (reserved) name is \"{name}\".\n"));
+            telnet.output(&format!("\nYour default (reserved) name is \"{name}\".\n"));
             if let Some(name) = reserved.next() {
                 let last = reserved.next_back();
                 let mut other = String::new();
@@ -715,7 +707,7 @@ impl Session {
             && user != u
         {
             let now = if double_check { " now" } else { "" };
-            telnet.print(format_args!("\"{reserved}\" is{now} a reserved name.  Choose another.\n"));
+            telnet.output(&format!("\"{reserved}\" is{now} a reserved name.  Choose another.\n"));
             self.set_login_state(LoginState::AwaitingName, Some("Enter name: ")); // Name prompt.
             return false;
         }
@@ -731,7 +723,7 @@ impl Session {
                             self.close(true);
                         } else {
                             let now = if double_check { " now" } else { "" };
-                            telnet.print(format_args!("You are{now} attached elsewhere under that name.\n"));
+                            telnet.output(&format!("You are{now} attached elsewhere under that name.\n"));
                             self.set_login_state(LoginState::AwaitingTransferConfirmation, Some("Transfer active session? [no] "));
                         }
                         return false;
@@ -745,14 +737,14 @@ impl Session {
                 } else {
                     let found_name = session.name();
                     let already = if double_check { "now" } else { "already" };
-                    telnet.print(format_args!("The name \"{found_name}\" is {already} in use.  Choose another.\n"));
+                    telnet.output(&format!("The name \"{found_name}\" is {already} in use.  Choose another.\n"));
                     self.set_login_state(LoginState::AwaitingName, Some("Enter name: "));
                     return false;
                 }
             } else if let Some(discussion) = discussion {
                 let already = if double_check { "now" } else { "already" };
                 let found_name = &discussion.name;
-                self.print(format_args!("There is {already} a discussion named \"{found_name}\".  Choose another name.\n"));
+                self.output(&format!("There is {already} a discussion named \"{found_name}\".  Choose another name.\n"));
                 self.set_login_state(LoginState::AwaitingName, Some("Enter name: "));
                 return false;
             }
@@ -1011,16 +1003,16 @@ impl Session {
                     } else {
                         ""
                     };
-                    self.print(format_args!(" {days} day{s}{and}"));
+                    self.output(&format!(" {days} day{s}{and}"));
                 }
                 if hours != 0 {
                     let s = if hours == 1 { "" } else { "s" };
                     let and = if minutes != 0 { " and" } else { "" };
-                    self.print(format_args!(" {hours} hour{s}{and}"));
+                    self.output(&format!(" {hours} hour{s}{and}"));
                 }
                 if minutes != 0 {
                     let s = if minutes == 1 { "" } else { "s" };
-                    self.print(format_args!(" {minutes} minute{s}"));
+                    self.output(&format!(" {minutes} minute{s}"));
                 }
             } else {
                 self.output(" under a minute");
@@ -1034,9 +1026,9 @@ impl Session {
         }
         if format >= 1 {
             if days != 0 {
-                self.print(format_args!("{days}d{hours:02}:{minutes:02}"));
+                self.output(&format!("{days}d{hours:02}:{minutes:02}"));
             } else {
-                self.print(format_args!("{hours}:{minutes:02}"));
+                self.output(&format!("{hours}:{minutes:02}"));
             }
         }
         if format == 1 {
@@ -1193,17 +1185,17 @@ impl Session {
         let name = self.name_blurb();
 
         if args == "!" {
-            Self::announce(format_args!("*** {name} has restarted Phoenix! ***\n"));
+            Self::announce(&format!("*** {name} has restarted Phoenix! ***\n"));
             schedule_restart(&who, None);
         } else if match_(&mut args, "cancel", 0) {
             match cancel_shutdown() {
                 Some(false) => {
                     log!("Shutdown cancelled by {who}.");
-                    Self::announce(format_args!("*** {name} has cancelled the server shutdown. ***\n"));
+                    Self::announce(&format!("*** {name} has cancelled the server shutdown. ***\n"));
                 }
                 Some(true) => {
                     log!("Restart cancelled by {who}.");
-                    Self::announce(format_args!("*** {name} has cancelled the server restart. ***\n"));
+                    Self::announce(&format!("*** {name} has cancelled the server restart. ***\n"));
                 }
                 None => self.output("The server was not about to shut down.\n"),
             }
@@ -1212,7 +1204,7 @@ impl Session {
                 self.output("Usage: !restart [<seconds>|!|cancel]\n");
                 return;
             };
-            Self::announce(format_args!("*** {name} has restarted Phoenix! ***\n"));
+            Self::announce(&format!("*** {name} has restarted Phoenix! ***\n"));
             schedule_restart(&who, Some(seconds));
         }
     }
@@ -1224,17 +1216,17 @@ impl Session {
         let name = self.name_blurb();
 
         if args == "!" {
-            Self::announce(format_args!("*** {name} has shut down Phoenix! ***\n"));
+            Self::announce(&format!("*** {name} has shut down Phoenix! ***\n"));
             schedule_shutdown(&who, None);
         } else if match_(&mut args, "cancel", 0) {
             match cancel_shutdown() {
                 Some(false) => {
                     log!("Shutdown cancelled by {who}.");
-                    Self::announce(format_args!("*** {name} has cancelled the server shutdown. ***\n"));
+                    Self::announce(&format!("*** {name} has cancelled the server shutdown. ***\n"));
                 }
                 Some(true) => {
                     log!("Restart cancelled by {who}.");
-                    Self::announce(format_args!("*** {name} has cancelled the server restart. ***\n"));
+                    Self::announce(&format!("*** {name} has cancelled the server restart. ***\n"));
                 }
                 None => self.output("The server was not about to shut down.\n"),
             }
@@ -1243,7 +1235,7 @@ impl Session {
                 self.output("Usage: !down [<seconds>|!|cancel]\n");
                 return;
             };
-            Self::announce(format_args!("*** {name} has shut down Phoenix! ***\n"));
+            Self::announce(&format!("*** {name} has shut down Phoenix! ***\n"));
             schedule_shutdown(&who, Some(seconds));
         }
     }
@@ -1269,9 +1261,9 @@ impl Session {
 
             // Nuke target session.  // XXX Should require confirmation!
             if drain {
-                self.print(format_args!("\"{name}\" has been nuked.\n"));
+                self.output(&format!("\"{name}\" has been nuked.\n"));
             } else {
-                self.print(format_args!("\"{name}\" has been nuked immediately.\n"));
+                self.output(&format!("\"{name}\" has been nuked immediately.\n"));
             }
 
             let telnet = session.telnet();
@@ -1279,7 +1271,7 @@ impl Session {
                 let fd = telnet.fd.load();
                 log!("{who} on fd {fd} has been nuked by {by_who}.");
                 telnet.undraw_input();
-                telnet.print(format_args!("\x07\x07\x07*** You have been nuked by {by_name}. ***\n"));
+                telnet.output(&format!("\x07\x07\x07*** You have been nuked by {by_name}. ***\n"));
                 telnet.redraw_input();
                 // Detach the session (unintentionally), notifying others, or
                 // close the session if it can't be detached, then close the
@@ -1332,7 +1324,7 @@ impl Session {
                 return;
             }
             let height = telnet.set_height(atoi(args));
-            self.print(format_args!("Terminal height is now set to {height}.\n"));
+            self.output(&format!("Terminal height is now set to {height}.\n"));
         } else if match_(&mut var, "idle", 0) {
             self.set_idle(args);
         } else if match_(&mut var, "time_format", 0) {
@@ -1355,9 +1347,9 @@ impl Session {
                 return;
             }
             let width = telnet.set_width(atoi(args));
-            self.print(format_args!("Terminal width is now set to {width}.\n"));
+            self.output(&format!("Terminal width is now set to {width}.\n"));
         } else {
-            self.print(format_args!("Unknown system variable: \"{var}\"\n"));
+            self.output(&format!("Unknown system variable: \"{var}\"\n"));
         }
     }
 
@@ -1375,9 +1367,9 @@ impl Session {
             if var.starts_with(DollarSign) {
                 let value = self.user_vars.lock().get(var).cloned();
                 if let Some(value) = value {
-                    self.print(format_args!("{var} = \"{value}\"\n"));
+                    self.output(&format!("{var} = \"{value}\"\n"));
                 } else {
-                    self.print(format_args!("Unknown user variable: \"{var}\"\n"));
+                    self.output(&format!("Unknown user variable: \"{var}\"\n"));
                 }
             } else if match_(&mut var, "echo", 0) {
                 if telnet.get_echo() {
@@ -1387,7 +1379,7 @@ impl Session {
                 }
             } else if match_(&mut var, "height", 0) {
                 let height = telnet.set_height(-1);
-                self.print(format_args!("Terminal height is currently set to {height}.\n"));
+                self.output(&format!("Terminal height is currently set to {height}.\n"));
             } else if match_(&mut var, "idle", 0) {
                 let now = Timestamp::now();
 
@@ -1428,12 +1420,12 @@ impl Session {
                     self.output(".)\n");
                 }
             } else if match_(&mut var, "version", 0) {
-                self.print(format_args!("Phoenix server version: {VERSION}\n"));
+                self.output(&format!("Phoenix server version: {VERSION}\n"));
             } else if match_(&mut var, "width", 0) {
                 let width = telnet.set_width(-1);
-                self.print(format_args!("Terminal width is currently set to {width}.\n"));
+                self.output(&format!("Terminal width is currently set to {width}.\n"));
             } else {
-                self.print(format_args!("Unknown system variable: \"{var}\"\n"));
+                self.output(&format!("Unknown system variable: \"{var}\"\n"));
             }
         }
     }
@@ -1489,9 +1481,9 @@ impl Session {
         let gone_pct = percent(gone);
         let attached_pct = percent(attached);
         let detached_pct = percent(detached);
-        self.print(format_args!(" {here:3} {here_pct:3}%   {away:3} {away_pct:3}%   {busy:3} {busy_pct:3}%   {gone:3} {gone_pct:3}%   {attached:3} {attached_pct:3}%   {detached:3} {detached_pct:3}%   {total:3} 100%\n"));
+        self.output(&format!(" {here:3} {here_pct:3}%   {away:3} {away_pct:3}%   {busy:3} {busy_pct:3}%   {gone:3} {gone_pct:3}%   {attached:3} {attached_pct:3}%   {detached:3} {detached_pct:3}%   {total:3} 100%\n"));
         let disc_count = DISCUSSIONS.lock().len();
-        self.print(format_args!("\nDiscussions in use: {disc_count}\n\n"));
+        self.output(&format!("\nDiscussions in use: {disc_count}\n\n"));
     }
 
     // Output an item from a list.
@@ -1737,7 +1729,7 @@ impl Session {
 
         // Output /who header.
         let pad = "";
-        self.print(format_args!(
+        self.output(&format!(
             "\n Name                              On Since{pad:extend$}  Idle  Away\n ----                              --------{pad:extend$}  ----  ----\n"
         ));
 
@@ -1750,9 +1742,9 @@ impl Session {
             }
             let tmp = session.name_blurb();
             if length(&tmp) > 33 {
-                self.print(format_args!("{tmp:<32.32}+ "));
+                self.output(&format!("{tmp:<32.32}+ "));
             } else {
-                self.print(format_args!("{tmp:<33.33} "));
+                self.output(&format!("{tmp:<33.33} "));
             }
             if telnet {
                 let login_time = session.login_time.load();
@@ -1776,17 +1768,17 @@ impl Session {
                 let days = hours / 24;
                 hours -= days * 24;
                 if days != 0 {
-                    self.print(format_args!("{days:extend$}d{hours:02}:{minutes:02}  "));
+                    self.output(&format!("{days:extend$}d{hours:02}:{minutes:02}  "));
                 } else if hours != 0 {
                     let width = extend + 3;
-                    self.print(format_args!("{hours:width$}:{minutes:02}  "));
+                    self.output(&format!("{hours:width$}:{minutes:02}  "));
                 } else {
                     let width = extend + 6;
-                    self.print(format_args!("{minutes:width$}  "));
+                    self.output(&format!("{minutes:width$}  "));
                 }
             } else {
                 let width = extend + 8;
-                self.print(format_args!("{pad:width$}"));
+                self.output(&format!("{pad:width$}"));
             }
             match session.away.load() {
                 AwayState::Here => self.output("Here\n"),
@@ -1796,7 +1788,7 @@ impl Session {
             }
             if length(&tmp) > 33 && who.len() == 1 {
                 let rest = tmp.chars().skip(32).collect::<String>();
-                self.print(format_args!(">{rest}\n"));
+                self.output(&format!(">{rest}\n"));
             }
         }
         self.output(&msg);
@@ -1840,7 +1832,7 @@ impl Session {
 
         // Output /why header.
         let pad = "";
-        self.print(format_args!(
+        self.output(&format!(
             concat!(
                 "\n Name                              On Since{pad:extend$}  Idle  Away  User      FD  Priv\n",
                 " ----                              --------{pad:extend$}  ----  ----  ----      --  ----\n"
@@ -1858,7 +1850,7 @@ impl Session {
             }
             let tmp = session.name_blurb();
             let plus = if length(&tmp) > 32 { '+' } else { ' ' };
-            self.print(format_args!("{tmp:<32.32}{plus} "));
+            self.output(&format!("{tmp:<32.32}{plus} "));
             let login_time = session.login_time.load();
             if (now - login_time) < 86400 {
                 self.output(&login_time.date(11, 8));
@@ -1877,17 +1869,17 @@ impl Session {
                 let days = hours / 24;
                 hours -= days * 24;
                 if days != 0 {
-                    self.print(format_args!("{days:extend$}d{hours:02}:{minutes:02}  "));
+                    self.output(&format!("{days:extend$}d{hours:02}:{minutes:02}  "));
                 } else if hours != 0 {
                     let width = extend + 3;
-                    self.print(format_args!("{hours:width$}:{minutes:02}  "));
+                    self.output(&format!("{hours:width$}:{minutes:02}  "));
                 } else {
                     let width = extend + 6;
-                    self.print(format_args!("{minutes:width$}  "));
+                    self.output(&format!("{minutes:width$}  "));
                 }
             } else {
                 let width = extend + 8;
-                self.print(format_args!("{pad:width$}"));
+                self.output(&format!("{pad:width$}"));
             }
             match session.away.load() {
                 AwayState::Here => self.output("Here  "),
@@ -1896,17 +1888,17 @@ impl Session {
                 AwayState::Gone => self.output("Gone  "),
             }
             let user_name = session.user_name();
-            self.print(format_args!("{user_name:<8}  "));
+            self.output(&format!("{user_name:<8}  "));
             if let Some(telnet) = telnet {
                 let fd = telnet.fd.load();
-                self.print(format_args!("{fd:2} "));
+                self.output(&format!("{fd:2} "));
             } else {
                 self.output("-- ");
             }
             let user_privilege = session.user().map(|user| user.privilege.load());
             self.output(if Some(session.privilege.load()) == user_privilege { " " } else { "*" });
             let privilege = session.privilege.load();
-            self.print(format_args!("{privilege:4}\n"));
+            self.output(&format!("{privilege:4}\n"));
         }
         self.output(&msg);
         if !errors.is_empty() {
@@ -1949,7 +1941,7 @@ impl Session {
             }
             let tmp = session.name_blurb();
             let plus = if length(&tmp) > 32 { '+' } else { ' ' };
-            self.print(format_args!("{tmp:<32.32}{plus}"));
+            self.output(&format!("{tmp:<32.32}{plus}"));
             let idle = ((now - session.idle_since.load()) / 60) as i32;
             if idle != 0 {
                 let mut hours = idle / 60;
@@ -1957,13 +1949,13 @@ impl Session {
                 let days = hours / 24;
                 hours -= days * 24;
                 if days > 9 {
-                    self.print(format_args!("{days:2}d{hours:02}"));
+                    self.output(&format!("{days:2}d{hours:02}"));
                 } else if days != 0 {
-                    self.print(format_args!("{days}d{hours:02}h"));
+                    self.output(&format!("{days}d{hours:02}h"));
                 } else if hours != 0 {
-                    self.print(format_args!("{hours:2}:{minutes:02}"));
+                    self.output(&format!("{hours:2}:{minutes:02}"));
                 } else {
-                    self.print(format_args!("   {minutes:2}"));
+                    self.output(&format!("   {minutes:2}"));
                 }
             } else {
                 self.output("     ");
@@ -2022,7 +2014,7 @@ impl Session {
 
         // Output /what header.
         let pad = "";
-        self.print(format_args!("\n Name            Users{pad:extend$}  Idle  Title\n ----            -----{pad:extend$}  ----  -----\n"));
+        self.output(&format!("\n Name            Users{pad:extend$}  Idle  Title\n ----            -----{pad:extend$}  ----  -----\n"));
 
         for discussion in &sendlist.discussions {
             self.output_char(Space);
@@ -2033,7 +2025,7 @@ impl Session {
             let disc = &discussion.name;
             let plus = if length(disc) > 15 { '+' } else { ' ' };
             let star = if member { '*' } else { Space };
-            self.print(format_args!("{disc:<15.15}{plus}{members:3}{star} "));
+            self.output(&format!("{disc:<15.15}{plus}{members:3}{star} "));
             let idle = ((now - discussion.idle_since.load()) / 60) as i32;
             if idle != 0 {
                 let mut hours = idle / 60;
@@ -2041,24 +2033,24 @@ impl Session {
                 let days = hours / 24;
                 hours -= days * 24;
                 if days != 0 {
-                    self.print(format_args!("{days:extend$}d{hours:02}:{minutes:02}  "));
+                    self.output(&format!("{days:extend$}d{hours:02}:{minutes:02}  "));
                 } else if hours != 0 {
                     let width = extend + 3;
-                    self.print(format_args!("{hours:width$}:{minutes:02}  "));
+                    self.output(&format!("{hours:width$}:{minutes:02}  "));
                 } else {
                     let width = extend + 6;
-                    self.print(format_args!("{minutes:width$}  "));
+                    self.output(&format!("{minutes:width$}  "));
                 }
             } else {
                 let width = extend + 8;
-                self.print(format_args!("{pad:width$}"));
+                self.output(&format!("{pad:width$}"));
             }
             if discussion.permitted(self) {
                 let title = &discussion.title;
                 if length(title) > 49 {
-                    self.print(format_args!("{title:<48.48}+\n"));
+                    self.output(&format!("{title:<48.48}+\n"));
                 } else {
-                    self.print(format_args!("{title}\n"));
+                    self.output(&format!("{title}\n"));
                 }
             } else {
                 self.output("<Private>\n");
@@ -2075,7 +2067,7 @@ impl Session {
         let t = Timestamp::now();
 
         let date = t.date(0, 0);
-        self.print(format_args!("{date}\n")); // Print current date and time.
+        self.output(&format!("{date}\n")); // Print current date and time.
     }
 
     // Do /signal command.
@@ -2101,7 +2093,7 @@ impl Session {
                 self.output("Usage: /signal public [on|off]\n");
             } else {
                 let on = if self.signal_public.load() { "on" } else { "off" };
-                self.print(format_args!("Signals are {on} for public messages.\n"));
+                self.output(&format!("Signals are {on} for public messages.\n"));
             }
         } else if match_(&mut args, "private", 2) {
             if match_(&mut args, "on", 2) {
@@ -2114,17 +2106,17 @@ impl Session {
                 self.output("Usage: /signal private [on|off]\n");
             } else {
                 let on = if self.signal_private.load() { "on" } else { "off" };
-                self.print(format_args!("Signals are {on} for private messages.\n"));
+                self.output(&format!("Signals are {on} for private messages.\n"));
             }
         } else if !args.is_empty() {
             self.output("Usage: /signal [public|private] [on|off]\n");
         } else if self.signal_public.load() == self.signal_private.load() {
             let on = if self.signal_public.load() { "on" } else { "off" };
-            self.print(format_args!("Signals are {on} for both public and private messages.\n"));
+            self.output(&format!("Signals are {on} for both public and private messages.\n"));
         } else {
             let pub_on = if self.signal_public.load() { "on" } else { "off" };
             let priv_on = if self.signal_private.load() { "on" } else { "off" };
-            self.print(format_args!("Signals are {pub_on} for public messages and {priv_on} for private messages.\n"));
+            self.output(&format!("Signals are {pub_on} for public messages and {priv_on} for private messages.\n"));
         }
     }
 
@@ -2167,7 +2159,7 @@ impl Session {
                 self.print_sessions(&default_sendlist.sessions);
                 if !default_sendlist.discussions.is_empty() {
                     let s = if default_sendlist.discussions.len() == 1 { "" } else { "s" };
-                    self.print(format_args!(" and discussion{s} "));
+                    self.output(&format!(" and discussion{s} "));
                     self.print_discussions(&default_sendlist.discussions);
                 }
             } else {
@@ -2197,14 +2189,14 @@ impl Session {
                 self.set_blurb(Some(if quoted || bracketed { &blurb[1..blurb.len() - 1] } else { blurb }));
                 if !entry {
                     let blurb = self.blurb();
-                    self.print(format_args!("Your blurb has been set to{blurb}.\n"));
+                    self.output(&format!("Your blurb has been set to{blurb}.\n"));
                 }
             }
         } else if entry {
             self.set_blurb(None);
         } else if !self.blurb.lock().is_empty() {
             let blurb = self.blurb();
-            self.print(format_args!("Your blurb is currently set to{blurb}.\n"));
+            self.output(&format!("Your blurb is currently set to{blurb}.\n"));
         } else {
             self.output("You do not currently have a blurb set.\n");
         }
@@ -2297,17 +2289,17 @@ impl Session {
         }
         if let Some((reserved, u)) = User::find_reserved(name) {
             let a = if user == u { "your" } else { "a" };
-            self.print(format_args!("\"{reserved}\" is {a} reserved name. (not created)\n"));
+            self.output(&format!("\"{reserved}\" is {a} reserved name. (not created)\n"));
             return;
         }
         if let Some((session, discussion)) = self.find_sendable(name, &mut sessionmatches, &mut discussionmatches, false, true, true, true) {
             if let Some(session) = session {
                 let found_name = session.name();
-                self.print(format_args!("There is already someone named \"{found_name}\". (not created)\n"));
+                self.output(&format!("There is already someone named \"{found_name}\". (not created)\n"));
                 return;
             } else if let Some(discussion) = discussion {
                 let found_name = &discussion.name;
-                self.print(format_args!("There is already a discussion named \"{found_name}\". (not created)\n"));
+                self.output(&format!("There is already a discussion named \"{found_name}\". (not created)\n"));
                 return;
             }
         }
@@ -2316,7 +2308,7 @@ impl Session {
         self.enqueue_others(CreateNotify::new(discussion.clone(), 0));
         let disc = &discussion.name;
         let title = &discussion.title;
-        self.print(format_args!("You have created discussion {disc}, \"{title}\".\n"));
+        self.output(&format!("You have created discussion {disc}, \"{title}\".\n"));
     }
 
     // Do /destroy command.
@@ -2516,7 +2508,7 @@ impl Session {
         if let Some((reserved, u)) = User::find_reserved(args)
             && user != u
         {
-            self.print(format_args!("\"{reserved}\" is a reserved name.  (name unchanged)\n"));
+            self.output(&format!("\"{reserved}\" is a reserved name.  (name unchanged)\n"));
             return;
         }
         if let Some((session, discussion)) = self.find_sendable(args, &mut sessionmatches, &mut discussionmatches, false, true, true, true) {
@@ -2527,12 +2519,12 @@ impl Session {
                 }
             } else if let Some(discussion) = discussion {
                 let found_name = &discussion.name;
-                self.print(format_args!("There is already a discussion named \"{found_name}\". (name unchanged)\n"));
+                self.output(&format!("There is already a discussion named \"{found_name}\". (name unchanged)\n"));
                 return;
             }
         }
         self.enqueue_others(RenameNotify::new(&self.name(), args, 0));
-        self.print(format_args!("You have changed your name to \"{args}\".\n"));
+        self.output(&format!("You have changed your name to \"{args}\".\n"));
         *self.name.lock() = args.to_string();
         *self.name_obj.lock() = Some(Name::new(self, &self.name(), &self.blurb()));
     }
@@ -2567,10 +2559,10 @@ impl Session {
             trim(&mut args);
             if !args.is_empty() {
                 *self.oops_text.lock() = args.to_string();
-                self.print(format_args!("Your /oops text is now \"{args}\".\n"));
+                self.output(&format!("Your /oops text is now \"{args}\".\n"));
             } else {
                 let oops_text = self.oops_text.lock().clone();
-                self.print(format_args!("Your /oops text is currently \"{oops_text}\".\n"));
+                self.output(&format!("Your /oops text is currently \"{oops_text}\".\n"));
             }
         } else {
             let last_message = self.last_message.lock().clone();
@@ -2905,7 +2897,7 @@ impl Session {
                     "Valid options are: terse, verbose, both, default.\n",
                 ));
             } else if !args.is_empty() {
-                self.print(format_args!("No help available for \"/set {args}\".\n"));
+                self.output(&format!("No help available for \"/set {args}\".\n"));
             } else {
                 self.output(concat!(
                     "The /set command is used to set both system variables and user variables.\n",
@@ -2936,7 +2928,7 @@ impl Session {
                     "Valid options are: terse, verbose, both, default.\n",
                 ));
             } else if !args.is_empty() {
-                self.print(format_args!("No help available for \"/display {args}\".\n"));
+                self.output(&format!("No help available for \"/display {args}\".\n"));
             } else {
                 self.output(concat!(
                     "The /display command is used to display both system variables and user\n",
@@ -2961,7 +2953,7 @@ impl Session {
                 "text of the \"oops\" message.\n",
             ));
         } else if !args.is_empty() {
-            self.print(format_args!("No help available for \"{args}\".\n"));
+            self.output(&format!("No help available for \"{args}\".\n"));
         } else {
             self.output(concat!(
                 "Known commands:\n",
@@ -3101,12 +3093,12 @@ impl Session {
                 let days = hours / 24;
                 hours -= days * 24;
                 if days != 0 {
-                    self.print(format_args!("{days}d{hours:02}:{minutes:02}"));
+                    self.output(&format!("{days}d{hours:02}:{minutes:02}"));
                 } else if hours != 0 {
-                    self.print(format_args!("{hours}:{minutes:02}"));
+                    self.output(&format!("{hours}:{minutes:02}"));
                 } else {
                     let s = if minutes == 1 { "" } else { "s" };
-                    self.print(format_args!("{minutes} minute{s}"));
+                    self.output(&format!("{minutes} minute{s}"));
                 }
             }
             if flag {
@@ -3119,7 +3111,7 @@ impl Session {
                 self.output("; ");
             }
             let s = if sendlist.discussions.len() == 1 { "" } else { "s" };
-            self.print(format_args!("discussion{s} "));
+            self.output(&format!("discussion{s} "));
             self.print_discussions(&sendlist.discussions);
 
             for discussion in &sendlist.discussions {
@@ -3128,7 +3120,7 @@ impl Session {
         }
 
         if count > 1 {
-            self.print(format_args!(".) [{count} people]\n"));
+            self.output(&format!(".) [{count} people]\n"));
         } else if count == 1 && !sendlist.discussions.is_empty() {
             self.output(".) [1 person]\n");
         } else {
