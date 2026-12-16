@@ -36,8 +36,17 @@ pub enum AwayState {
     Gone,
 }
 
-// Input function pointer type.
-pub type InputFuncPtr = fn(&Arc<Session>, &str);
+// Login states, which select the function to process an input line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoginState {
+    PreLogin,
+    AwaitingLogin,
+    AwaitingPassword,
+    AwaitingName,
+    AwaitingBlurb,
+    AwaitingTransferConfirmation,
+    LoggedIn,
+}
 
 // Session and/or discussion found to match a sendlist string.
 pub type Sendable = (Option<Arc<Session>>, Option<Arc<Discussion>>);
@@ -57,7 +66,7 @@ pub struct Session {
     pub id: usize,                                      // session ID, unique while the server runs
     pub user: Mutex<Option<Arc<User>>>,                 // user this session belongs to
     pub telnet: Mutex<Option<Arc<Telnet>>>,             // telnet connection for this session
-    pub input_func: AtomicCell<Option<InputFuncPtr>>,   // function pointer for input processor
+    pub login_state: AtomicCell<LoginState>,            // login state, for input processor
     pub lines: Mutex<VecDeque<String>>,                 // unprocessed input lines
     pub output: Mutex<OutputBuffer>,                    // temporary output buffer
     pub pending: OutputStream,                          // pending output stream
@@ -101,9 +110,9 @@ impl Session {
         let session = Arc::new(Session {
             id: SESSION_COUNTER.fetch_add(1), // Assign unique session ID.
             user: Mutex::new(None),
-            telnet: Mutex::new(Some(t.clone())), // Save Telnet pointer.
-            input_func: AtomicCell::new(None),   // No input function.
-            lines: Mutex::new(VecDeque::new()),  // No pending input lines.
+            telnet: Mutex::new(Some(t.clone())),                // Save Telnet pointer.
+            login_state: AtomicCell::new(LoginState::PreLogin), // No input function.
+            lines: Mutex::new(VecDeque::new()),                 // No pending input lines.
             output: Mutex::new(OutputBuffer::new()),
             pending: OutputStream::new(),
             user_vars: Mutex::new(HashMap::new()),
@@ -283,14 +292,14 @@ impl Session {
         }
     }
 
-    // Save input line.
-    pub fn save_input_line(&self, line: &str) {
-        self.lines.lock().push_back(line.to_string());
+    // Initialize login sequence, starting with the login prompt.
+    pub fn init_login_sequence(self: &Arc<Self>) {
+        self.set_login_state(LoginState::AwaitingLogin, Some("login: "));
     }
 
-    // Set input function and prompt.
-    pub fn set_input_function(self: &Arc<Self>, input: Option<InputFuncPtr>, prompt: Option<&str>) {
-        self.input_func.store(input);
+    // Set login state and prompt.
+    pub fn set_login_state(self: &Arc<Self>, state: LoginState, prompt: Option<&str>) {
+        self.login_state.store(state);
 
         if let Some(prompt) = prompt
             && let Some(telnet) = self.telnet()
@@ -298,33 +307,46 @@ impl Session {
             telnet.prompt(prompt);
         }
 
-        // Process lines as long as we still have a defined input function and
-        // the session is still connected.
-        while let Some(input_func) = self.input_func.load()
-            && self.telnet().is_some()
-        {
-            let Some(line) = self.lines.lock().pop_front() else { break };
-            input_func(self, &line);
-            self.enqueue_output(); // Enqueue output buffer (if any).
-        }
+        // Process any pending lines.
+        self.process_pending_lines();
     }
 
-    // Initialize input function to Login.
-    pub fn init_input_function(self: &Arc<Self>) {
-        self.set_input_function(Some(Session::login), Some("login: "));
+    // Process lines as long as we still have a state which takes input and
+    // the session is still connected.
+    pub fn process_pending_lines(self: &Arc<Self>) {
+        while self.login_state.load() != LoginState::PreLogin && self.telnet().is_some() {
+            let Some(line) = self.lines.lock().pop_front() else { break };
+            self.dispatch_input(&line);
+        }
     }
 
     // Process an input line.
-    pub fn input(self: &Arc<Self>, line: &str) {
+    pub fn handle_input(self: &Arc<Self>, line: &str) {
         self.pending.dequeue(); // Dequeue all acknowledged output.
-        if let Some(input_func) = self.input_func.load() {
-            // If available, call immediately.
-            input_func(self, line);
-            self.enqueue_output(); // Enqueue output buffer (if any).
-        } else {
-            // Otherwise, save input line for later.
-            self.save_input_line(line);
+        self.dispatch_input(line);
+    }
+
+    // Call the input line processor for the current login state.
+    fn dispatch_input(self: &Arc<Self>, line: &str) {
+        match self.login_state.load() {
+            LoginState::PreLogin => {
+                // Not ready for input yet, save input line for later.
+                self.save_input_line(line);
+                return;
+            }
+            LoginState::AwaitingLogin => self.handle_login_input(line),
+            LoginState::AwaitingPassword => self.handle_password_input(line),
+            LoginState::AwaitingName => self.handle_name_input(line),
+            LoginState::AwaitingBlurb => self.handle_blurb_input(line),
+            LoginState::AwaitingTransferConfirmation => self.handle_transfer_input(line),
+            LoginState::LoggedIn => self.process_input(line),
         }
+        self.enqueue_output(); // Enqueue output buffer (if any).
+    }
+
+    // Save input line.
+    pub fn save_input_line(&self, line: &str) {
+        self.lines.lock().push_back(line.to_string());
     }
 
     // Remove a discussion from the user's list of discussions.
@@ -572,7 +594,7 @@ impl Session {
     }
 
     // Process login prompt response.
-    pub fn login(self: &Arc<Self>, input: &str) {
+    pub fn handle_login_input(self: &Arc<Self>, input: &str) {
         let Some(telnet) = self.telnet() else { return };
         let mut line = input;
 
@@ -598,16 +620,16 @@ impl Session {
             }
 
             telnet.do_echo.store(false); // Disable echoing.
-            self.set_input_function(Some(Session::password), Some("Password: ")); // Password prompt.
+            self.set_login_state(LoginState::AwaitingPassword, Some("Password: ")); // Password prompt.
         } else {
             // No password required. (guest account)
             self.print_reserved_names();
-            self.set_input_function(Some(Session::entered_name), Some("Enter name: ")); // Name prompt.
+            self.set_login_state(LoginState::AwaitingName, Some("Enter name: ")); // Name prompt.
         }
     }
 
     // Process password prompt response.
-    pub fn password(self: &Arc<Self>, line: &str) {
+    pub fn handle_password_input(self: &Arc<Self>, line: &str) {
         let Some(telnet) = self.telnet() else { return };
 
         telnet.output_char(Newline); // Send newline.
@@ -629,13 +651,13 @@ impl Session {
                 return;
             }
 
-            self.set_input_function(Some(Session::login), Some("login: ")); // Login prompt.
+            self.set_login_state(LoginState::AwaitingLogin, Some("login: ")); // Login prompt.
             *self.user.lock() = None;
             return;
         }
 
         self.print_reserved_names();
-        self.set_input_function(Some(Session::entered_name), Some("Enter name: ")); // Name prompt.
+        self.set_login_state(LoginState::AwaitingName, Some("Enter name: ")); // Name prompt.
     }
 
     // Check name availability.
@@ -646,19 +668,19 @@ impl Session {
 
         if name.eq_ignore_ascii_case("me") {
             self.output("The keyword \"me\" is reserved.  Choose another name.\n");
-            self.set_input_function(Some(Session::entered_name), Some("Enter name: ")); // Name prompt.
+            self.set_login_state(LoginState::AwaitingName, Some("Enter name: ")); // Name prompt.
             return false;
         }
 
         if name.eq_ignore_ascii_case("default") {
             self.output("The keyword \"default\" is reserved.  Choose another name.\n");
-            self.set_input_function(Some(Session::entered_name), Some("Enter name: ")); // Name prompt.
+            self.set_login_state(LoginState::AwaitingName, Some("Enter name: ")); // Name prompt.
             return false;
         }
 
         if name.eq_ignore_ascii_case("A") {
             self.output("\"A\" is a reserved discussion name.  Choose another name.\n");
-            self.set_input_function(Some(Session::entered_name), Some("Enter name: ")); // Name prompt.
+            self.set_login_state(LoginState::AwaitingName, Some("Enter name: ")); // Name prompt.
             return false;
         }
 
@@ -666,7 +688,7 @@ impl Session {
             && user != u
         {
             telnet.print(format_args!("\"{}\" is{} a reserved name.  Choose another.\n", reserved, if double_check { " now" } else { "" }));
-            self.set_input_function(Some(Session::entered_name), Some("Enter name: ")); // Name prompt.
+            self.set_login_state(LoginState::AwaitingName, Some("Enter name: ")); // Name prompt.
             return false;
         }
 
@@ -681,7 +703,7 @@ impl Session {
                             self.close(true);
                         } else {
                             telnet.print(format_args!("You are{} attached elsewhere under that name.\n", if double_check { " now" } else { "" }));
-                            self.set_input_function(Some(Session::transfer_session), Some("Transfer active session? [no] "));
+                            self.set_login_state(LoginState::AwaitingTransferConfirmation, Some("Transfer active session? [no] "));
                         }
                         return false;
                     } else {
@@ -697,7 +719,7 @@ impl Session {
                         session.name(),
                         if double_check { "now" } else { "already" }
                     ));
-                    self.set_input_function(Some(Session::entered_name), Some("Enter name: "));
+                    self.set_login_state(LoginState::AwaitingName, Some("Enter name: "));
                     return false;
                 }
             } else if let Some(discussion) = discussion {
@@ -706,7 +728,7 @@ impl Session {
                     if double_check { "now" } else { "already" },
                     discussion.name
                 ));
-                self.set_input_function(Some(Session::entered_name), Some("Enter name: "));
+                self.set_login_state(LoginState::AwaitingName, Some("Enter name: "));
                 return false;
             }
         }
@@ -715,7 +737,7 @@ impl Session {
     }
 
     // Process name prompt response.
-    pub fn entered_name(self: &Arc<Self>, line: &str) {
+    pub fn handle_name_input(self: &Arc<Self>, line: &str) {
         let (Some(user), Some(telnet)) = (self.user(), self.telnet()) else { return };
         let mut line = line;
 
@@ -734,29 +756,29 @@ impl Session {
         }
 
         if self.check_name_availability(&self.name(), false, false) {
-            self.set_input_function(Some(Session::entered_blurb), Some("Enter blurb: "));
+            self.set_login_state(LoginState::AwaitingBlurb, Some("Enter blurb: "));
         }
     }
 
     // Process transfer prompt response.
-    pub fn transfer_session(self: &Arc<Self>, input: &str) {
+    pub fn handle_transfer_input(self: &Arc<Self>, input: &str) {
         let Some(telnet) = self.telnet() else { return };
         let mut line = input;
 
         if !match_(&mut line, "yes", 1) {
             telnet.output("Session not transferred.\n");
-            self.set_input_function(Some(Session::entered_name), Some("Enter name: "));
+            self.set_login_state(LoginState::AwaitingName, Some("Enter name: "));
             return;
         }
 
         if self.check_name_availability(&self.name(), true, true) {
             telnet.output("(That session is now gone.)\n");
-            self.set_input_function(Some(Session::entered_blurb), Some("Enter blurb: "));
+            self.set_login_state(LoginState::AwaitingBlurb, Some("Enter blurb: "));
         }
     }
 
     // Process blurb prompt response.
-    pub fn entered_blurb(self: &Arc<Self>, input: &str) {
+    pub fn handle_blurb_input(self: &Arc<Self>, input: &str) {
         let (Some(user), Some(telnet)) = (self.user(), self.telnet()) else { return };
         let mut line = input.to_string();
 
@@ -799,7 +821,7 @@ impl Session {
 
         telnet.history.lock().clear(); // Reset input history.
 
-        self.set_input_function(Some(Session::process_input), None); // Set normal input routine.
+        self.set_login_state(LoginState::LoggedIn, None); // Set normal input routine.
     }
 
     // Process normal input.

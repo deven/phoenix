@@ -456,7 +456,7 @@ impl Telnet {
 
         // Initialize user input processing function, send login prompt.
         if let Some(session) = self.session() {
-            session.init_input_function();
+            session.init_login_sequence();
         }
     }
 
@@ -1170,7 +1170,7 @@ impl Telnet {
         self.mark.store(None); // Wipe mark.
         self.prompt.lock().clear(); // Wipe prompt.
 
-        session.input(&line); // Call state-specific input line processor.
+        session.handle_input(&line); // Call state-specific input line processor.
 
         let mut data = self.data.lock();
         if data.len() > Self::INPUT_SIZE {
