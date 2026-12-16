@@ -8,6 +8,7 @@
 //
 
 use crate::atomic::{AtomicLoginOption, AtomicNameOption, AtomicSessionOption, AtomicText, AtomicUsizeOption};
+use crate::connection::{Connection, ConnectionInner, ConnectionMsg};
 use crate::constants::*;
 use crate::login::Login;
 use crate::name::Name;
@@ -15,7 +16,6 @@ use crate::output::{MessageType, Output, TextOutput};
 use crate::sendlist::Sendlist;
 use crate::session::{Session, SessionMsg};
 use crate::string::{isalpha, islower, isupper, length};
-use crate::telnet::{ConnectionMsg, Telnet, TelnetInner};
 use crate::terminal::{Terminal, TerminalType};
 use crate::text::Text;
 use crate::timestamp::Timestamp;
@@ -29,8 +29,6 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio::time::{Instant, timeout_at};
 use tracing::{Instrument, Span, info_span};
-
-static CONNECTION_COUNTER: AtomicUsize = AtomicUsize::new(1); // Next connection ID.
 
 // Time to wait for more output before the input line is redrawn.
 const REDRAW_DELAY: Duration = Duration::from_millis(2);
@@ -156,8 +154,8 @@ impl Eq for Editor {}
 // Data about a particular editor.
 #[derive(Debug)]
 pub struct EditorInner {
-    pub conn: usize,                                           // connection ID, unique while the server runs
-    pub telnet: Weak<TelnetInner>,                             // telnet connection for this editor
+    pub conn: usize,                                           // number of the connection
+    pub connection: Weak<ConnectionInner>,                     // connection for this editor
     pub tx: mpsc::UnboundedSender<EditorMsg>,                  // mailbox of this editor
     pub rx: Mutex<Option<mpsc::UnboundedReceiver<EditorMsg>>>, // receiver for the mailbox, until the editor's task starts
     pub login: AtomicLoginOption,                              // link to login object, until logged in
@@ -191,11 +189,11 @@ impl Editor {
     pub const KILL_RING_MAX: usize = 1; // XXX Save last kill.
 
     // constructor
-    pub fn new(telnet: Weak<TelnetInner>) -> Self {
+    pub fn new(connection: Weak<ConnectionInner>, conn: usize) -> Self {
         let (tx, rx) = mpsc::unbounded_channel();
         Editor(Arc::new(EditorInner {
-            conn: CONNECTION_COUNTER.fetch_add(1, Ordering::Relaxed),
-            telnet,
+            conn,
+            connection,
             tx,
             rx: Mutex::new(Some(rx)),
             login: AtomicLoginOption::new(None),
@@ -224,9 +222,9 @@ impl Editor {
         }))
     }
 
-    // Get the telnet connection for this editor, if it still exists.
-    pub fn telnet(&self) -> Option<Telnet> {
-        self.0.telnet.upgrade().map(Telnet)
+    // Get the connection for this editor, if it still exists.
+    pub fn connection(&self) -> Option<Connection> {
+        self.0.connection.upgrade().map(Connection)
     }
 
     // Get the number of the connection, for the log.  (Unlike the file descriptor, it is never used again.)
@@ -241,7 +239,7 @@ impl Editor {
 
     // file descriptor of the connection (-1 if there is no connection)
     pub fn fd(&self) -> RawFd {
-        self.telnet().map_or(-1, |telnet| telnet.fd())
+        self.connection().map_or(-1, |connection| connection.fd())
     }
 
     // Send a message to this editor.  (If the editor has gone, so has its connection, and the message means nothing.)
@@ -434,31 +432,31 @@ impl Editor {
             self.0.out.lock().clear();
         }
         self.0.closing.store(true, Ordering::Relaxed);
-        if let Some(telnet) = self.telnet() {
-            telnet.send(ConnectionMsg::Close { drain });
+        if let Some(connection) = self.connection() {
+            connection.send(ConnectionMsg::Close { drain });
         }
     }
 
     // Set whether the connection closes on EOF.
     pub fn set_close_on_eof(&self, value: bool) {
-        if let Some(telnet) = self.telnet() {
-            telnet.set_close_on_eof(value);
+        if let Some(connection) = self.connection() {
+            connection.set_close_on_eof(value);
         }
     }
 
     // How far does the server control echoing of the user's input?
     pub fn echo_control(&self) -> EchoControl {
-        self.telnet().map_or(EchoControl::None, |telnet| telnet.echo_control())
+        self.connection().map_or(EchoControl::None, |connection| connection.echo_control())
     }
 
     // Is the server echoing the user's input?
     pub fn get_echo(&self) -> bool {
-        self.telnet().is_some_and(|telnet| telnet.get_echo())
+        self.connection().is_some_and(|connection| connection.get_echo())
     }
 
     pub fn set_echo(&self, flag: bool) {
-        if let Some(telnet) = self.telnet() {
-            telnet.set_echo(flag);
+        if let Some(connection) = self.connection() {
+            connection.set_echo(flag);
         }
     }
 
@@ -471,9 +469,9 @@ impl Editor {
     pub fn flush_output(&self, acknowledge: bool) {
         let text = std::mem::take(&mut *self.0.out.lock());
         if (acknowledge || !text.is_empty())
-            && let Some(telnet) = self.telnet()
+            && let Some(connection) = self.connection()
         {
-            telnet.send(ConnectionMsg::Output { text, acknowledge });
+            connection.send(ConnectionMsg::Output { text, acknowledge });
         }
     }
 
@@ -551,7 +549,7 @@ impl Editor {
 
     // Should input be echoed right now?
     pub fn echoing(&self) -> bool {
-        self.telnet().is_some_and(|telnet| telnet.get_echo()) && self.do_echo() && !self.undrawn()
+        self.connection().is_some_and(|connection| connection.get_echo()) && self.do_echo() && !self.undrawn()
     }
 
     // echo output byte
@@ -928,7 +926,7 @@ impl Editor {
             return;
         }
         self.set_undrawn(true);
-        let lines = if self.telnet().is_some_and(|telnet| telnet.get_echo()) && self.do_echo() {
+        let lines = if self.connection().is_some_and(|connection| connection.get_echo()) && self.do_echo() {
             if self.start() == 0 && self.end() == 0 {
                 return;
             }
@@ -1810,8 +1808,8 @@ impl Editor {
                 match n {
                     CONTROL_E => {
                         // Toggle remote echo.
-                        if let Some(telnet) = self.telnet() {
-                            telnet.set_echo(!telnet.get_echo());
+                        if let Some(connection) = self.connection() {
+                            connection.set_echo(!connection.get_echo());
                         }
                     }
                     _ => self.output_char(BELL),
@@ -1967,7 +1965,9 @@ impl Editor {
                     CONTROL_B => self.backward_char(),
                     CONTROL_C => self.set_state(EditorState::ControlC), // Compose character.
                     CONTROL_D => {
-                        if self.telnet().is_some_and(|telnet| telnet.close_on_eof()) && self.0.point.load(Ordering::Relaxed) == self.free() && self.free() == 0
+                        if self.connection().is_some_and(|connection| connection.close_on_eof())
+                            && self.0.point.load(Ordering::Relaxed) == self.free()
+                            && self.free() == 0
                         {
                             // (Ask for this like anything else which closes the connection, so that it is done after
                             // the input before it.)
@@ -2023,7 +2023,7 @@ mod tests {
 
     // An editor with no connection: what it would display goes nowhere, but its input line can be examined.
     fn editor() -> Editor {
-        let editor = Editor::new(Weak::new());
+        let editor = Editor::new(Weak::new(), 0);
         editor.home(Terminal::new(Some(TerminalType::Ansi), Terminal::DEFAULT_WIDTH, Terminal::DEFAULT_HEIGHT));
         editor
     }
@@ -2043,7 +2043,7 @@ mod tests {
     // Input received while the terminal is away is kept, and processed when the terminal comes home.
     #[test]
     fn test_typeahead() {
-        let editor = Editor::new(Weak::new());
+        let editor = Editor::new(Weak::new(), 0);
         assert!(!editor.has_terminal());
         assert_eq!(editor.terminal_id(), None);
         type_in(&editor, "gue");

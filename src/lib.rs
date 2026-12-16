@@ -35,6 +35,7 @@
 #[macro_use]
 pub mod atomic;
 pub mod block;
+pub mod connection;
 pub mod constants;
 pub mod discussion;
 pub mod editor;

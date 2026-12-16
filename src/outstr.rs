@@ -165,7 +165,7 @@ mod tests {
     #[test]
     fn test_acknowledge() {
         let stream = OutputStream::new();
-        let editor = Editor::new(Weak::new());
+        let editor = Editor::new(Weak::new(), 0);
 
         // Output is only queued while detached, and there is nothing to acknowledge.
         stream.enqueue(None, TextOutput::new("one").into());

@@ -11,9 +11,9 @@
 // the character constants they are used with.
 use crate::VERSION;
 use crate::atomic::AtomicAbortHandleOption;
+use crate::connection::{Connection, ConnectionMsg};
 use crate::constants::*;
 use crate::editor::{EchoControl, Editor, EditorMsg};
-use crate::login::Login;
 use crate::outbuf::OutputBuffer;
 use crate::server::Server;
 use crate::string::strerror;
@@ -30,7 +30,7 @@ use tokio::io::Interest;
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 use tokio::time::sleep;
-use tracing::{Instrument, info, warn};
+use tracing::{Instrument, warn};
 
 // Define an enum of TELNET codes.  A code converts to a byte, and a byte to a code if it is one of those known here.
 macro_rules! telnet_codes {
@@ -138,17 +138,6 @@ repr_u8_enum! {
     default = Idle
 }
 
-static COUNT: AtomicCell<i32> = AtomicCell::new(0); // Count of telnet connections. (global)
-
-// Messages to a connection.  (These are not specific to the protocol of the connection.)
-#[derive(Debug)]
-pub enum ConnectionMsg {
-    // Output from the editor.  If it is to be acknowledged, it is (or completes) an entry of the session history.
-    Output { text: String, acknowledge: bool },
-    Close { drain: bool }, // close the connection, after sending the output so far or at once
-    TimedOut,              // stop waiting for a closing connection to acknowledge the last output
-}
-
 // I/O events selected for a connection.  (This replaces the fd_set bits used for select() by the C++ FDTable class.)
 #[derive(Debug)]
 pub struct Select {
@@ -217,36 +206,34 @@ impl Eq for Telnet {}
 // Data about a particular telnet connection.
 #[derive(Debug)]
 pub struct TelnetInner {
-    pub server: Server,                                            // server this connection belongs to
-    pub editor: Editor,                                            // line editor for this connection
-    pub tx: mpsc::UnboundedSender<ConnectionMsg>,                  // mailbox of this connection
-    pub rx: Mutex<Option<mpsc::UnboundedReceiver<ConnectionMsg>>>, // receiver for the mailbox, until the task starts
-    pub input: Mutex<Vec<u8>>,                                     // input for the editor, collected while reading
-    pub any_input: AtomicBool,                                     // any input for the editor so far?
-    pub skip_newline: AtomicBool,                                  // skip the character after a carriage return which wasn't passed on?
-    pub terminal: Mutex<Option<Terminal>>,                         // terminal, until the connection is ready for a login
-    pub fd: AtomicI32,                                             // file descriptor
-    pub select: Select,                                            // I/O events selected
-    pub stream: Mutex<Option<Arc<TcpStream>>>,                     // TCP connection
-    pub naws_width: AtomicI32,                                     // NAWS negotiated screen width
-    pub naws_height: AtomicI32,                                    // NAWS negotiated screen height
-    pub output_buffer: Mutex<OutputBuffer>,                        // pending data output
-    pub command_buffer: Mutex<OutputBuffer>,                       // pending command output
-    pub outstanding: AtomicI32,                                    // outstanding acknowledgement count
-    pub state: AtomicU8,                                           // input state (0/\r/IAC/WILL/WONT/DO/DONT/SB)
-    pub unwritten: AtomicUsize,                                    // entries to acknowledge when the output has been written
-    pub closing: AtomicBool,                                       // connection closing?
-    pub detaching: AtomicBool,                                     // login or session to be detached?
-    pub finished: AtomicBool,                                      // connection finished with, and to be closed now?
-    pub close_timeout: AtomicAbortHandleOption,                    // close timeout task
-    pub close_on_eof: AtomicBool,                                  // close connection on EOF?
-    pub acknowledge: AtomicBool,                                   // use telnet TIMING-MARK option?
-    pub echo: AtomicU8,                                            // ECHO option (local)
-    pub lsga: AtomicU8,                                            // SUPPRESS-GO-AHEAD option (local)
-    pub rsga: AtomicU8,                                            // SUPPRESS-GO-AHEAD option (remote)
-    pub lbin: AtomicU8,                                            // TRANSMIT-BINARY option (local)
-    pub rbin: AtomicU8,                                            // TRANSMIT-BINARY option (remote)
-    pub naws: AtomicU8,                                            // NAWS option (remote)
+    pub server: Server,                           // server this connection belongs to
+    pub editor: Editor,                           // line editor for this connection
+    pub tx: mpsc::UnboundedSender<ConnectionMsg>, // mailbox of this connection
+    pub input: Mutex<Vec<u8>>,                    // input for the editor, collected while reading
+    pub any_input: AtomicBool,                    // any input for the editor so far?
+    pub skip_newline: AtomicBool,                 // skip the character after a carriage return which wasn't passed on?
+    pub terminal: Mutex<Option<Terminal>>,        // terminal, until the connection is ready for a login
+    pub fd: AtomicI32,                            // file descriptor
+    pub select: Select,                           // I/O events selected
+    pub stream: Mutex<Option<Arc<TcpStream>>>,    // TCP connection
+    pub naws_width: AtomicI32,                    // NAWS negotiated screen width
+    pub naws_height: AtomicI32,                   // NAWS negotiated screen height
+    pub output_buffer: Mutex<OutputBuffer>,       // pending data output
+    pub command_buffer: Mutex<OutputBuffer>,      // pending command output
+    pub outstanding: AtomicI32,                   // outstanding acknowledgement count
+    pub state: AtomicU8,                          // input state (0/\r/IAC/WILL/WONT/DO/DONT/SB)
+    pub unwritten: AtomicUsize,                   // entries to acknowledge when the output has been written
+    pub closing: AtomicBool,                      // connection closing?
+    pub detaching: AtomicBool,                    // login or session to be detached?
+    pub finished: AtomicBool,                     // connection finished with, and to be closed now?
+    pub close_timeout: AtomicAbortHandleOption,   // close timeout task
+    pub acknowledge: AtomicBool,                  // use telnet TIMING-MARK option?
+    pub echo: AtomicU8,                           // ECHO option (local)
+    pub lsga: AtomicU8,                           // SUPPRESS-GO-AHEAD option (local)
+    pub rsga: AtomicU8,                           // SUPPRESS-GO-AHEAD option (remote)
+    pub lbin: AtomicU8,                           // TRANSMIT-BINARY option (local)
+    pub rbin: AtomicU8,                           // TRANSMIT-BINARY option (remote)
+    pub naws: AtomicU8,                           // NAWS option (remote)
     // One-shot option callbacks: call check_options() when the reply to the option's initial negotiation arrives, then
     // disarm.  (The C++ called the function pointer and then set it to NULL.)
     pub echo_callback: AtomicBool, // ECHO callback (local)
@@ -262,24 +249,6 @@ pub struct TelnetInner {
 impl Telnet {
     pub const CLOSE_TIMEOUT_TIME: Duration = Duration::from_secs(10); // close timeout
     pub const BUF_SIZE: usize = 32768; // size of input buffer
-
-    // Log calling host and port.
-    pub fn log_caller(&self) {
-        let Some(stream) = self.0.stream.lock().clone() else { return };
-
-        let conn = self.editor().conn();
-        match stream.peer_addr() {
-            Ok(saddr) => {
-                let ip = saddr.ip();
-                let port = saddr.port();
-                info!(conn, "Accepted connection from {ip} port {port}.")
-            }
-            Err(e) => {
-                let strerror = strerror(&e);
-                warn!(conn, "Telnet::LogCaller(): getpeername(): {strerror}");
-            }
-        }
-    }
 
     // Queue an output character in a buffer, as it is sent.
     fn queue_char(output: &mut OutputBuffer, byte: char) {
@@ -620,14 +589,6 @@ impl Telnet {
         self.0.closing.store(value, Ordering::Relaxed);
     }
 
-    pub fn close_on_eof(&self) -> bool {
-        self.0.close_on_eof.load(Ordering::Relaxed)
-    }
-
-    pub fn set_close_on_eof(&self, value: bool) {
-        self.0.close_on_eof.store(value, Ordering::Relaxed);
-    }
-
     pub fn acknowledge(&self) -> bool {
         self.0.acknowledge.load(Ordering::Relaxed)
     }
@@ -683,15 +644,11 @@ impl Telnet {
     }
 
     // Telnet constructor.
-    pub fn new(server: &Server, stream: TcpStream) -> Self {
-        let (tx, rx) = mpsc::unbounded_channel();
-
-        // (The editor refers back to its connection.)
-        let telnet = Telnet(Arc::new_cyclic(|telnet| TelnetInner {
+    pub fn new(server: &Server, editor: &Editor, tx: mpsc::UnboundedSender<ConnectionMsg>, stream: TcpStream) -> Self {
+        Telnet(Arc::new(TelnetInner {
             server: server.clone(),
-            editor: Editor::new(telnet.clone()),
+            editor: editor.clone(),
             tx,
-            rx: Mutex::new(Some(rx)),
             input: Mutex::new(Vec::new()),
             any_input: AtomicBool::new(false),
             skip_newline: AtomicBool::new(false),
@@ -711,7 +668,6 @@ impl Telnet {
             detaching: AtomicBool::new(false),
             finished: AtomicBool::new(false),
             close_timeout: AtomicAbortHandleOption::new(None),              // no close timeout
-            close_on_eof: AtomicBool::new(true),                            // close on EOF
             acknowledge: AtomicBool::new(false),                            // Test TIMING-MARK option before use.
             echo: AtomicU8::new(0),                                         // ECHO option off (local)
             lsga: AtomicU8::new(0),                                         // SUPPRESS-GO-AHEAD option off (local)
@@ -727,23 +683,7 @@ impl Telnet {
             naws_callback: AtomicBool::new(false),                          // no NAWS callback (remote)
             welcome_sent: AtomicBool::new(false),                           // welcome banner not sent yet
             sb_state: AtomicU8::new(TelnetSubnegotiationState::Idle as u8), // telnet subnegotiation state = idle
-        }));
-
-        COUNT.fetch_add(1); // Increment connection count.
-
-        telnet.log_caller(); // Log calling host and port.
-
-        let login = Login::new(server, telnet.editor()); // Create a new Login for this connection.
-        telnet.editor().set_login(Some(login.clone()));
-
-        telnet.read_select(); // Select new connection for reading.
-
-        login.reset_login_timeout(); // Reset login timeout.
-
-        // Initiate TELNET protocol option negotiations.
-        telnet.init_telnet_options();
-
-        telnet
+        }))
     }
 
     // Initiate TELNET protocol option negotiations.
@@ -770,11 +710,6 @@ impl Telnet {
 
         // Send welcome banner.
         self.welcome();
-    }
-
-    // Count of telnet connections.
-    pub fn count() -> i32 {
-        COUNT.load()
     }
 
     // How far does the server control echoing of the user's input?
@@ -856,15 +791,14 @@ impl Telnet {
 
         self.editor().closed(); // The editor has nothing more to do.
 
-        self.server().closed(self.fd()); // Remove from the server's connections.
         let stream = self.0.stream.lock().take(); // Close connection.
         drop(stream);
         self.no_read_select(); // Don't select closed connections!
         self.no_write_select();
         self.command_buffer().reset(); // Destroy command output buffer.
         self.output_buffer().reset(); // Destroy data output buffer.
-        COUNT.fetch_sub(1); // Decrement connection count.
         self.0.fd.store(-1, Ordering::Relaxed); // Connection is closed.
+        self.server().closed(self.editor().conn()); // Remove from the server's connections.
     }
 
     // Telnet stream can input data.
@@ -1385,13 +1319,16 @@ impl Telnet {
 
     // Spawn a task to handle the selected I/O events as they occur, until the connection is closed.  (This replaces the
     // select() loop.)
-    pub fn spawn(&self) {
+    //
+    // (The task keeps the connection, which nothing else may refer to, for as long as it lasts.)
+    pub fn spawn(&self, connection: Connection, mut rx: mpsc::UnboundedReceiver<ConnectionMsg>) {
         let Some(stream) = self.0.stream.lock().clone() else { return };
-        self.editor().spawn(); // Start the editor's task.
-        let Some(mut rx) = self.0.rx.lock().take() else { return };
+        self.read_select(); // Select new connection for reading.
+        self.init_telnet_options(); // Initiate TELNET protocol option negotiations.
         let telnet = self.clone();
         tokio::spawn(
             async move {
+                let _connection = connection;
                 let mut msgs = Vec::new();
 
                 // Handle messages and I/O until the connection is closed.
@@ -1437,7 +1374,6 @@ impl Telnet {
 
 const fn assert_send_sync_static<T: Send + Sync + 'static>() {}
 const _: () = {
-    assert_send_sync_static::<ConnectionMsg>();
     assert_send_sync_static::<TelnetCommand>();
     assert_send_sync_static::<TelnetOption>();
     assert_send_sync_static::<TelnetState>();

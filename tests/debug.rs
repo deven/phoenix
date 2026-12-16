@@ -10,6 +10,7 @@
 // (Proving that the server can be run on another thread takes the compiler deeper than its default limit.)
 #![recursion_limit = "256"]
 
+use phoenix_cmc::connection::Protocol;
 use phoenix_cmc::login::{Login, LoginState};
 use phoenix_cmc::server::Server;
 use phoenix_cmc::session::Session;
@@ -78,7 +79,8 @@ fn debug_formatting_terminates() {
         assert!(data.contains("Login(AwaitingName, fd "), "{data}");
 
         // The editor belongs to a connection, which refers to it.
-        let telnet = editor.telnet().unwrap();
+        let connection = editor.connection().unwrap();
+        let Protocol::Telnet(telnet) = &connection.0.protocol;
         assert_eq!(format!("{editor:?}"), format!("Editor(fd {})", telnet.fd()));
         assert!(*telnet.editor() == editor);
         let data = format!("{:?}", telnet.0);
@@ -110,5 +112,5 @@ fn debug_formatting_terminates() {
         assert!(data.contains("DiscussionInner"), "{data}");
     }
     let data = format!("{server:?}");
-    assert!(data.contains("Telnet(fd "), "{data}");
+    assert!(data.contains("Connection(1, Telnet(fd "), "{data}");
 }

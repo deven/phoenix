@@ -8,13 +8,14 @@
 //
 
 use crate::atomic::AtomicAbortHandleOption;
+use crate::connection::{Connection, ConnectionMsg};
 use crate::discussion::Discussion;
 use crate::logging::close_log;
 use crate::login::Login;
 use crate::phoenix::{SERVER_PATH, crash, duration, quit, system_uptime};
 use crate::session::Session;
 use crate::string::strerror;
-use crate::telnet::{ConnectionMsg, Telnet};
+use crate::telnet::Telnet;
 use crate::text::Text;
 use crate::timestamp::Timestamp;
 use crate::user::USER_MANAGER;
@@ -25,7 +26,6 @@ use std::error::Error;
 use std::fmt;
 use std::io::{self, ErrorKind};
 use std::net::{Ipv4Addr, SocketAddrV4};
-use std::os::fd::RawFd;
 use std::os::unix::process::CommandExt;
 use std::process::{Command, exit};
 use std::sync::Arc;
@@ -113,7 +113,7 @@ pub struct ServerInner {
     pub port: i32,                                             // TCP port the server listens on
     pub debug: AtomicBool,                                     // Running in the foreground?
     pub listener: Mutex<Option<std::net::TcpListener>>,        // Listening socket (until the server runs).
-    pub connections: Mutex<BTreeMap<RawFd, Telnet>>,           // Open telnet connections, by file descriptor.
+    pub connections: Mutex<BTreeMap<usize, Connection>>,       // Open connections, by number.
     pub ready: Notify,                                         // Notified after an event is handled.
     pub tx: mpsc::UnboundedSender<ServerMsg>,                  // mailbox of the server
     pub rx: Mutex<Option<mpsc::UnboundedReceiver<ServerMsg>>>, // receiver for the mailbox, until the server runs
@@ -242,17 +242,20 @@ impl Server {
         // every read; see Telnet::quick_ack().)
         Telnet::quick_ack(&stream);
 
-        let t = Telnet::new(self, stream);
-        if t.fd() == -1 {
-            return;
-        }
-        self.0.connections.lock().insert(t.fd(), t.clone());
-        t.spawn();
+        // (The connection can't remove itself from the list before it is in it.)
+        let mut connections = self.0.connections.lock();
+        let connection = Connection::telnet(self, stream);
+        connections.insert(connection.id(), connection);
     }
 
-    // A telnet connection has closed.
-    pub fn closed(&self, fd: RawFd) {
-        self.0.connections.lock().remove(&fd);
+    // A connection has closed.
+    pub fn closed(&self, conn: usize) {
+        self.0.connections.lock().remove(&conn);
+    }
+
+    // Get the number of open connections.
+    pub fn connection_count(&self) -> usize {
+        self.0.connections.lock().len()
     }
 
     // Close all connections, and stop listening.
@@ -260,19 +263,19 @@ impl Server {
     pub async fn close_all(&self) {
         drop(self.0.listener.lock().take());
 
-        let connections: Vec<Telnet> = self.0.connections.lock().values().cloned().collect();
+        let connections: Vec<Connection> = self.0.connections.lock().values().cloned().collect();
 
         // First stop all of them sending, so that nobody is told of the others being detached.
-        for t in &connections {
-            t.finish();
+        for connection in &connections {
+            connection.finish();
         }
 
         // Their own tasks close them, and their sessions detach from them, which only takes a moment.
-        for t in &connections {
-            t.send(ConnectionMsg::TimedOut);
+        for connection in &connections {
+            connection.send(ConnectionMsg::TimedOut);
         }
         let deadline = Instant::now() + Duration::from_secs(1);
-        while (Telnet::count() != 0 || Session::sessions().iter().any(|session| session.editor().is_some())) && Instant::now() < deadline {
+        while (self.connection_count() != 0 || Session::sessions().iter().any(|session| session.editor().is_some())) && Instant::now() < deadline {
             sleep(Duration::from_millis(1)).await;
         }
     }
@@ -453,7 +456,7 @@ impl Server {
 
     // Exit if shutting down and no users are left.
     pub async fn check_shutdown(&self) -> Result<(), ServerError> {
-        if Telnet::count() != 0 || !Login::logins().is_empty() || !Session::sessions().is_empty() {
+        if self.connection_count() != 0 || !Login::logins().is_empty() || !Session::sessions().is_empty() {
             return Ok(());
         }
 
