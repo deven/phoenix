@@ -1,0 +1,194 @@
+// -*- Rust -*-
+//
+// Global constants.
+//
+// Copyright 1992-2021 Deven T. Corzine <deven@ties.org>
+//
+// SPDX-License-Identifier: MIT
+//
+
+// The character constants keep their original names, since the names of the
+// accented letters are case-sensitive. (e.g. A_grave vs. a_grave)
+#![allow(non_upper_case_globals)]
+
+// Internal character constants.
+pub const UnquotedUnderscore: char = '\u{80}';
+pub const Separator: char = '\u{81}';
+
+// ASCII character constants.
+pub const Null: char = '\0';
+pub const ControlA: char = '\x01';
+pub const ControlB: char = '\x02';
+pub const ControlC: char = '\x03';
+pub const ControlD: char = '\x04';
+pub const ControlE: char = '\x05';
+pub const ControlF: char = '\x06';
+pub const ControlG: char = '\x07';
+pub const Bell: char = '\x07';
+pub const ControlH: char = '\x08';
+pub const Backspace: char = '\x08';
+pub const ControlI: char = '\x09';
+pub const Tab: char = '\x09';
+pub const ControlJ: char = '\x0a';
+pub const Linefeed: char = '\x0a';
+pub const Newline: char = '\x0a';
+pub const ControlK: char = '\x0b';
+pub const ControlL: char = '\x0c';
+pub const ControlM: char = '\x0d';
+pub const Return: char = '\x0d';
+pub const ControlN: char = '\x0e';
+pub const ControlO: char = '\x0f';
+pub const ControlP: char = '\x10';
+pub const ControlQ: char = '\x11';
+pub const ControlR: char = '\x12';
+pub const ControlS: char = '\x13';
+pub const ControlT: char = '\x14';
+pub const ControlU: char = '\x15';
+pub const ControlV: char = '\x16';
+pub const ControlW: char = '\x17';
+pub const ControlX: char = '\x18';
+pub const ControlY: char = '\x19';
+pub const ControlZ: char = '\x1a';
+pub const Escape: char = '\x1b';
+pub const Space: char = ' ';
+pub const Exclamation: char = '!';
+pub const Quote: char = '"';
+pub const PoundSign: char = '#';
+pub const DollarSign: char = '$';
+pub const Percent: char = '%';
+pub const Ampersand: char = '&';
+pub const SingleQuote: char = '\'';
+pub const LeftParen: char = '(';
+pub const RightParen: char = ')';
+pub const Asterisk: char = '*';
+pub const Plus: char = '+';
+pub const Comma: char = ',';
+pub const Minus: char = '-';
+pub const Period: char = '.';
+pub const Slash: char = '/';
+pub const Zero: char = '0';
+pub const One: char = '1';
+pub const Two: char = '2';
+pub const Three: char = '3';
+pub const Four: char = '4';
+pub const Five: char = '5';
+pub const Six: char = '6';
+pub const Seven: char = '7';
+pub const Eight: char = '8';
+pub const Nine: char = '9';
+pub const Colon: char = ':';
+pub const Semicolon: char = ';';
+pub const LessThan: char = '<';
+pub const Equals: char = '=';
+pub const GreaterThan: char = '>';
+pub const Question: char = '?';
+pub const LeftBracket: char = '[';
+pub const Backslash: char = '\\';
+pub const RightBracket: char = ']';
+pub const Carat: char = '^';
+pub const Underscore: char = '_';
+pub const Backquote: char = '`';
+pub const LeftBrace: char = '{';
+pub const VerticalBar: char = '|';
+pub const RightBrace: char = '}';
+pub const Tilde: char = '~';
+pub const Delete: char = '\x7f';
+pub const CSI: char = '\u{9b}';
+
+// Latin-1 character constants.
+pub const NBSpace: char = '\u{a0}';
+pub const InvertedExclamation: char = '\u{a1}';
+pub const CentSign: char = '\u{a2}';
+pub const PoundSterling: char = '\u{a3}';
+pub const GeneralCurrencySign: char = '\u{a4}';
+pub const YenSign: char = '\u{a5}';
+pub const BrokenVerticalBar: char = '\u{a6}';
+pub const SectionSign: char = '\u{a7}';
+pub const Umlaut: char = '\u{a8}';
+pub const Copyright: char = '\u{a9}';
+pub const FeminineOrdinal: char = '\u{aa}';
+pub const LeftAngleQuote: char = '\u{ab}';
+pub const NotSign: char = '\u{ac}';
+pub const SoftHyphen: char = '\u{ad}';
+pub const RegisteredTrademark: char = '\u{ae}';
+pub const MacronAccent: char = '\u{af}';
+pub const DegreeSign: char = '\u{b0}';
+pub const PlusMinus: char = '\u{b1}';
+pub const SuperscriptTwo: char = '\u{b2}';
+pub const SuperscriptThree: char = '\u{b3}';
+pub const AcuteAccent: char = '\u{b4}';
+pub const MicroSign: char = '\u{b5}';
+pub const ParagraphSign: char = '\u{b6}';
+pub const MiddleDot: char = '\u{b7}';
+pub const Cedilla: char = '\u{b8}';
+pub const SuperscriptOne: char = '\u{b9}';
+pub const MasculineOrdinal: char = '\u{ba}';
+pub const RightAngleQuote: char = '\u{bb}';
+pub const OneFourth: char = '\u{bc}';
+pub const OneHalf: char = '\u{bd}';
+pub const ThreeFourths: char = '\u{be}';
+pub const InvertedQuestion: char = '\u{bf}';
+pub const A_grave: char = '\u{c0}';
+pub const A_acute: char = '\u{c1}';
+pub const A_circumflex: char = '\u{c2}';
+pub const A_tilde: char = '\u{c3}';
+pub const A_umlaut: char = '\u{c4}';
+pub const A_ring: char = '\u{c5}';
+pub const AE_ligature: char = '\u{c6}';
+pub const C_cedilla: char = '\u{c7}';
+pub const E_grave: char = '\u{c8}';
+pub const E_acute: char = '\u{c9}';
+pub const E_circumflex: char = '\u{ca}';
+pub const E_umlaut: char = '\u{cb}';
+pub const I_grave: char = '\u{cc}';
+pub const I_acute: char = '\u{cd}';
+pub const I_circumflex: char = '\u{ce}';
+pub const I_umlaut: char = '\u{cf}';
+pub const ETH_Icelandic: char = '\u{d0}';
+pub const N_tilde: char = '\u{d1}';
+pub const O_grave: char = '\u{d2}';
+pub const O_acute: char = '\u{d3}';
+pub const O_circumflex: char = '\u{d4}';
+pub const O_tilde: char = '\u{d5}';
+pub const O_umlaut: char = '\u{d6}';
+pub const MultiplySign: char = '\u{d7}';
+pub const O_slash: char = '\u{d8}';
+pub const U_grave: char = '\u{d9}';
+pub const U_acute: char = '\u{da}';
+pub const U_circumflex: char = '\u{db}';
+pub const U_umlaut: char = '\u{dc}';
+pub const Y_acute: char = '\u{dd}';
+pub const THORN_Icelandic: char = '\u{de}';
+pub const sz_ligature: char = '\u{df}';
+pub const a_grave: char = '\u{e0}';
+pub const a_acute: char = '\u{e1}';
+pub const a_circumflex: char = '\u{e2}';
+pub const a_tilde: char = '\u{e3}';
+pub const a_umlaut: char = '\u{e4}';
+pub const a_ring: char = '\u{e5}';
+pub const ae_ligature: char = '\u{e6}';
+pub const c_cedilla: char = '\u{e7}';
+pub const e_grave: char = '\u{e8}';
+pub const e_acute: char = '\u{e9}';
+pub const e_circumflex: char = '\u{ea}';
+pub const e_umlaut: char = '\u{eb}';
+pub const i_grave: char = '\u{ec}';
+pub const i_acute: char = '\u{ed}';
+pub const i_circumflex: char = '\u{ee}';
+pub const i_umlaut: char = '\u{ef}';
+pub const eth_Icelandic: char = '\u{f0}';
+pub const n_tilde: char = '\u{f1}';
+pub const o_grave: char = '\u{f2}';
+pub const o_acute: char = '\u{f3}';
+pub const o_circumflex: char = '\u{f4}';
+pub const o_tilde: char = '\u{f5}';
+pub const o_umlaut: char = '\u{f6}';
+pub const DivisionSign: char = '\u{f7}';
+pub const o_slash: char = '\u{f8}';
+pub const u_grave: char = '\u{f9}';
+pub const u_acute: char = '\u{fa}';
+pub const u_circumflex: char = '\u{fb}';
+pub const u_umlaut: char = '\u{fc}';
+pub const y_acute: char = '\u{fd}';
+pub const thorn_Icelandic: char = '\u{fe}';
+pub const y_umlaut: char = '\u{ff}';

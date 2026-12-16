@@ -1,0 +1,49 @@
+// -*- Rust -*-
+//
+// Phoenix CMC library.
+//
+// Copyright 1992-2021 Deven T. Corzine <deven@ties.org>
+//
+// SPDX-License-Identifier: MIT
+//
+
+//! Phoenix CMC - Conferencing system server
+//!
+//! This is a port of the original C++ implementation of the Phoenix server.
+//! The modules correspond to the original source files, except that the C++
+//! utility classes (String, Pointer, List, Set, Hash) are replaced by types
+//! from the standard library, and the select()-based event loop is replaced
+//! by Tokio tasks.
+//!
+//! The server is configured when it is built, like the C++ server:
+//!
+//! * `PHOENIX_PORT` - default TCP port to listen on (default 9999)
+//! * `PHOENIX_LIBDIR` - directory the server runs in, which contains the
+//!   "passwd" file and the logs (default "/usr/local/lib/phoenix")
+//! * `PHOENIX_SERVER_PATH` - path of the installed server executable, used
+//!   to restart the server (default "/usr/local/sbin/phoenixd")
+//! * the "guest-access" feature enables the guest account (on by default)
+
+pub mod block;
+pub mod constants;
+pub mod discussion;
+pub mod event;
+pub mod eventqueue;
+pub mod fd;
+pub mod fdtable;
+pub mod listen;
+pub mod makepw;
+pub mod name;
+pub mod outbuf;
+pub mod output;
+pub mod outstr;
+pub mod phoenix;
+pub mod sendlist;
+pub mod session;
+pub mod set;
+pub mod string;
+pub mod telnet;
+pub mod timestamp;
+pub mod user;
+
+pub use phoenix::{main, run};

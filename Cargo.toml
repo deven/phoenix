@@ -1,0 +1,50 @@
+# -*- TOML -*-
+#
+# Cargo manifest for building the Phoenix server executable.
+#
+# Copyright 1992-2021 Deven T. Corzine <deven@ties.org>
+#
+# SPDX-License-Identifier: MIT
+#
+
+[package]
+name          = "phoenix-cmc"
+version       = "2.0.0"
+edition       = "2024"
+rust-version  = "1.100"
+authors       = ["Deven T. Corzine <deven@ties.org>"]
+description   = "Phoenix Computer-Mediated Communication system"
+documentation = "https://docs.rs/phoenix-cmc"
+readme        = "README.md"
+homepage      = "https://phoenix-cmc.org/"
+repository    = "https://github.com/deven/phoenix/"
+license       = "MIT"
+keywords      = ["cmc", "chat", "conferencing", "communication", "im", "instant message"]
+default-run = "phoenixd"
+exclude = ["/C", "/C++", "/client", "/STREAMS", "/OODB", "/TODO", "/MAKEDIST", "/sign_release", "/update_copyrights"]
+
+[features]
+default = ["guest-access"]
+guest-access = []                   # Enable guest access.
+
+[lib]
+name = "phoenix_cmc"
+
+[[bin]]
+name = "phoenixd"
+path = "src/main.rs"
+
+[[bin]]
+name = "makepw"
+path = "src/bin/makepw.rs"
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+crossbeam-utils = "0.8"
+nix = { version = "0.32", features = ["fs", "process"] }
+parking_lot = "0.12"
+pwhash = "1"
+rand = "0.8"
+rpassword = "7"
+socket2 = "0.6"
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
