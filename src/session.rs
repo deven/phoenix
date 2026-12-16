@@ -2374,18 +2374,23 @@ impl Session {
         }
         let default_sendlist = self.default_sendlist();
         if let Some(default_sendlist) = default_sendlist {
-            if !default_sendlist.sessions.is_empty() {
-                self.print_sessions(&default_sendlist.sessions);
-                if !default_sendlist.discussions.is_empty() {
-                    let s = if default_sendlist.discussions.len() == 1 { "" } else { "s" };
-                    self.output(&format!(" and discussion{s} "));
-                    self.print_discussions(&default_sendlist.discussions);
-                }
-            } else {
-                self.print_discussions(&default_sendlist.discussions);
-            }
+            self.print_sendlist(&default_sendlist);
         }
         self.output(".\n");
+    }
+
+    // Print the sessions and discussions of a sendlist.
+    pub fn print_sendlist(&self, sendlist: &Sendlist) {
+        if !sendlist.sessions.is_empty() {
+            self.print_sessions(&sendlist.sessions);
+            if !sendlist.discussions.is_empty() {
+                let s = if sendlist.discussions.len() == 1 { "" } else { "s" };
+                self.output(&format!(" and discussion{s} "));
+                self.print_discussions(&sendlist.discussions);
+            }
+        } else {
+            self.print_discussions(&sendlist.discussions);
+        }
     }
 
     // Do /blurb command (or blurb set on entry).
