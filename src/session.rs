@@ -10,9 +10,9 @@
 use crate::VERSION;
 use crate::atomic::{
     AtomicAwayState, AtomicEditorOption, AtomicHashMap, AtomicMessageOption, AtomicName, AtomicSendlistOption, AtomicText, AtomicTimestamp, AtomicUserOption,
-    AtomicVec,
 };
 use crate::constants::*;
+use crate::directory::{Directory, Named};
 use crate::discussion::Discussion;
 use crate::editor::Editor;
 use crate::format_text;
@@ -56,8 +56,6 @@ pub type Sendable = (Option<Session>, Vec<Session>, Option<Discussion>, Vec<Disc
 pub const REPORT_IDLE_DEFAULT: i64 = 10; // Report idle time of this many minutes or more.
 
 pub static SESSION_COUNTER: AtomicUsize = AtomicUsize::new(1); // Next session ID.
-static SESSIONS: LazyLock<AtomicVec<Session>> = LazyLock::new(AtomicVec::empty); // List of signed-on sessions.
-static DISCUSSIONS: LazyLock<AtomicVec<Discussion>> = LazyLock::new(AtomicVec::empty); // List of active discussions.
 
 // default session-level system variables
 pub static DEFAULTS: LazyLock<AtomicHashMap<String, String>> = LazyLock::new(|| {
@@ -401,12 +399,12 @@ impl Session {
 
     // Get the list of signed-on sessions, as it is now.
     pub fn sessions() -> Arc<Vec<Session>> {
-        SESSIONS.snapshot()
+        Directory::current().sessions().clone()
     }
 
     // Get the list of active discussions, as it is now.
     pub fn discussions() -> Arc<Vec<Discussion>> {
-        DISCUSSIONS.snapshot()
+        Directory::current().discussions().clone()
     }
 
     // Get the session ID.
@@ -716,36 +714,14 @@ impl Session {
         self.send(SessionMsg::Closed);
     }
 
-    // The lists of sessions and discussions are only changed by the server's task, with these functions.
-
-    // Add a session to the signed-on list.
-    pub fn add(session: &Session) {
-        SESSIONS.push_front(session.clone());
-    }
-
-    // Remove a session from the signed-on list.
-    pub fn remove(session: &Session) {
-        SESSIONS.remove(session);
-    }
-
-    // Add a discussion to the list of active discussions, and start its task.
-    pub fn add_discussion(discussion: &Discussion) {
-        DISCUSSIONS.push_back(discussion.clone());
-        discussion.spawn();
-    }
-
-    // Remove a discussion from the list of active discussions.
-    pub fn remove_discussion(discussion: &Discussion) {
-        DISCUSSIONS.remove(discussion);
-    }
-
     // Make sure discussion A exists.
     pub fn ensure_discussion_a() {
-        if !DISCUSSIONS.iter().any(|discussion| discussion.name() == "A") {
+        if Directory::current().find("A").is_none() {
             // Silently create the discussion. (no creator)
             let discussion = Discussion::new(None, "A", "General Discussion", true);
-            DISCUSSIONS.push_front(discussion.clone());
-            discussion.spawn();
+            if Directory::add_discussion(&discussion) {
+                discussion.spawn();
+            }
         }
     }
 
@@ -797,55 +773,47 @@ impl Session {
         let mut session = None;
         let mut discussion = None;
 
-        if do_sessions {
-            if let Some(me) = me
-                && sendlist.eq_ignore_ascii_case("me")
-            {
-                sessionmatches.push(me.clone());
-                return (Some(me.clone()), sessionmatches, None, discussionmatches);
-            }
+        if do_sessions
+            && let Some(me) = me
+            && sendlist.eq_ignore_ascii_case("me")
+        {
+            return (Some(me.clone()), vec![me.clone()], None, discussionmatches);
+        }
 
-            for s in Self::sessions().iter() {
-                let name = s.name_only();
-                if name == sendlist {
-                    session = Some(s.clone());
-                    sessionmatches.push(s.clone());
-                } else if !exact {
-                    let pos = match_name(&name, sendlist);
-                    if pos != 0 {
-                        if pos == 1 {
-                            count += 1;
-                            sessionlead = Some(s.clone());
-                        }
-                        sessionmatches.push(s.clone());
+        // A whole name comes before any part of another.
+        let directory = Directory::current();
+        let can_use = |d: &Discussion| !member || me.is_some_and(|me| d.is_member(me));
+        match directory.find(sendlist) {
+            Some(Named::Session(s)) if do_sessions => return (Some(s.clone()), vec![s.clone()], None, discussionmatches),
+            Some(Named::Discussion(d)) if do_discussions && can_use(d) => return (None, sessionmatches, Some(d.clone()), vec![d.clone()]),
+            _ if exact => return (None, sessionmatches, None, discussionmatches),
+            _ => {}
+        }
+
+        if do_sessions {
+            for s in directory.sessions().iter() {
+                let pos = match_name(&s.name_only(), sendlist);
+                if pos != 0 {
+                    if pos == 1 {
+                        count += 1;
+                        sessionlead = Some(s.clone());
                     }
+                    sessionmatches.push(s.clone());
                 }
             }
         }
 
         if do_discussions {
-            for d in Self::discussions().iter() {
-                if member && !me.is_some_and(|me| d.is_member(me)) {
-                    continue;
-                }
-                if d.name() == sendlist {
-                    discussion = Some(d.clone());
-                    discussionmatches.push(d.clone());
-                } else if !exact {
-                    let pos = match_name(&d.name(), sendlist);
-                    if pos != 0 {
-                        if pos == 1 {
-                            count += 1;
-                            discussionlead = Some(d.clone());
-                        }
-                        discussionmatches.push(d.clone());
+            for d in directory.discussions().iter().filter(|d| can_use(d)) {
+                let pos = match_name(&d.name(), sendlist);
+                if pos != 0 {
+                    if pos == 1 {
+                        count += 1;
+                        discussionlead = Some(d.clone());
                     }
+                    discussionmatches.push(d.clone());
                 }
             }
-        }
-
-        if session.is_some() || discussion.is_some() {
-            return (session, sessionmatches, discussion, discussionmatches);
         }
 
         if count == 1 {
@@ -1577,7 +1545,7 @@ impl Session {
         let attached_pct = percent(attached);
         let detached_pct = percent(detached);
         terminal.output(&format!(" {here:3} {here_pct:3}%   {away:3} {away_pct:3}%   {busy:3} {busy_pct:3}%   {gone:3} {gone_pct:3}%   {attached:3} {attached_pct:3}%   {detached:3} {detached_pct:3}%   {total:3} 100%\n"));
-        let disc_count = DISCUSSIONS.len();
+        let disc_count = Self::discussions().len();
         terminal.output(&format!("\nDiscussions in use: {disc_count}\n\n"));
     }
 
@@ -2077,7 +2045,7 @@ impl Session {
         let mut extend = 0;
 
         // Check if any discussions exist.
-        if DISCUSSIONS.is_empty() {
+        if Self::discussions().is_empty() {
             terminal.output("No discussions currently exist.\n");
             return;
         }

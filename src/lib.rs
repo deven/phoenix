@@ -36,6 +36,7 @@ pub mod block;
 pub mod config;
 pub mod connection;
 pub mod constants;
+pub mod directory;
 pub mod discussion;
 pub mod editor;
 pub mod error;

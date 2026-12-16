@@ -10,6 +10,7 @@
 use crate::atomic::AtomicAbortHandleOption;
 use crate::config::Config;
 use crate::connection::{Connection, ConnectionMsg};
+use crate::directory::Directory;
 use crate::discussion::Discussion;
 use crate::inherit::{Inherited, pass_on};
 use crate::logging::close_log;
@@ -363,18 +364,14 @@ impl Server {
         match msg {
             ServerMsg::LoginClosed(login) => Login::remove(&login),
             ServerMsg::Enter(session, reply) => {
-                let free = Self::name_free(&session.name_only(), &session);
-                if free {
-                    Session::add(&session);
-                }
-                let _ = reply.send(free);
+                let _ = reply.send(Directory::add_session(&session));
             }
             ServerMsg::Exit(session, reply) => {
-                Session::remove(&session);
+                Directory::remove_session(&session);
                 let _ = reply.send(());
             }
             ServerMsg::Rename(session, name, reply) => {
-                let free = Self::name_free(&name, &session);
+                let free = Directory::rename_session(&session, &name);
                 if free {
                     session.set_name_and_blurb(&name, session.blurb());
                 }
@@ -382,16 +379,15 @@ impl Server {
             }
             ServerMsg::CreateDiscussion(creation, reply) => {
                 let Creation { creator, name, title, public } = creation;
-                let name_used = Session::sessions().iter().any(|session| session.name_only() == name.as_str())
-                    || Session::discussions().iter().any(|discussion| discussion.name() == name.as_str());
-                let discussion = (!name_used).then(|| Discussion::new(Some(&creator), &name, &title, public));
+                let discussion = Discussion::new(Some(&creator), &name, &title, public);
+                let discussion = Directory::add_discussion(&discussion).then_some(discussion);
                 if let Some(discussion) = &discussion {
-                    Session::add_discussion(discussion);
+                    discussion.spawn();
                 }
                 let _ = reply.send(discussion);
             }
             ServerMsg::DestroyDiscussion(discussion, reply) => {
-                Session::remove_discussion(&discussion);
+                Directory::remove_discussion(&discussion);
                 let _ = reply.send(());
             }
             ServerMsg::EnsureDiscussionA(reply) => {
@@ -401,12 +397,6 @@ impl Server {
             ServerMsg::Failed(err) => return Err(err),
         }
         Ok(())
-    }
-
-    // Is a name free for a session to use?  (Its own name is.)
-    fn name_free(name: &Text, session: &Session) -> bool {
-        !Session::sessions().iter().any(|other| other != session && other.name_only() == *name)
-            && !Session::discussions().iter().any(|discussion| discussion.name() == *name)
     }
 
     // Run the server: handle events until the server shuts down.  (This only returns if there is an error.)
