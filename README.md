@@ -45,3 +45,78 @@ single-threaded [select](https://en.wikipedia.org/wiki/Select_(Unix))-based
 implementing the TELNET protocol with a state machine.
 
 Initial development of this server began on November 30, 1992.
+
+## Running the server
+
+The server is being ported to [Rust](https://www.rust-lang.org/).  (The
+original C++ version is in the `C++` directory.)  To build and install it:
+
+    cargo build --release
+    install target/release/phoenixd /usr/local/sbin
+    install target/release/makepw /usr/local/bin
+
+Then run `phoenixd`.  It runs in the background, with its library directory,
+`/usr/local/lib/phoenix`, as its current directory.  The log files are in the
+`logs` directory in there, and `log` is a link to the latest one.  Users
+connect with `telnet <host> 9999`.
+
+### Configuration
+
+Every setting can be given on the command line, in an environment variable, or
+in the file `config.toml` in the library directory, in this order of priority.
+[`config.example.toml`](config.example.toml) has all settings for the file,
+with their defaults and what they mean, and `phoenixd --help` lists the options
+and the variables.  For example, these do the same:
+
+    phoenixd --telnet-port 2323 --login-timeout 120
+
+    PHOENIX_TELNET_PORT=2323 PHOENIX_LOGIN_TIMEOUT=120 phoenixd
+
+    # config.toml
+    [telnet]
+    port = 2323
+
+    [users]
+    login_timeout = 120
+
+The file is read when the server starts or is restarted.
+
+The server refuses to run as root unless it is told which user to run as.  With
+`user = "phoenix"`, it can be started as root to use a port below 1024, such
+as the standard port 23, and runs as that user once the port is open.
+
+To start the server from `cron`, for example every few minutes in case it isn't
+running, use `phoenixd --cron`.  This does nothing if it is.
+
+### User accounts
+
+The file `passwd` in the library directory has a line for each account:
+
+    username:password:reserved names:privilege level
+
+The password is encrypted with `makepw`.  An empty one means that none is
+needed.  Reserved names are separated by commas, and nobody else can use them;
+the first one is the default name of the user.  Administrators have privilege
+level 50 or more.  Lines which start with `#` are comments.
+
+Changes of this file are noticed within a few seconds.  It must end with a
+newline, or it is taken to be incomplete and isn't used.  Users can change
+their own passwords with `/passwd`.
+
+Unless `enable_guests` is off, anyone can sign on as `guest` without a
+password.
+
+### Commands for administrators
+
+| Command | Effect |
+|---|---|
+| `!display [<setting>,...]` | Display the settings of the server |
+| `!set <setting>=<value>` | Change a setting until the server is restarted |
+| `!tasks` | List what the server is doing, to find problems |
+| `!passwd restore` | Write the password file again if it is damaged |
+| `!nuke <user>` | Disconnect a user, or close a session which is detached |
+| `!restart [<seconds>\|!\|cancel]` | Restart the server, in 30 seconds by default |
+| `!down [<seconds>\|!\|cancel]` | Shut the server down |
+
+A setting is read from the configuration again when the server is restarted, so
+what was changed with `!set` is only temporary.
