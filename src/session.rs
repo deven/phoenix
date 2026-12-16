@@ -71,7 +71,7 @@ pub struct Session(pub Arc<SessionInner>);
 pub struct SessionInner {
     pub id: usize,                                      // session ID, unique while the server runs
     pub server: Server,                                 // server this session belongs to
-    pub user: Mutex<Option<Arc<User>>>,                 // user this session belongs to
+    pub user: Mutex<Option<User>>,                      // user this session belongs to
     pub telnet: Mutex<Option<Arc<Telnet>>>,             // telnet connection for this session
     pub login_state: AtomicCell<LoginState>,            // login state, for input processor
     pub lines: Mutex<VecDeque<String>>,                 // unprocessed input lines
@@ -175,11 +175,11 @@ impl Session {
     }
 
     // Get the user this session belongs to, if any.
-    pub fn user(&self) -> Option<Arc<User>> {
+    pub fn user(&self) -> Option<User> {
         self.0.user.lock().clone()
     }
 
-    pub fn set_user(&self, value: Option<Arc<User>>) {
+    pub fn set_user(&self, value: Option<User>) {
         *self.0.user.lock() = value;
     }
 
@@ -402,7 +402,7 @@ impl Session {
 
     // Get the account name of the user this session belongs to.
     pub fn user_name(&self) -> Text {
-        self.user().map(|user| user.user.clone()).unwrap_or_default()
+        self.user().map(|user| user.username()).unwrap_or_default()
     }
 
     // Get the current user name with the account name, as used in the log.
@@ -456,7 +456,7 @@ impl Session {
         // Disassociate from user.
         let user = self.0.user.lock().take();
         if let Some(user) = user {
-            user.sessions.lock().retain(|session| session != self);
+            user.remove_session(self);
         }
 
         // Release saved messages, sendlists and pending output, which could
@@ -806,7 +806,7 @@ impl Session {
     // Print user's reserved names.
     pub fn print_reserved_names(&self) {
         let (Some(user), Some(telnet)) = (self.user(), self.telnet()) else { return };
-        let reserved = user.reserved.lock().clone();
+        let reserved = user.reserved();
 
         let mut reserved = reserved.iter();
         if let Some(name) = reserved.next() {
@@ -850,7 +850,7 @@ impl Session {
             return;
         }
 
-        if self.user().is_none_or(|user| !user.password.lock().is_empty()) {
+        if self.user().is_none_or(|user| !user.password().is_empty()) {
             // Warn if echo can't be turned off.
             if telnet.echo.load() == 0 {
                 telnet.output("\n\x07Sorry, password probably WILL echo.\n\n");
@@ -878,11 +878,11 @@ impl Session {
 
         // Look up account again, in case it was changed or removed.
         if let Some(user) = self.user() {
-            self.set_user(User::get_user(&user.user));
+            self.set_user(User::get_user(&user.username()));
         }
 
         // Check against encrypted password.
-        if !self.user().is_some_and(|user| verify_password(line, &user.password.lock())) {
+        if !self.user().is_some_and(|user| verify_password(line, &user.password())) {
             telnet.output("Login incorrect.\n");
             let attempts = self.increment_attempts();
             if attempts >= Self::MAX_LOGIN_ATTEMPTS {
@@ -932,7 +932,7 @@ impl Session {
 
         match self.find_sendable(name, false, true, true, true) {
             (Some(session), _, _, _) => {
-                if session.user().is_some_and(|u| u == user) && user.privilege.load() > 0 {
+                if session.user().is_some_and(|u| u == user) && user.priv_level() > 0 {
                     if session.telnet().is_some() {
                         if transferring {
                             telnet.output("Transferring active session...\n");
@@ -979,7 +979,7 @@ impl Session {
         trim(&mut line);
         if line.is_empty() {
             // blank line
-            let reserved = user.reserved.lock().first().cloned();
+            let reserved = user.reserved().first().cloned();
             if let Some(reserved) = reserved {
                 self.set_name(reserved);
             } else {
@@ -1020,17 +1020,17 @@ impl Session {
         if !self.check_name_availability(&self.name_only(), true, false) {
             return;
         }
-        if line.is_empty() && !user.blurb.lock().is_empty() {
-            line = user.blurb.lock().to_string();
+        if line.is_empty() && !user.blurb().is_empty() {
+            line = user.blurb().to_string();
         }
         self.do_blurb(&line, true);
 
         telnet.login_sequence_finished();
 
         self.set_signed_on(true); // Session is signed on.
-        self.set_priv_level(user.privilege.load()); // Initialize privilege level from User.
+        self.set_priv_level(user.priv_level()); // Initialize privilege level from User.
         SESSIONS.lock().insert(0, self.clone()); // Add session to signed-on list.
-        user.add_session(self); // Add session to user list.
+        user.add_session(self.clone()); // Add session to user list.
         INITS.lock().retain(|session| session != self); // Remove session from initializing list.
 
         self.notify_entry(); // Notify other users of entry.
@@ -2103,7 +2103,7 @@ impl Session {
             } else {
                 self.output("-- ");
             }
-            let user_privilege = session.user().map(|user| user.privilege.load());
+            let user_privilege = session.user().map(|user| user.priv_level());
             self.output(if Some(session.priv_level()) == user_privilege { " " } else { "*" });
             let privilege = session.priv_level();
             self.output(&format!("{privilege:4}\n"));

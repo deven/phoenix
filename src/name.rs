@@ -22,12 +22,12 @@ use unicase::UniCase;
 // never changes; a session gets a new one when its name or blurb changes.
 #[derive(Clone, Debug)]
 pub struct Name {
-    pub user: Option<Arc<User>>, // User owning this session, if any.
-    pub session_id: usize,       // ID of session this name refers to.  (0 if none.)
-    pub reserved: bool,          // Is this one of the user's reserved names?
-    pub name_blurb: Text,        // Name with the blurb, e.g. "Name [blurb]".
-    pub name_len: usize,         // Length of the name alone.
-    pub column_display: Text,    // Name with the blurb, formatted for a column.
+    pub user: Option<User>,   // User owning this session, if any.
+    pub session_id: usize,    // ID of session this name refers to.  (0 if none.)
+    pub reserved: bool,       // Is this one of the user's reserved names?
+    pub name_blurb: Text,     // Name with the blurb, e.g. "Name [blurb]".
+    pub name_len: usize,      // Length of the name alone.
+    pub column_display: Text, // Name with the blurb, formatted for a column.
 }
 
 impl Name {
@@ -47,7 +47,7 @@ impl Name {
     }
 
     // Create a `Name` for a session of a user.
-    fn with_owner(user: Option<Arc<User>>, session_id: usize, name: &str, blurb: Option<&str>) -> Arc<Self> {
+    fn with_owner(user: Option<User>, session_id: usize, name: &str, blurb: Option<&str>) -> Arc<Self> {
         let reserved = user.as_ref().is_some_and(|user| User::find_reserved(name).is_some_and(|(_, u)| *user == u));
         let name_blurb = match blurb {
             Some(blurb) => Text::from(format!("{name} [{blurb}]")),
