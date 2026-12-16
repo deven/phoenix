@@ -438,7 +438,7 @@ impl Session {
         let Ok(runtime) = tokio::runtime::Handle::try_current() else { return };
         let session = self.clone();
         runtime.spawn(async move {
-            let _server = SERVER.lock();
+            let _server = SERVER.lock().await;
             if session.signed_on() && session.telnet().is_none() && session.user().is_some_and(|user| user.removed()) {
                 let who = session.name_user();
                 log!("Closing detached session {who}; account removed.");
@@ -449,10 +449,10 @@ impl Session {
     }
 
     // Sign on: enter the system, with the blurb given.  (lines holds any input lines typed ahead of the login sequence.)
-    pub fn sign_on(&self, blurb: &str, mut lines: VecDeque<String>) {
+    pub async fn sign_on(&self, blurb: &str, mut lines: VecDeque<String>) {
         let (Some(user), Some(telnet)) = (self.user(), self.telnet()) else { return };
 
-        self.do_blurb(blurb, true);
+        self.do_blurb(blurb, true).await;
 
         // Add session to signed-on list.
         SESSIONS.push_front(self.clone());
@@ -468,17 +468,17 @@ impl Session {
         Self::ensure_discussion_a();
 
         // Automatic commands: (all enqueue output)
-        self.do_join("A");
-        self.do_send("A");
-        self.do_who("");
-        self.do_howmany("");
+        self.do_join("A").await;
+        self.do_send("A").await;
+        self.do_who("").await;
+        self.do_howmany("").await;
 
         telnet.editor().reset_history(); // Reset input history.
 
         // Process any pending lines, as long as the session is still connected.
         while self.telnet().is_some() {
             let Some(line) = lines.pop_front() else { break };
-            self.dispatch_input(&line);
+            self.dispatch_input(&line).await;
         }
         self.enqueue_output(); // Enqueue output buffer (if any).
     }
@@ -576,14 +576,14 @@ impl Session {
     }
 
     // Process an input line.
-    pub fn handle_input(&self, line: &str) {
+    pub async fn handle_input(&self, line: &str) {
         self.0.pending.dequeue(); // Dequeue all acknowledged output.
-        self.dispatch_input(line);
+        self.dispatch_input(line).await;
     }
 
     // Call the input line processor.
-    pub fn dispatch_input(&self, line: &str) {
-        self.process_input(line);
+    pub async fn dispatch_input(&self, line: &str) {
+        self.process_input(line).await;
         self.enqueue_output(); // Enqueue output buffer (if any).
     }
 
@@ -821,7 +821,7 @@ impl Session {
     }
 
     // Process normal input.
-    pub fn process_input(&self, input: &str) {
+    pub async fn process_input(&self, input: &str) {
         let mut line = input;
 
         // XXX Make ! normal for average users?  normal if not a valid command?
@@ -835,85 +835,85 @@ impl Session {
             }
 
             if match_(&mut line, "!restart", 8) {
-                self.do_restart(line);
+                self.do_restart(line).await;
             } else if match_(&mut line, "!down", 5) {
-                self.do_down(line);
+                self.do_down(line).await;
             } else if match_(&mut line, "!nuke", 5) {
-                self.do_nuke(line);
+                self.do_nuke(line).await;
             } else {
                 self.output("Unknown !command.\n");
             }
         } else if line.starts_with('/') {
             trim(&mut line);
             if match_(&mut line, "/who", 2) {
-                self.do_who(line);
+                self.do_who(line).await;
             } else if match_(&mut line, "/idle", 2) {
-                self.do_idle(line);
+                self.do_idle(line).await;
             } else if match_(&mut line, "/blurb", 3) {
-                self.do_blurb(line, false);
+                self.do_blurb(line, false).await;
             } else if match_(&mut line, "/here", 2) {
-                self.do_here(line);
+                self.do_here(line).await;
             } else if match_(&mut line, "/away", 2) {
-                self.do_away(line);
+                self.do_away(line).await;
             } else if match_(&mut line, "/busy", 2) {
-                self.do_busy(line);
+                self.do_busy(line).await;
             } else if match_(&mut line, "/gone", 2) {
-                self.do_gone(line);
+                self.do_gone(line).await;
             } else if match_(&mut line, "/help", 2) {
-                self.do_help(line);
+                self.do_help(line).await;
             } else if match_(&mut line, "/send", 2) {
-                self.do_send(line);
+                self.do_send(line).await;
             } else if match_(&mut line, "/bye", 4) {
-                self.do_bye(line);
+                self.do_bye(line).await;
             } else if match_(&mut line, "/what", 3) {
-                self.do_what(line);
+                self.do_what(line).await;
             } else if match_(&mut line, "/join", 2) {
-                self.do_join(line);
+                self.do_join(line).await;
             } else if match_(&mut line, "/quit", 2) {
-                self.do_quit(line);
+                self.do_quit(line).await;
             } else if match_(&mut line, "/create", 3) {
-                self.do_create(line);
+                self.do_create(line).await;
             } else if match_(&mut line, "/destroy", 4) {
-                self.do_destroy(line);
+                self.do_destroy(line).await;
             } else if match_(&mut line, "/permit", 4) {
-                self.do_permit(line);
+                self.do_permit(line).await;
             } else if match_(&mut line, "/depermit", 4) {
-                self.do_depermit(line);
+                self.do_depermit(line).await;
             } else if match_(&mut line, "/appoint", 4) {
-                self.do_appoint(line);
+                self.do_appoint(line).await;
             } else if match_(&mut line, "/unappoint", 10) {
-                self.do_unappoint(line);
+                self.do_unappoint(line).await;
             } else if match_(&mut line, "/rename", 7) {
-                self.do_rename(line);
+                self.do_rename(line).await;
             } else if match_(&mut line, "/clear", 3) {
-                self.do_clear(line);
+                self.do_clear(line).await;
             } else if match_(&mut line, "/unidle", 7) {
-                self.do_unidle(line);
+                self.do_unidle(line).await;
             } else if match_(&mut line, "/detach", 4) {
-                self.do_detach(line);
+                self.do_detach(line).await;
             } else if match_(&mut line, "/howmany", 3) {
-                self.do_howmany(line);
+                self.do_howmany(line).await;
             } else if match_(&mut line, "/why", 4) {
-                self.do_why(line);
+                self.do_why(line).await;
             } else if match_(&mut line, "/date", 3) {
-                self.do_date(line);
+                self.do_date(line).await;
             } else if match_(&mut line, "/signal", 3) {
-                self.do_signal(line);
+                self.do_signal(line).await;
             } else if match_(&mut line, "/set", 4) {
-                self.do_set(line);
+                self.do_set(line).await;
             } else if match_(&mut line, "/display", 2) {
-                self.do_display(line);
+                self.do_display(line).await;
             } else if match_(&mut line, "/also", 3) {
-                self.do_also(line);
+                self.do_also(line).await;
             } else if match_(&mut line, "/oops", 3) {
-                self.do_oops(line);
+                self.do_oops(line).await;
             } else {
                 self.output("Unknown /command.  Type /help for help.\n");
             }
         } else if line == " " {
-            self.do_reset();
+            self.do_reset().await;
         } else if !line.is_empty() {
-            self.do_message(line);
+            self.do_message(line).await;
         }
     }
 
@@ -1137,7 +1137,7 @@ impl Session {
     }
 
     // Do !restart command.
-    pub fn do_restart(&self, args: &str) {
+    pub async fn do_restart(&self, args: &str) {
         let mut args = args;
         let who = self.name_user();
         let name = self.name();
@@ -1168,7 +1168,7 @@ impl Session {
     }
 
     // Do !down command.
-    pub fn do_down(&self, args: &str) {
+    pub async fn do_down(&self, args: &str) {
         let mut args = args;
         let who = self.name_user();
         let name = self.name();
@@ -1199,7 +1199,7 @@ impl Session {
     }
 
     // Do !nuke command.
-    pub fn do_nuke(&self, args: &str) {
+    pub async fn do_nuke(&self, args: &str) {
         let (drain, args) = match args.strip_prefix('!') {
             Some(args) => (false, args),
             None => (true, args),
@@ -1247,12 +1247,12 @@ impl Session {
     }
 
     // Do /bye command.
-    pub fn do_bye(&self, _args: &str) {
+    pub async fn do_bye(&self, _args: &str) {
         self.close(true); // Close session.
     }
 
     // Do /set command.
-    pub fn do_set(&self, args: &str) {
+    pub async fn do_set(&self, args: &str) {
         let Some(telnet) = self.telnet() else { return };
         let mut args = args;
 
@@ -1312,7 +1312,7 @@ impl Session {
     }
 
     // Do /display command.
-    pub fn do_display(&self, args: &str) {
+    pub async fn do_display(&self, args: &str) {
         let Some(telnet) = self.telnet() else { return };
         let mut args = args;
 
@@ -1390,7 +1390,7 @@ impl Session {
     }
 
     // Do /clear command.
-    pub fn do_clear(&self, _args: &str) {
+    pub async fn do_clear(&self, _args: &str) {
         // Clear the screen, if the terminal can.
         if let Some(terminal_type) = self.telnet().and_then(|telnet| telnet.editor().terminal_type()) {
             let mut out = String::new();
@@ -1400,7 +1400,7 @@ impl Session {
     }
 
     // Do /detach command.
-    pub fn do_detach(&self, _args: &str) {
+    pub async fn do_detach(&self, _args: &str) {
         if self.priv_level() > 0 && self.user().is_some_and(|user| user.removed()) {
             self.output("Your account has been removed, so you cannot detach.  Use /bye to sign off.\n");
         } else if self.priv_level() > 0 {
@@ -1416,7 +1416,7 @@ impl Session {
     }
 
     // Do /howmany command.
-    pub fn do_howmany(&self, _args: &str) {
+    pub async fn do_howmany(&self, _args: &str) {
         let (mut here, mut away, mut busy, mut gone, mut attached, mut detached, mut total) = (0, 0, 0, 0, 0, 0, 0);
 
         for s in Self::sessions() {
@@ -1666,7 +1666,7 @@ impl Session {
     }
 
     // Do /who command.
-    pub fn do_who(&self, args: &str) {
+    pub async fn do_who(&self, args: &str) {
         let mut who = Vec::new();
         let (mut errors, mut msg) = (String::new(), String::new());
         let now = Timestamp::now();
@@ -1760,7 +1760,7 @@ impl Session {
     }
 
     // Do /why command.
-    pub fn do_why(&self, args: &str) {
+    pub async fn do_why(&self, args: &str) {
         let mut who = Vec::new();
         let (mut errors, mut msg) = (String::new(), String::new());
         let now = Timestamp::now();
@@ -1868,7 +1868,7 @@ impl Session {
     }
 
     // Do /idle command.
-    pub fn do_idle(&self, args: &str) {
+    pub async fn do_idle(&self, args: &str) {
         let mut who = Vec::new();
         let (mut errors, mut msg) = (String::new(), String::new());
         let now = Timestamp::now();
@@ -1933,7 +1933,7 @@ impl Session {
     }
 
     // Do /what command.
-    pub fn do_what(&self, args: &str) {
+    pub async fn do_what(&self, args: &str) {
         let mut slist = String::new();
         parse_sendlist(args, &mut slist); // Parse names the same way as /send.
 
@@ -2022,7 +2022,7 @@ impl Session {
     }
 
     // Do /date command.
-    pub fn do_date(&self, _args: &str) {
+    pub async fn do_date(&self, _args: &str) {
         let t = Timestamp::now();
 
         let date = t.date(0, 0);
@@ -2030,7 +2030,7 @@ impl Session {
     }
 
     // Do /signal command.
-    pub fn do_signal(&self, args: &str) {
+    pub async fn do_signal(&self, args: &str) {
         let mut args = args;
 
         if match_(&mut args, "on", 2) {
@@ -2080,7 +2080,7 @@ impl Session {
     }
 
     // Do /send command.
-    pub fn do_send(&self, args: &str) {
+    pub async fn do_send(&self, args: &str) {
         let mut slist = String::new();
 
         if args.is_empty() {
@@ -2133,7 +2133,7 @@ impl Session {
     }
 
     // Do /blurb command (or blurb set on entry).
-    pub fn do_blurb(&self, start: &str, entry: bool) {
+    pub async fn do_blurb(&self, start: &str, entry: bool) {
         let start = start.trim_start_matches(isspace);
         if !start.is_empty() {
             let blurb = start.trim_end_matches(isspace);
@@ -2167,11 +2167,11 @@ impl Session {
     }
 
     // Do /here command.
-    pub fn do_here(&self, args: &str) {
+    pub async fn do_here(&self, args: &str) {
         self.reset_idle(REPORT_IDLE_DEFAULT);
         let args = args.trim_start_matches(SPACE);
         if !args.is_empty() {
-            self.do_blurb(args, false);
+            self.do_blurb(args, false).await;
         }
         self.output("You are now \"here\".\n");
         self.set_away(AwayState::Here);
@@ -2179,11 +2179,11 @@ impl Session {
     }
 
     // Do /away command.
-    pub fn do_away(&self, args: &str) {
+    pub async fn do_away(&self, args: &str) {
         self.reset_idle(REPORT_IDLE_DEFAULT);
         let args = args.trim_start_matches(SPACE);
         if !args.is_empty() {
-            self.do_blurb(args, false);
+            self.do_blurb(args, false).await;
         }
         self.output("You are now \"away\".\n");
         self.set_away(AwayState::Away);
@@ -2191,11 +2191,11 @@ impl Session {
     }
 
     // Do /busy command.
-    pub fn do_busy(&self, args: &str) {
+    pub async fn do_busy(&self, args: &str) {
         self.reset_idle(REPORT_IDLE_DEFAULT);
         let args = args.trim_start_matches(SPACE);
         if !args.is_empty() {
-            self.do_blurb(args, false);
+            self.do_blurb(args, false).await;
         }
         self.output("You are now \"busy\".\n");
         self.set_away(AwayState::Busy);
@@ -2203,11 +2203,11 @@ impl Session {
     }
 
     // Do /gone command.
-    pub fn do_gone(&self, args: &str) {
+    pub async fn do_gone(&self, args: &str) {
         self.reset_idle(REPORT_IDLE_DEFAULT);
         let args = args.trim_start_matches(SPACE);
         if !args.is_empty() {
-            self.do_blurb(args, false);
+            self.do_blurb(args, false).await;
         }
         self.output("You are now \"gone\".\n");
         self.set_away(AwayState::Gone);
@@ -2215,14 +2215,14 @@ impl Session {
     }
 
     // Do /unidle idle time reset.
-    pub fn do_unidle(&self, _args: &str) {
+    pub async fn do_unidle(&self, _args: &str) {
         if self.reset_idle(1) == 0 {
             self.output("Your idle time has been reset.\n");
         }
     }
 
     // Do /create command.
-    pub fn do_create(&self, args: &str) {
+    pub async fn do_create(&self, args: &str) {
         let Some(user) = self.user() else { return };
         let mut args = args;
         let mut public = true;
@@ -2276,7 +2276,7 @@ impl Session {
     }
 
     // Do /destroy command.
-    pub fn do_destroy(&self, args: &str) {
+    pub async fn do_destroy(&self, args: &str) {
         let mut args = args;
 
         if args.is_empty() {
@@ -2305,7 +2305,7 @@ impl Session {
     }
 
     // Do /join command.
-    pub fn do_join(&self, args: &str) {
+    pub async fn do_join(&self, args: &str) {
         let mut args = args;
 
         if args.is_empty() {
@@ -2331,7 +2331,7 @@ impl Session {
     }
 
     // Do /quit command.
-    pub fn do_quit(&self, args: &str) {
+    pub async fn do_quit(&self, args: &str) {
         let mut args = args;
 
         if args.is_empty() {
@@ -2360,7 +2360,7 @@ impl Session {
     }
 
     // Do /permit command.
-    pub fn do_permit(&self, args: &str) {
+    pub async fn do_permit(&self, args: &str) {
         let mut args = args;
 
         let name = getword(&mut args, NULL).unwrap_or_default();
@@ -2379,7 +2379,7 @@ impl Session {
     }
 
     // Do /depermit command.
-    pub fn do_depermit(&self, args: &str) {
+    pub async fn do_depermit(&self, args: &str) {
         let mut args = args;
 
         let name = getword(&mut args, NULL).unwrap_or_default();
@@ -2398,7 +2398,7 @@ impl Session {
     }
 
     // Do /appoint command.
-    pub fn do_appoint(&self, args: &str) {
+    pub async fn do_appoint(&self, args: &str) {
         let mut args = args;
 
         let name = getword(&mut args, NULL).unwrap_or_default();
@@ -2417,7 +2417,7 @@ impl Session {
     }
 
     // Do /unappoint command.
-    pub fn do_unappoint(&self, args: &str) {
+    pub async fn do_unappoint(&self, args: &str) {
         let mut args = args;
 
         let name = getword(&mut args, NULL).unwrap_or_default();
@@ -2436,7 +2436,7 @@ impl Session {
     }
 
     // Do /rename command.
-    pub fn do_rename(&self, args: &str) {
+    pub async fn do_rename(&self, args: &str) {
         let Some(user) = self.user() else { return };
         let args = args.trim_matches(isspace);
 
@@ -2483,7 +2483,7 @@ impl Session {
     }
 
     // Do /also command.
-    pub fn do_also(&self, args: &str) {
+    pub async fn do_also(&self, args: &str) {
         if args.is_empty() {
             self.output("Usage: /also <sendlist>\n");
             return;
@@ -2503,7 +2503,7 @@ impl Session {
     }
 
     // Do /oops command.
-    pub fn do_oops(&self, args: &str) {
+    pub async fn do_oops(&self, args: &str) {
         let mut args = args;
 
         if args.is_empty() {
@@ -2548,7 +2548,7 @@ impl Session {
     }
 
     // Do /help command.
-    pub fn do_help(&self, args: &str) {
+    pub async fn do_help(&self, args: &str) {
         let mut args = args;
 
         if match_(&mut args, "/who", 2) || match_(&mut args, "who", 3) || match_(&mut args, "/idle", 2) || match_(&mut args, "idle", 4) {
@@ -2993,12 +2993,12 @@ Type "/help <command>" for more information about a particular command.
     }
 
     // Do <space><return> idle reset.
-    pub fn do_reset(&self) {
+    pub async fn do_reset(&self) {
         self.reset_idle(1);
     }
 
     // Do message send.
-    pub fn do_message(&self, line: &str) {
+    pub async fn do_message(&self, line: &str) {
         let mut sendlist = None;
         let mut send = String::new();
         let mut is_explicit = false; // Assume implicit sendlist.

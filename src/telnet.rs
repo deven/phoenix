@@ -216,10 +216,10 @@ impl Attached {
     }
 
     // Process an input line.
-    pub fn handle_input(&self, line: &str) {
+    pub async fn handle_input(&self, line: &str) {
         match self {
-            Attached::Login(login) => login.handle_input(line),
-            Attached::Session(session) => session.handle_input(line),
+            Attached::Login(login) => login.handle_input(line).await,
+            Attached::Session(session) => session.handle_input(line).await,
         }
     }
 
@@ -519,7 +519,7 @@ impl Telnet {
 
     // Check the initial option negotiations and send the login prompt.  (This is the C++ Welcome() function; with
     // "force", the options are first set as they are assumed to be for a raw TCP connection.)
-    pub fn check_options(&self, force: bool) {
+    pub async fn check_options(&self, force: bool) {
         if force {
             // Assume this is a raw TCP connection.
             self.0.lsga.store(TELNET_ENABLED, Ordering::Relaxed);
@@ -591,7 +591,7 @@ impl Telnet {
 
         // Initialize user input processing function, send login prompt.
         if let Some(login) = self.login() {
-            login.init_input_function();
+            login.init_input_function().await;
         }
     }
 
@@ -679,7 +679,7 @@ impl Telnet {
 
     // A line was entered.  If no reply to any of the initial option negotiations has arrived by now (every callback is
     // still armed), assume a raw TCP connection.  Returns true if that was decided by this line.
-    pub fn line_entered(&self) -> bool {
+    pub async fn line_entered(&self) -> bool {
         if self.0.echo_callback.load(Ordering::Relaxed)
             && self.0.lsga_callback.load(Ordering::Relaxed)
             && self.0.rsga_callback.load(Ordering::Relaxed)
@@ -692,7 +692,7 @@ impl Telnet {
             self.0.lbin_callback.store(false, Ordering::Relaxed);
             self.0.rbin_callback.store(false, Ordering::Relaxed);
             self.0.naws_callback.store(false, Ordering::Relaxed);
-            self.check_options(true);
+            self.check_options(true).await;
             true
         } else {
             false
@@ -1020,7 +1020,7 @@ impl Telnet {
     }
 
     // Telnet stream can input data.
-    pub fn input_ready(&self) {
+    pub async fn input_ready(&self) {
         let mut buf = [0u8; Self::BUF_SIZE];
 
         let Some(stream) = self.0.stream.lock().clone() else { return };
@@ -1124,7 +1124,7 @@ impl Telnet {
                             }
                             // Invoke this option's one-shot callback, if still armed.
                             if self.0.rbin_callback.swap(false, Ordering::Relaxed) {
-                                self.check_options(false);
+                                self.check_options(false).await;
                             }
                         }
                         TELNET_SUPPRESS_GO_AHEAD => {
@@ -1150,7 +1150,7 @@ impl Telnet {
                             }
                             // Invoke this option's one-shot callback, if still armed.
                             if self.0.rsga_callback.swap(false, Ordering::Relaxed) {
-                                self.check_options(false);
+                                self.check_options(false).await;
                             }
                         }
                         TELNET_NAWS => {
@@ -1171,7 +1171,7 @@ impl Telnet {
                             }
                             // Invoke this option's one-shot callback, if still armed.
                             if self.0.naws_callback.swap(false, Ordering::Relaxed) {
-                                self.check_options(false);
+                                self.check_options(false).await;
                             }
                         }
                         TELNET_TIMING_MARK => {
@@ -1220,7 +1220,7 @@ impl Telnet {
                             }
                             // Invoke this option's one-shot callback, if still armed.
                             if self.0.lbin_callback.swap(false, Ordering::Relaxed) {
-                                self.check_options(false);
+                                self.check_options(false).await;
                             }
                         }
                         TELNET_ECHO => {
@@ -1241,7 +1241,7 @@ impl Telnet {
                             }
                             // Invoke this option's one-shot callback, if still armed.
                             if self.0.echo_callback.swap(false, Ordering::Relaxed) {
-                                self.check_options(false);
+                                self.check_options(false).await;
                             }
                         }
                         TELNET_SUPPRESS_GO_AHEAD => {
@@ -1267,7 +1267,7 @@ impl Telnet {
                             }
                             // Invoke this option's one-shot callback, if still armed.
                             if self.0.lsga_callback.swap(false, Ordering::Relaxed) {
-                                self.check_options(false);
+                                self.check_options(false).await;
                             }
                         }
                         _ => {
@@ -1360,7 +1360,7 @@ impl Telnet {
                         // sequence resumes after the command.
                         self.set_state(TelnetState::IAC);
                     } else {
-                        self.editor().input_char(n);
+                        self.editor().input_char(n).await;
                     }
                 }
             }
@@ -1454,7 +1454,7 @@ impl Telnet {
             let handle = tokio::spawn(async move {
                 sleep(Self::CLOSE_TIMEOUT_TIME).await;
 
-                let _server = SERVER.lock();
+                let _server = SERVER.lock().await;
                 let id = tokio::task::id();
                 if let Some(telnet) = telnet.upgrade().map(Telnet)
                     && telnet.0.close_timeout.snapshot().is_some_and(|handle| handle.id() == id)
@@ -1527,11 +1527,11 @@ impl Telnet {
             while let Some(interest) = telnet.0.select.interest() {
                 tokio::select! {
                     ready = stream.ready(interest) => {
-                        let _server = SERVER.lock();
+                        let _server = SERVER.lock().await;
                         match ready {
                             Ok(ready) => {
                                 if ready.is_readable() && telnet.0.select.reading() {
-                                    telnet.input_ready();
+                                    telnet.input_ready().await;
                                 }
                                 if ready.is_writable() && telnet.0.select.writing() {
                                     telnet.output_ready();

@@ -61,7 +61,10 @@ static LOGFILE: Mutex<Option<File>> = Mutex::new(None); // log file
 // threads, so every task holds this lock while it handles an event, to keep that guarantee.  Timed events are tasks
 // which sleep until the event is due.  A task which is aborted while it waits for this lock still runs when it gets the
 // lock, so it must check that it is still wanted.
-pub static SERVER: Mutex<()> = Mutex::new(());
+//
+// (This is an async lock, since the event may be an input line whose handler is async: the lock is held until the
+// handler is finished, across anything the handler waits for.)
+pub static SERVER: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 // XXX Should logfile use non-blocking code instead?
 

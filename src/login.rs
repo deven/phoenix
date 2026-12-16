@@ -209,7 +209,7 @@ impl Login {
         let handle = tokio::spawn(async move {
             sleep(Self::LOGIN_TIMEOUT_TIME).await;
 
-            let _server = SERVER.lock();
+            let _server = SERVER.lock().await;
             let id = tokio::task::id();
             if let Some(login) = login.upgrade().map(Login)
                 && login.0.login_timeout.borrow().as_ref().is_some_and(|handle| handle.id() == id)
@@ -265,12 +265,12 @@ impl Login {
     }
 
     // Initialize input function to Login.
-    pub fn init_input_function(&self) {
-        self.switch_login_state(LoginState::AwaitingLogin, Some("login: "));
+    pub async fn init_input_function(&self) {
+        self.switch_login_state(LoginState::AwaitingLogin, Some("login: ")).await;
     }
 
     // Set login state and prompt.
-    pub fn switch_login_state(&self, state: LoginState, prompt: Option<&str>) {
+    pub async fn switch_login_state(&self, state: LoginState, prompt: Option<&str>) {
         self.set_login_state(state);
 
         if let Some(prompt) = prompt
@@ -280,36 +280,37 @@ impl Login {
         }
 
         // Process any pending lines.
-        self.process_pending_lines();
+        self.process_pending_lines().await;
     }
 
     // Process lines as long as we still have a state which takes input and the login is still connected.
-    pub fn process_pending_lines(&self) {
+    pub async fn process_pending_lines(&self) {
         while self.login_state() != LoginState::PreLogin && self.telnet().is_some() {
             let Some(line) = self.lines().pop_front() else { break };
-            self.dispatch_input(&line);
+            // (The input line processors call this function in turn, so the future is boxed.)
+            Box::pin(self.dispatch_input(&line)).await;
         }
     }
 
     // Process an input line.
-    pub fn handle_input(&self, line: &str) {
+    pub async fn handle_input(&self, line: &str) {
         self.0.pending.dequeue(); // Dequeue all acknowledged output.
-        self.dispatch_input(line);
+        self.dispatch_input(line).await;
     }
 
     // Call the input line processor for the current login state.
-    pub fn dispatch_input(&self, line: &str) {
+    pub async fn dispatch_input(&self, line: &str) {
         match self.login_state() {
             LoginState::PreLogin => {
                 // Not ready for input yet, save input line for later.
                 self.save_input_line(line);
                 return;
             }
-            LoginState::AwaitingLogin => self.handle_login_input(line),
-            LoginState::AwaitingPassword => self.handle_password_input(line),
-            LoginState::AwaitingName => self.handle_name_input(line),
-            LoginState::AwaitingBlurb => self.handle_blurb_input(line),
-            LoginState::AwaitingTransferConfirmation => self.handle_transfer_input(line),
+            LoginState::AwaitingLogin => self.handle_login_input(line).await,
+            LoginState::AwaitingPassword => self.handle_password_input(line).await,
+            LoginState::AwaitingName => self.handle_name_input(line).await,
+            LoginState::AwaitingBlurb => self.handle_blurb_input(line).await,
+            LoginState::AwaitingTransferConfirmation => self.handle_transfer_input(line).await,
         }
         self.enqueue_output(); // Enqueue output buffer (if any).
     }
@@ -380,7 +381,7 @@ impl Login {
     }
 
     // Process login prompt response.
-    pub fn handle_login_input(&self, input: &str) {
+    pub async fn handle_login_input(&self, input: &str) {
         let Some(telnet) = self.telnet() else { return };
         let mut line = input;
 
@@ -406,16 +407,16 @@ impl Login {
             }
 
             telnet.editor().set_do_echo(false); // Disable echoing.
-            self.switch_login_state(LoginState::AwaitingPassword, Some("Password: ")); // Password prompt.
+            self.switch_login_state(LoginState::AwaitingPassword, Some("Password: ")).await; // Password prompt.
         } else {
             // No password required. (guest account)
             self.print_reserved_names();
-            self.switch_login_state(LoginState::AwaitingName, Some("Enter name: ")); // Name prompt.
+            self.switch_login_state(LoginState::AwaitingName, Some("Enter name: ")).await; // Name prompt.
         }
     }
 
     // Process password prompt response.
-    pub fn handle_password_input(&self, line: &str) {
+    pub async fn handle_password_input(&self, line: &str) {
         let Some(telnet) = self.telnet() else { return };
 
         telnet.output_char(NEWLINE); // Send newline.
@@ -437,34 +438,34 @@ impl Login {
                 return;
             }
 
-            self.switch_login_state(LoginState::AwaitingLogin, Some("login: ")); // Login prompt.
+            self.switch_login_state(LoginState::AwaitingLogin, Some("login: ")).await; // Login prompt.
             self.set_user(None);
             return;
         }
 
         self.print_reserved_names();
-        self.switch_login_state(LoginState::AwaitingName, Some("Enter name: ")); // Name prompt.
+        self.switch_login_state(LoginState::AwaitingName, Some("Enter name: ")).await; // Name prompt.
     }
 
     // Check name availability.
-    pub fn check_name_availability(&self, name: &str, double_check: bool, transferring: bool) -> bool {
+    pub async fn check_name_availability(&self, name: &str, double_check: bool, transferring: bool) -> bool {
         let (Some(user), Some(telnet)) = (self.user(), self.telnet()) else { return false };
 
         if name.eq_ignore_ascii_case("me") {
             self.output("The keyword \"me\" is reserved.  Choose another name.\n");
-            self.switch_login_state(LoginState::AwaitingName, Some("Enter name: ")); // Name prompt.
+            self.switch_login_state(LoginState::AwaitingName, Some("Enter name: ")).await; // Name prompt.
             return false;
         }
 
         if name.eq_ignore_ascii_case("default") {
             self.output("The keyword \"default\" is reserved.  Choose another name.\n");
-            self.switch_login_state(LoginState::AwaitingName, Some("Enter name: ")); // Name prompt.
+            self.switch_login_state(LoginState::AwaitingName, Some("Enter name: ")).await; // Name prompt.
             return false;
         }
 
         if name.eq_ignore_ascii_case("A") {
             self.output("\"A\" is a reserved discussion name.  Choose another name.\n");
-            self.switch_login_state(LoginState::AwaitingName, Some("Enter name: ")); // Name prompt.
+            self.switch_login_state(LoginState::AwaitingName, Some("Enter name: ")).await; // Name prompt.
             return false;
         }
 
@@ -473,7 +474,7 @@ impl Login {
         {
             let now = if double_check { " now" } else { "" };
             telnet.output(&format!("\"{reserved}\" is{now} a reserved name.  Choose another.\n"));
-            self.switch_login_state(LoginState::AwaitingName, Some("Enter name: ")); // Name prompt.
+            self.switch_login_state(LoginState::AwaitingName, Some("Enter name: ")).await; // Name prompt.
             return false;
         }
 
@@ -491,7 +492,7 @@ impl Login {
                         } else {
                             let now = if double_check { " now" } else { "" };
                             telnet.output(&format!("You are{now} attached elsewhere under that name.\n"));
-                            self.switch_login_state(LoginState::AwaitingTransferConfirmation, Some("Transfer active session? [no] "));
+                            self.switch_login_state(LoginState::AwaitingTransferConfirmation, Some("Transfer active session? [no] ")).await;
                         }
                     } else {
                         telnet.output("Attaching to detached session...\n");
@@ -505,7 +506,7 @@ impl Login {
                     let found_name = session.name_only();
                     let already = if double_check { "now" } else { "already" };
                     telnet.output(&format!("The name \"{found_name}\" is {already} in use.  Choose another.\n"));
-                    self.switch_login_state(LoginState::AwaitingName, Some("Enter name: "));
+                    self.switch_login_state(LoginState::AwaitingName, Some("Enter name: ")).await;
                 }
 
                 false
@@ -514,7 +515,7 @@ impl Login {
                 let already = if double_check { "now" } else { "already" };
                 let found_name = &discussion.name();
                 self.output(&format!("There is {already} a discussion named \"{found_name}\".  Choose another name.\n"));
-                self.switch_login_state(LoginState::AwaitingName, Some("Enter name: "));
+                self.switch_login_state(LoginState::AwaitingName, Some("Enter name: ")).await;
 
                 false
             }
@@ -523,7 +524,7 @@ impl Login {
     }
 
     // Process name prompt response.
-    pub fn handle_name_input(&self, line: &str) {
+    pub async fn handle_name_input(&self, line: &str) {
         let (Some(user), Some(telnet)) = (self.user(), self.telnet()) else { return };
         let mut line = line;
 
@@ -541,34 +542,34 @@ impl Login {
             self.set_name(line); // Save user's name.
         }
 
-        if self.check_name_availability(&self.name(), false, false) {
-            self.switch_login_state(LoginState::AwaitingBlurb, Some("Enter blurb: "));
+        if self.check_name_availability(&self.name(), false, false).await {
+            self.switch_login_state(LoginState::AwaitingBlurb, Some("Enter blurb: ")).await;
         }
     }
 
     // Process transfer prompt response.
-    pub fn handle_transfer_input(&self, input: &str) {
+    pub async fn handle_transfer_input(&self, input: &str) {
         let Some(telnet) = self.telnet() else { return };
         let mut line = input;
 
         if !match_(&mut line, "yes", 1) {
             telnet.output("Session not transferred.\n");
-            self.switch_login_state(LoginState::AwaitingName, Some("Enter name: "));
+            self.switch_login_state(LoginState::AwaitingName, Some("Enter name: ")).await;
             return;
         }
 
-        if self.check_name_availability(&self.name(), true, true) {
+        if self.check_name_availability(&self.name(), true, true).await {
             telnet.output("(That session is now gone.)\n");
-            self.switch_login_state(LoginState::AwaitingBlurb, Some("Enter blurb: "));
+            self.switch_login_state(LoginState::AwaitingBlurb, Some("Enter blurb: ")).await;
         }
     }
 
     // Process blurb prompt response.
-    pub fn handle_blurb_input(&self, input: &str) {
+    pub async fn handle_blurb_input(&self, input: &str) {
         let (Some(user), Some(telnet)) = (self.user(), self.telnet()) else { return };
         let mut line = input.to_string();
 
-        if !self.check_name_availability(&self.name(), true, false) {
+        if !self.check_name_availability(&self.name(), true, false).await {
             return;
         }
         if line.is_empty()
@@ -587,7 +588,7 @@ impl Login {
         self.set_telnet(None);
         self.close(true);
 
-        session.sign_on(&line, lines);
+        session.sign_on(&line, lines).await;
     }
 }
 

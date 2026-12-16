@@ -650,7 +650,7 @@ impl Editor {
     }
 
     // Accept input line.
-    pub fn accept_input(&self) {
+    pub async fn accept_input(&self) {
         let Some(telnet) = self.telnet() else { return };
         let Some(attached) = telnet.attached() else { return };
 
@@ -665,7 +665,7 @@ impl Editor {
 
         // Tell the connection that a line was entered, which is how a connection which doesn't speak its protocol is
         // recognized.
-        if telnet.line_entered() && free == 0 {
+        if telnet.line_entered().await && free == 0 {
             return; // Don't queue line if blank.
         }
 
@@ -712,7 +712,7 @@ impl Editor {
         self.set_mark(None); // Wipe mark.
         self.set_prompt(Text::default()); // Wipe prompt.
 
-        attached.handle_input(&line); // Call state-specific input line processor.
+        attached.handle_input(&line).await; // Call state-specific input line processor.
 
         let mut data = self.data();
         if data.len() > Self::INPUT_SIZE {
@@ -1015,7 +1015,7 @@ impl Editor {
     }
 
     // Process an input character.  (The connection has already taken out anything which belongs to its own protocol.)
-    pub fn input_char(&self, n: char) {
+    pub async fn input_char(&self, n: char) {
         self.make_room();
 
         let mut state = self.state();
@@ -1335,9 +1335,9 @@ impl Editor {
                     COLON => self.do_colon(),
                     RETURN => {
                         self.set_state(EditorState::Return);
-                        self.accept_input();
+                        self.accept_input().await;
                     }
-                    NEWLINE => self.accept_input(),
+                    NEWLINE => self.accept_input().await,
                     ESCAPE => self.set_state(EditorState::Escape),
                     CSI => self.set_state(EditorState::CSI),
                     _ => self.insert_char(n),
@@ -1363,9 +1363,9 @@ mod tests {
         Editor::new(Weak::new())
     }
 
-    fn type_in(editor: &Editor, input: &str) {
+    async fn type_in(editor: &Editor, input: &str) {
         for n in input.chars() {
-            editor.input_char(n);
+            editor.input_char(n).await;
         }
     }
 
@@ -1375,119 +1375,119 @@ mod tests {
         (editor.data()[..free].iter().collect(), editor.point() as usize)
     }
 
-    #[test]
-    fn test_insert_and_move() {
+    #[tokio::test]
+    async fn test_insert_and_move() {
         let editor = editor();
-        type_in(&editor, "ac");
+        type_in(&editor, "ac").await;
         assert_eq!(line(&editor), (String::from("ac"), 2));
 
-        editor.input_char(CONTROL_B);
-        editor.input_char('b');
+        editor.input_char(CONTROL_B).await;
+        editor.input_char('b').await;
         assert_eq!(line(&editor), (String::from("abc"), 2));
 
-        editor.input_char(CONTROL_A);
+        editor.input_char(CONTROL_A).await;
         assert!(editor.at_start());
-        editor.input_char(CONTROL_F);
+        editor.input_char(CONTROL_F).await;
         assert_eq!(line(&editor).1, 1);
-        editor.input_char(CONTROL_E);
+        editor.input_char(CONTROL_E).await;
         assert!(editor.at_end());
     }
 
-    #[test]
-    fn test_erase_and_delete() {
+    #[tokio::test]
+    async fn test_erase_and_delete() {
         let editor = editor();
-        type_in(&editor, "abcd");
-        editor.input_char(BACKSPACE);
+        type_in(&editor, "abcd").await;
+        editor.input_char(BACKSPACE).await;
         assert_eq!(line(&editor), (String::from("abc"), 3));
-        editor.input_char(DELETE);
+        editor.input_char(DELETE).await;
         assert_eq!(line(&editor), (String::from("ab"), 2));
 
         // Control-D deletes the character at point.  (At the start of an empty line it may close the connection
         // instead, which is up to the connection.)
-        editor.input_char(CONTROL_A);
-        editor.input_char(CONTROL_D);
+        editor.input_char(CONTROL_A).await;
+        editor.input_char(CONTROL_D).await;
         assert_eq!(line(&editor), (String::from("b"), 0));
 
-        editor.input_char(CONTROL_U);
+        editor.input_char(CONTROL_U).await;
         assert_eq!(line(&editor), (String::new(), 0));
     }
 
-    #[test]
-    fn test_kill_and_yank() {
+    #[tokio::test]
+    async fn test_kill_and_yank() {
         let editor = editor();
-        type_in(&editor, "hello world");
+        type_in(&editor, "hello world").await;
         for _ in 0..5 {
-            editor.input_char(CONTROL_B);
+            editor.input_char(CONTROL_B).await;
         }
-        editor.input_char(CONTROL_K);
+        editor.input_char(CONTROL_K).await;
         assert_eq!(line(&editor), (String::from("hello "), 6));
 
-        editor.input_char(CONTROL_A);
-        editor.input_char(CONTROL_Y);
+        editor.input_char(CONTROL_A).await;
+        editor.input_char(CONTROL_Y).await;
         assert_eq!(line(&editor), (String::from("worldhello "), 5));
     }
 
     // The character after a carriage return is thrown away if it is a newline or a null, and is input otherwise.
-    #[test]
-    fn test_return() {
+    #[tokio::test]
+    async fn test_return() {
         let editor = editor();
-        type_in(&editor, "ab");
-        editor.input_char(RETURN);
+        type_in(&editor, "ab").await;
+        editor.input_char(RETURN).await;
         assert_eq!(editor.state(), EditorState::Return);
-        editor.input_char(NEWLINE);
+        editor.input_char(NEWLINE).await;
         assert_eq!(editor.state(), EditorState::Data);
 
-        editor.input_char(RETURN);
-        editor.input_char(NULL);
+        editor.input_char(RETURN).await;
+        editor.input_char(NULL).await;
         assert_eq!(editor.state(), EditorState::Data);
 
-        editor.input_char(RETURN);
-        editor.input_char('c');
+        editor.input_char(RETURN).await;
+        editor.input_char('c').await;
         assert_eq!(editor.state(), EditorState::Data);
 
         // (With no connection the line was never accepted, so it is still there.)
         assert_eq!(line(&editor), (String::from("abc"), 3));
     }
 
-    #[test]
-    fn test_escape_sequences() {
+    #[tokio::test]
+    async fn test_escape_sequences() {
         let editor = editor();
-        type_in(&editor, "one two");
+        type_in(&editor, "one two").await;
 
         // Cursor left, as an escape sequence and as a CSI character.
-        type_in(&editor, "\x1b[D");
+        type_in(&editor, "\x1b[D").await;
         assert_eq!(line(&editor).1, 6);
-        editor.input_char(CSI);
-        editor.input_char('D');
+        editor.input_char(CSI).await;
+        editor.input_char('D').await;
         assert_eq!(line(&editor).1, 5);
         assert_eq!(editor.state(), EditorState::Data);
 
         // The editor keeps its place in a sequence between characters, so a sequence which the connection interrupts
         // (with a telnet command, which the editor never sees) resumes where it left off.
-        editor.input_char(ESCAPE);
+        editor.input_char(ESCAPE).await;
         assert_eq!(editor.state(), EditorState::Escape);
-        editor.input_char('b');
+        editor.input_char('b').await;
         assert_eq!(line(&editor).1, 4);
 
-        type_in(&editor, "\x1bu");
+        type_in(&editor, "\x1bu").await;
         assert_eq!(line(&editor), (String::from("one TWO"), 7));
     }
 
-    #[test]
-    fn test_compose() {
+    #[tokio::test]
+    async fn test_compose() {
         let editor = editor();
-        editor.input_char(CONTROL_C);
+        editor.input_char(CONTROL_C).await;
         assert_eq!(editor.state(), EditorState::ControlC);
-        editor.input_char(QUOTE);
+        editor.input_char(QUOTE).await;
         assert_eq!(editor.state(), EditorState::Umlaut);
-        editor.input_char('a');
+        editor.input_char('a').await;
         assert_eq!(editor.state(), EditorState::Data);
         assert_eq!(line(&editor), (String::from(A_UMLAUT_LOWER), 1));
     }
 
     // Characters which can't be displayed are not inserted.
-    #[test]
-    fn test_unprintable() {
+    #[tokio::test]
+    async fn test_unprintable() {
         let editor = editor();
         editor.insert_char('\u{80}');
         editor.insert_char(DELETE);
@@ -1498,24 +1498,24 @@ mod tests {
     }
 
     // The input line buffer grows as needed.
-    #[test]
-    fn test_long_line() {
+    #[tokio::test]
+    async fn test_long_line() {
         let editor = editor();
         let long = "x".repeat(Editor::INPUT_SIZE * 2 + 100);
-        type_in(&editor, &long);
+        type_in(&editor, &long).await;
         assert_eq!(line(&editor), (long.clone(), long.len()));
         assert!(editor.data().len() > Editor::INPUT_SIZE * 2);
     }
 
-    #[test]
-    fn test_prompt_and_screen() {
+    #[tokio::test]
+    async fn test_prompt_and_screen() {
         let editor = editor();
         assert_eq!(editor.terminal_type(), Some(TerminalType::Ansi));
         assert_eq!((editor.width(), editor.height()), (Editor::DEFAULT_WIDTH, Editor::DEFAULT_HEIGHT));
 
         // The input line starts after the prompt, and wraps at the width of the screen.
         editor.set_prompt("login: ");
-        type_in(&editor, "guest");
+        type_in(&editor, "guest").await;
         assert_eq!((editor.start(), editor.point_line(), editor.point_column()), (7, 0, 12));
         assert_eq!(editor.set_new_width(10), 10);
         assert_eq!((editor.point_line(), editor.point_column()), (1, 2));

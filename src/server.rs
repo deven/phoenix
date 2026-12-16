@@ -217,24 +217,24 @@ impl Server {
         // Main loop.
         loop {
             {
-                let _server = SERVER.lock();
+                let _server = SERVER.lock().await;
                 self.check_shutdown();
             }
             tokio::select! {
                 result = listener.accept() => {
                     // Accept pending telnet connection.
                     if let Ok((stream, _)) = result {
-                        let _server = SERVER.lock();
+                        let _server = SERVER.lock().await;
                         self.open_telnet(stream);
                     }
                 }
                 () = self.0.ready.notified() => {}
                 _ = sigquit.recv() => {
-                    let _server = SERVER.lock();
+                    let _server = SERVER.lock().await;
                     quit(self, SignalKind::quit().as_raw_value());
                 }
                 _ = sigterm.recv() => {
-                    let _server = SERVER.lock();
+                    let _server = SERVER.lock().await;
                     quit(self, SignalKind::terminate().as_raw_value());
                 }
             }
@@ -318,7 +318,7 @@ impl Server {
                     if remaining < seconds {
                         sleep_until(deadline - Duration::from_secs(remaining)).await;
 
-                        let _server = SERVER.lock();
+                        let _server = SERVER.lock().await;
                         if !server.shutdown_scheduled() {
                             return;
                         }
@@ -328,7 +328,7 @@ impl Server {
 
                 sleep_until(deadline).await;
 
-                let _server = SERVER.lock();
+                let _server = SERVER.lock().await;
                 if !server.shutdown_scheduled() {
                     return;
                 }
@@ -337,7 +337,7 @@ impl Server {
 
             sleep(FINAL_WARNING_TIME).await;
 
-            let _server = SERVER.lock();
+            let _server = SERVER.lock().await;
             if !server.shutdown_scheduled() {
                 return;
             }
