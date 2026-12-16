@@ -53,14 +53,13 @@ pub enum LoginState {
 // set of sessions or discussions which matched it.
 pub type Sendable = (Option<Session>, Vec<Session>, Option<Arc<Discussion>>, Vec<Arc<Discussion>>);
 
+pub static SESSION_COUNTER: AtomicCell<usize> = AtomicCell::new(1); // Next session ID.
 static INITS: Mutex<Vec<Session>> = Mutex::new(Vec::new()); // List of sessions initializing.
 static SESSIONS: Mutex<Vec<Session>> = Mutex::new(Vec::new()); // List of signed-on sessions.
 static DISCUSSIONS: Mutex<Vec<Arc<Discussion>>> = Mutex::new(Vec::new()); // List of active discussions.
 
 // default session-level system variables
 pub static DEFAULTS: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
-
-static SESSION_COUNTER: AtomicCell<usize> = AtomicCell::new(1); // Next session ID.
 
 // Session handle.  (This is cheap to clone; all clones refer to the same session.)
 #[derive(Clone, Debug)]
@@ -98,9 +97,30 @@ pub struct SessionInner {
 }
 
 // Sessions are compared by identity.
+// Sessions are compared, ordered and hashed by ID.
 impl PartialEq for Session {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
+        self.id() == other.id()
+    }
+}
+
+impl Eq for Session {}
+
+impl PartialOrd for Session {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Session {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.id().cmp(&other.id())
+    }
+}
+
+impl std::hash::Hash for Session {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.id().hash(state);
     }
 }
 
@@ -112,8 +132,9 @@ impl Session {
         if DEFAULTS.lock().is_empty() {
             Self::init_defaults(); // Initialize defaults if not done.
         }
+        let id = SESSION_COUNTER.fetch_add(1);
         let session = Session(Arc::new(SessionInner {
-            id: SESSION_COUNTER.fetch_add(1), // Assign unique session ID.
+            id,
             server: server.clone(),
             user: Mutex::new(None),
             telnet: Mutex::new(Some(t.clone())),                // Save Telnet pointer.
@@ -165,13 +186,14 @@ impl Session {
         DISCUSSIONS.lock().clone()
     }
 
+    // Get the session ID.
+    pub fn id(&self) -> usize {
+        self.0.id
+    }
+
     // Get the server this session belongs to.
     pub fn server(&self) -> Server {
         self.0.server.clone()
-    }
-
-    pub fn id(&self) -> usize {
-        self.0.id
     }
 
     // Get the user this session belongs to, if any.
