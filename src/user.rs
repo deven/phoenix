@@ -19,8 +19,9 @@ use imbl::Vector;
 use parking_lot::Mutex;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
-use std::sync::atomic::{AtomicI32, AtomicI64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock};
+use tokio::sync::{mpsc, oneshot};
 
 // List of users in system, in the order they appear in the "passwd" file.
 pub static USERS: LazyLock<AtomicVector<User>> = LazyLock::new(AtomicVector::empty);
@@ -157,9 +158,9 @@ impl User {
         self.0.priv_level.store(value, Ordering::Relaxed);
     }
 
-    // Check if the user has been removed from the password file.
+    // Check if the user has been removed from the password file.  (Update the user accounts first, if it matters that
+    // they are up to date.)
     pub fn removed(&self) -> bool {
-        USER_MANAGER.update_all(); // Update user accounts.
         !USERS.contains(self)
     }
 
@@ -170,6 +171,12 @@ impl User {
     }
 }
 
+// Messages to the user manager.
+#[derive(Debug)]
+pub enum UserManagerMsg {
+    Reload(oneshot::Sender<()>), // read the password file again if it has changed, and reply when that is done
+}
+
 // User manager handle: the users in the system, which are read from the password file.  (These are static members of
 // the C++ User class.)
 #[derive(Clone, Debug)]
@@ -177,21 +184,78 @@ pub struct UserManager(pub Arc<UserManagerInner>);
 
 #[derive(Debug)]
 pub struct UserManagerInner {
-    pub last_update: AtomicI64, // When the password file read last was modified.
-    pub update_lock: Mutex<()>, // Held while the password file is read.
+    pub tx: mpsc::UnboundedSender<UserManagerMsg>,                  // mailbox of the user manager
+    pub rx: Mutex<Option<mpsc::UnboundedReceiver<UserManagerMsg>>>, // receiver for the mailbox, until the task starts
+}
+
+// User manager actor: its task is the only one which changes the list of users.
+#[derive(Debug)]
+pub struct UserManagerObj {
+    manager: UserManager,                        // handle of the user manager
+    rx: mpsc::UnboundedReceiver<UserManagerMsg>, // mailbox of the user manager
+    last_update: i64,                            // when the password file read last was modified
 }
 
 impl UserManager {
     pub fn new() -> Self {
-        UserManager(Arc::new(UserManagerInner { last_update: AtomicI64::new(0), update_lock: Mutex::new(()) }))
+        let (tx, rx) = mpsc::unbounded_channel();
+        UserManager(Arc::new(UserManagerInner { tx, rx: Mutex::new(Some(rx)) }))
+    }
+
+    // Start the task of the user manager.
+    pub fn spawn(&self) {
+        let rx = self.0.rx.lock().take();
+        if let Some(rx) = rx {
+            tokio::spawn(UserManagerObj { manager: self.clone(), rx, last_update: 0 }.run());
+        }
+    }
+
+    // Update all user entries from password file, if it has changed.
+    pub async fn update_all(&self) {
+        let (reply, updated) = oneshot::channel();
+        let _ = self.0.tx.send(UserManagerMsg::Reload(reply));
+        let _ = updated.await;
+    }
+
+    // Check a password against an encrypted one.  (This is slow on purpose, so it is done on a thread of its own, and
+    // not on one which other tasks are waiting for.)
+    pub async fn check_password(&self, input: &str, encrypted: &str) -> bool {
+        let (input, encrypted) = (input.to_string(), encrypted.to_string());
+        tokio::task::spawn_blocking(move || verify_password(&input, &encrypted)).await.unwrap_or(false)
     }
 
     pub fn get_user(&self, login: &str) -> Option<User> {
         USERS.snapshot().iter().find(|u| u.username() == login).cloned()
     }
 
-    pub fn update(&self, login: &str, pass: Option<&str>, names: Option<&str>, defblurb: Option<&str>, p: i32) -> User {
-        let u = self.get_user(login).unwrap_or_else(|| {
+    // Find the user (if any) with a reserved name matching the given name.  (Update the user accounts first, if it
+    // matters that they are up to date.)
+    pub fn find_reserved(&self, name: &str) -> Option<(Text, User)> {
+        let users = USERS.snapshot();
+        for u in users.iter() {
+            if let Some(reserved) = u.find_reserved(name) {
+                return Some((reserved, u.clone()));
+            }
+        }
+        None
+    }
+}
+
+impl UserManagerObj {
+    // Act on the messages sent to the user manager.
+    pub async fn run(mut self) {
+        while let Some(msg) = self.rx.recv().await {
+            match msg {
+                UserManagerMsg::Reload(reply) => {
+                    self.update_all().await;
+                    let _ = reply.send(());
+                }
+            }
+        }
+    }
+
+    fn update(&self, login: &str, pass: Option<&str>, names: Option<&str>, defblurb: Option<&str>, p: i32) -> User {
+        let u = self.manager.get_user(login).unwrap_or_else(|| {
             // Reuse the user object if the user was removed from the password file and then restored, so existing
             // sessions still refer to the same user.
             let u = match REMOVED.snapshot().iter().find(|u| u.username() == login) {
@@ -212,18 +276,16 @@ impl UserManager {
     }
 
     // Update all user entries from password file.
-    pub fn update_all(&self) {
-        // Serialize passwd reloads, so that two of them can't both see a stale modification time and both add the same
-        // users.
-        let _reload_guard = self.0.update_lock.lock();
-
+    async fn update_all(&mut self) {
         // Skip update if password file is unchanged.
-        let mtime = fs::metadata("passwd").map_or(0, |st| st.mtime());
-        if mtime != 0 && mtime == self.0.last_update.load(Ordering::Relaxed) {
-            return;
-        }
+        let last_update = self.last_update;
+        let file = tokio::task::spawn_blocking(move || {
+            let mtime = fs::metadata("passwd").map_or(0, |st| st.mtime());
+            if mtime != 0 && mtime == last_update { None } else { Some((mtime, fs::read("passwd"))) }
+        });
+        let Ok(Some((mtime, pw))) = file.await else { return };
 
-        if let Ok(pw) = fs::read("passwd") {
+        if let Ok(pw) = pw {
             let mut found = Vec::new(); // Users found in password file.
 
             // (Each line is read whole, however long it is.)
@@ -242,7 +304,7 @@ impl UserManager {
 
             // Keep the "guest" account.
             #[cfg(feature = "guest-access")]
-            found.extend(self.get_user("guest"));
+            found.extend(self.manager.get_user("guest"));
 
             // Remove any users no longer in the password file.
             for g in USERS.snapshot().iter().filter(|u| !found.contains(u)) {
@@ -257,25 +319,12 @@ impl UserManager {
             }
 
             // Save modification time, unless the file could still be modified again within the same second.
-            self.0.last_update.store(if mtime < Timestamp::now().time() { mtime } else { 0 }, Ordering::Relaxed);
+            self.last_update = if mtime < Timestamp::now().time() { mtime } else { 0 };
         }
 
         // Create the "guest" account.
         #[cfg(feature = "guest-access")]
         self.update("guest", None, None, None, 0);
-    }
-
-    // Find the user (if any) with a reserved name matching the given name.
-    pub fn find_reserved(&self, name: &str) -> Option<(Text, User)> {
-        self.update_all(); // Update user accounts.
-
-        let users = USERS.snapshot();
-        for u in users.iter() {
-            if let Some(reserved) = u.find_reserved(name) {
-                return Some((reserved, u.clone()));
-            }
-        }
-        None
     }
 }
 
@@ -318,11 +367,34 @@ const _: () = {
     assert_send_sync_static::<UserInner>();
     assert_send_sync_static::<UserManager>();
     assert_send_sync_static::<UserManagerInner>();
+    assert_send_sync_static::<UserManagerMsg>();
+    assert_send_sync_static::<UserManagerObj>();
 };
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // A password is checked on a thread of its own, so that other tasks carry on meanwhile, even with a single thread
+    // to run them.
+    #[tokio::test]
+    async fn test_check_password() {
+        let manager = UserManager::new();
+        let hash = hash_password("secret").unwrap();
+        let mut check = std::pin::pin!(manager.check_password("secret", &hash));
+        let mut turns = 0;
+        let correct = loop {
+            tokio::select! {
+                biased;
+                correct = &mut check => break correct,
+                () = tokio::task::yield_now() => turns += 1,
+            }
+        };
+        assert!(correct);
+        assert!(turns > 0);
+        assert!(!manager.check_password("wrong", &hash).await);
+        assert!(!manager.check_password("secret", "").await);
+    }
 
     #[test]
     fn test_verify_argon2_password() {

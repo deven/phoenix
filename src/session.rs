@@ -542,6 +542,7 @@ impl Session {
         let session = self.clone();
         runtime.spawn(async move {
             let _server = SERVER.lock().await;
+            USER_MANAGER.update_all().await; // Update user accounts.
             if session.signed_on() && session.editor().is_none() && session.user().is_some_and(|user| user.removed()) {
                 let who = session.name_user();
                 log!("Closing detached session {who}; account removed.");
@@ -1273,6 +1274,8 @@ impl Session {
                 let by_who = self.name_user();
                 let by_name = self.name();
 
+                USER_MANAGER.update_all().await; // Update user accounts.
+
                 // Nuke target session.  // XXX Should require confirmation!
                 if drain {
                     terminal.output(&format!("\"{name}\" has been nuked.\n"));
@@ -1481,6 +1484,7 @@ impl Session {
 
     // Do /detach command.
     pub async fn do_detach(&self, terminal: &mut Terminal, _args: &str) {
+        USER_MANAGER.update_all().await; // Update user accounts.
         if self.priv_level() > 0 && self.user().is_some_and(|user| user.removed()) {
             terminal.output("Your account has been removed, so you cannot detach.  Use /bye to sign off.\n");
         } else if self.priv_level() > 0 {
@@ -2211,6 +2215,7 @@ impl Session {
 
     // Do /blurb command (or blurb set on entry).
     pub async fn do_blurb(&self, terminal: &mut Terminal, start: &str, entry: bool) {
+        USER_MANAGER.update_all().await; // Update user accounts.  (The name is checked against the reserved names.)
         let start = start.trim_start_matches(isspace);
         if !start.is_empty() {
             let blurb = start.trim_end_matches(isspace);
@@ -2326,6 +2331,7 @@ impl Session {
             terminal.output("The keyword \"default\" is reserved.  (not created)\n");
             return;
         }
+        USER_MANAGER.update_all().await; // Update user accounts.
         if let Some((reserved, u)) = USER_MANAGER.find_reserved(name) {
             let a = if user == u { "your" } else { "a" };
             terminal.output(&format!("\"{reserved}\" is {a} reserved name. (not created)\n"));
@@ -2533,6 +2539,7 @@ impl Session {
             terminal.output("\"A\" is a reserved discussion name.  (name unchanged)\n");
             return;
         }
+        USER_MANAGER.update_all().await; // Update user accounts.
         if let Some((reserved, u)) = USER_MANAGER.find_reserved(args)
             && user != u
         {

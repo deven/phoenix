@@ -18,6 +18,7 @@ use crate::outbuf::OutputBuffer;
 use crate::phoenix::{SERVER, log, warn};
 use crate::server::Server;
 use crate::terminal::{Terminal, TerminalType};
+use crate::user::USER_MANAGER;
 use crossbeam_utils::atomic::AtomicCell;
 use parking_lot::{Mutex, MutexGuard};
 use std::fmt;
@@ -1378,6 +1379,7 @@ impl Telnet {
                 let finished = telnet.0.finished.load(Ordering::Relaxed);
                 if detaching || finished {
                     let _server = SERVER.lock().await;
+                    USER_MANAGER.update_all().await; // Update user accounts.  (A removed user's session is closed.)
                     if finished {
                         telnet.closed();
                     } else {

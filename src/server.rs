@@ -14,6 +14,7 @@ use crate::session::Session;
 use crate::telnet::Telnet;
 use crate::text::Text;
 use crate::timestamp::Timestamp;
+use crate::user::USER_MANAGER;
 use parking_lot::Mutex;
 use socket2::{Domain, SockAddr, Socket, Type};
 use std::collections::BTreeMap;
@@ -205,6 +206,8 @@ impl Server {
 
     // Run the server: handle events until the server shuts down.
     pub async fn run(&self) -> ! {
+        USER_MANAGER.spawn(); // Start the user manager's task.
+
         let listener = self.0.listener.lock().take();
         let listener = match listener.map(|listener| listener.set_nonblocking(true).and_then(|()| TcpListener::from_std(listener))) {
             Some(Ok(listener)) => listener,

@@ -19,7 +19,7 @@ use crate::session::{Session, SessionMsg};
 use crate::terminal::Terminal;
 use crate::text::Text;
 use crate::timestamp::Timestamp;
-use crate::user::{USER_MANAGER, User, verify_password};
+use crate::user::{USER_MANAGER, User};
 use parking_lot::{Mutex, MutexGuard};
 use std::fmt;
 use std::sync::atomic::{AtomicI32, Ordering};
@@ -375,7 +375,7 @@ impl Login {
         }
 
         if !line.is_empty() {
-            USER_MANAGER.update_all(); // Update user accounts.
+            USER_MANAGER.update_all().await; // Update user accounts.
             self.set_user(USER_MANAGER.get_user(line));
         } else {
             terminal.set_prompt("login: ");
@@ -406,7 +406,7 @@ impl Login {
         terminal.output_char(NEWLINE); // Send newline.
         terminal.set_echo(true); // Enable echoing.
 
-        USER_MANAGER.update_all(); // Update user accounts.
+        USER_MANAGER.update_all().await; // Update user accounts.
 
         // Look up account again, in case it was changed or removed.
         if let Some(user) = self.user() {
@@ -414,7 +414,11 @@ impl Login {
         }
 
         // Check against encrypted password.
-        if !self.user().is_some_and(|user| verify_password(line, &user.password().unwrap_or_default())) {
+        let correct = match self.user() {
+            Some(user) => USER_MANAGER.check_password(line, &user.password().unwrap_or_default()).await,
+            None => false,
+        };
+        if !correct {
             terminal.output("Login incorrect.\n");
             let attempts = self.increment_attempts();
             if attempts >= Self::MAX_LOGIN_ATTEMPTS {
@@ -453,6 +457,7 @@ impl Login {
             return false;
         }
 
+        USER_MANAGER.update_all().await; // Update user accounts.
         if let Some((reserved, u)) = USER_MANAGER.find_reserved(name)
             && user != u
         {
