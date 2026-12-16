@@ -622,7 +622,7 @@ impl Session {
     pub fn enqueue_output(&self) {
         let buf = self.output_buffer().get_data();
         if let Some(buf) = buf {
-            self.0.pending.enqueue(self.telnet().as_deref(), Text::new(buf));
+            self.0.pending.enqueue(self.telnet().as_deref(), TextOutput::new(buf));
         }
     }
 

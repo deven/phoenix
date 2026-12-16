@@ -74,18 +74,18 @@ pub trait OutputObj: Debug + Send + Sync {
 }
 
 #[derive(Debug)]
-pub struct Text {
+pub struct TextOutput {
     base: OutputBase,
     text: String,
 }
 
-impl Text {
+impl TextOutput {
     pub fn new(buf: String) -> Arc<Self> {
-        Arc::new(Text { base: OutputBase::new(OutputType::TextOutput, OutputClass::TextClass, 0), text: buf })
+        Arc::new(TextOutput { base: OutputBase::new(OutputType::TextOutput, OutputClass::TextClass, 0), text: buf })
     }
 }
 
-impl OutputObj for Text {
+impl OutputObj for TextOutput {
     fn base(&self) -> &OutputBase {
         &self.base
     }
