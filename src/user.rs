@@ -16,6 +16,7 @@ use arc_swap::ArcSwap;
 use argon2::Argon2;
 use argon2::password_hash::rand_core::OsRng;
 use argon2::password_hash::{self, PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
+use async_backtrace::framed;
 use parking_lot::Mutex;
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeSet, HashMap};
@@ -383,6 +384,7 @@ impl UserManager {
     }
 
     // Update all user entries from password file, if it has changed.
+    #[framed]
     pub async fn update_all(&self) {
         let (reply, updated) = oneshot::channel();
         let _ = self.0.tx.send(UserManagerMsg::Reload(reply));
@@ -391,6 +393,7 @@ impl UserManager {
 
     // Write the password file again, from the accounts as they were read last, if it is damaged or missing.
     #[instrument(level = "debug", skip_all)]
+    #[framed]
     pub async fn restore(&self) -> Result<(), UserError> {
         let (reply, restored) = oneshot::channel();
         let _ = self.0.tx.send(UserManagerMsg::Restore(reply));
@@ -399,6 +402,7 @@ impl UserManager {
 
     // Change the password of an account in the password file.  (Both are encrypted.  The old one must still be the same.)
     #[instrument(level = "debug", skip_all)]
+    #[framed]
     pub async fn change_password(&self, username: Text, old: Text, new: String) -> Result<(), UserError> {
         let (reply, changed) = oneshot::channel();
         let _ = self.0.tx.send(UserManagerMsg::ChangePassword(PasswordChange { username, old, new }, reply));
@@ -407,6 +411,7 @@ impl UserManager {
 
     // Encrypt a new password.  (This is slow on purpose, like checking one.)
     #[instrument(level = "debug", skip_all)]
+    #[framed]
     pub async fn hash_password(&self, password: &str) -> Result<String, UserError> {
         let password = password.to_string();
         tokio::task::spawn_blocking(move || hash_password(&password)).await.unwrap_or(Err(UserError::Stopped))
@@ -415,6 +420,7 @@ impl UserManager {
     // Check a password against an encrypted one.  (This is slow on purpose, so it is done on a thread of its own, and
     // not on one which other tasks are waiting for.)
     #[instrument(level = "debug", skip_all)]
+    #[framed]
     pub async fn check_password(&self, input: &str, encrypted: &str) -> bool {
         let (input, encrypted) = (input.to_string(), encrypted.to_string());
         tokio::task::spawn_blocking(move || verify_password(&input, &encrypted)).await.unwrap_or(false)
@@ -433,6 +439,7 @@ impl UserManager {
 
 impl UserManagerObj {
     // Act on the messages sent to the user manager, and look for changes of the password file meanwhile.
+    #[framed]
     pub async fn run(mut self) {
         let mut timer = time::interval(PASSWD_CHECK_INTERVAL);
         timer.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -458,6 +465,7 @@ impl UserManagerObj {
     }
 
     // Write the password file again if it is damaged or missing.
+    #[framed]
     async fn restore(&mut self) -> Result<(), UserError> {
         self.update_all().await;
         if self.error.is_none() && self.complete {
@@ -471,6 +479,7 @@ impl UserManagerObj {
     }
 
     // Change a password.  Only this field of the line for the account is changed.
+    #[framed]
     async fn change_password(&mut self, change: PasswordChange) -> Result<(), UserError> {
         let PasswordChange { username, old, new } = change;
 
@@ -491,6 +500,7 @@ impl UserManagerObj {
     }
 
     // Write the password file, and read it again.
+    #[framed]
     async fn write(&mut self, lines: &str) -> Result<(), UserError> {
         let contents = latin1(lines);
         self.last_size = contents.len() as u64;
@@ -523,6 +533,7 @@ impl UserManagerObj {
 
     // Update all user entries from password file.
     #[instrument(level = "debug", skip_all)]
+    #[framed]
     async fn update_all(&mut self) {
         // Skip update if password file is unchanged.
         let (loaded, last_size) = (self.loaded, self.last_size);

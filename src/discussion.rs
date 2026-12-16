@@ -18,6 +18,7 @@ use crate::string::isspace;
 use crate::terminal::Terminal;
 use crate::text::{Text, fold_case};
 use crate::timestamp::Timestamp;
+use async_backtrace::framed;
 use parking_lot::Mutex;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -356,6 +357,7 @@ impl Discussion {
 
     // Remove a session which is closing, without telling anyone.  (Whatever the session sent to the members before this
     // has been delivered when this is done.)
+    #[framed]
     pub async fn leave(&self, session: &Session) {
         let (reply, left) = oneshot::channel();
         let _ = self.0.tx.send(DiscussionMsg::Leave(session.clone(), reply));
@@ -365,30 +367,37 @@ impl Discussion {
     // Commands about this discussion.  Each is carried out by the discussion's task, which is lent the terminal to write
     // the response.
 
+    #[framed]
     pub async fn join(&self, session: &Session, terminal: &mut Terminal) {
         self.request(DiscussionMsg::Join, session, terminal, "").await;
     }
 
+    #[framed]
     pub async fn quit(&self, session: &Session, terminal: &mut Terminal) {
         self.request(DiscussionMsg::Quit, session, terminal, "").await;
     }
 
+    #[framed]
     pub async fn permit(&self, session: &Session, terminal: &mut Terminal, args: &str) {
         self.request(DiscussionMsg::Permit, session, terminal, args).await;
     }
 
+    #[framed]
     pub async fn depermit(&self, session: &Session, terminal: &mut Terminal, args: &str) {
         self.request(DiscussionMsg::Depermit, session, terminal, args).await;
     }
 
+    #[framed]
     pub async fn appoint(&self, session: &Session, terminal: &mut Terminal, args: &str) {
         self.request(DiscussionMsg::Appoint, session, terminal, args).await;
     }
 
+    #[framed]
     pub async fn unappoint(&self, session: &Session, terminal: &mut Terminal, args: &str) {
         self.request(DiscussionMsg::Unappoint, session, terminal, args).await;
     }
 
+    #[framed]
     pub async fn destroy(&self, session: &Session, terminal: &mut Terminal) {
         self.request(DiscussionMsg::Destroy, session, terminal, "").await;
         if self.destroyed() {
@@ -398,6 +407,7 @@ impl Discussion {
     }
 
     // Send a request to the discussion's task, and wait until it has been carried out.
+    #[framed]
     async fn request(&self, msg: fn(Request) -> DiscussionMsg, session: &Session, terminal: &mut Terminal, args: &str) {
         let (reply, returned) = oneshot::channel();
         let request = Request { session: session.clone(), args: args.to_string(), terminal: terminal.lend(), reply };
@@ -410,6 +420,7 @@ impl Discussion {
 
 impl DiscussionObj {
     // Act on the messages sent to this discussion, until it is destroyed.
+    #[framed]
     pub async fn run(mut self) {
         while let Some(msg) = self.rx.recv().await {
             match msg {

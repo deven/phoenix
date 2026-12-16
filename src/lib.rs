@@ -54,6 +54,7 @@ pub mod server;
 pub mod session;
 pub mod set;
 pub mod string;
+pub mod tasks;
 pub mod telnet;
 pub mod terminal;
 pub mod text;

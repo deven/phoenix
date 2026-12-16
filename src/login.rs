@@ -20,6 +20,7 @@ use crate::terminal::Terminal;
 use crate::text::Text;
 use crate::timestamp::Timestamp;
 use crate::user::{USER_MANAGER, User};
+use async_backtrace::{frame, framed};
 use parking_lot::{Mutex, MutexGuard};
 use std::fmt;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -203,7 +204,7 @@ impl Login {
         // is nothing to do.
         let login = Arc::downgrade(&self.0);
         let server = self.server();
-        let handle = tokio::spawn(async move {
+        let handle = tokio::spawn(frame!(async move {
             sleep(server.config().login_timeout).await;
 
             let id = tokio::task::id();
@@ -215,7 +216,7 @@ impl Login {
                 editor.close(true);
             }
             server.notify();
-        });
+        }));
 
         self.0.login_timeout.set(Some(handle.abort_handle()));
     }
@@ -292,7 +293,7 @@ impl Login {
         let span = editor.span();
         let editor = editor.clone();
         tokio::spawn(
-            async move {
+            frame!(async move {
                 login.handle_input(&mut terminal).await;
                 let session = login.0.attach_to.snapshot();
                 login.0.attach_to.set(None);
@@ -301,13 +302,14 @@ impl Login {
                     None => terminal.release(),
                 }
                 login.server().notify();
-            }
+            })
             .instrument(span),
         );
     }
 
     // Call the input line processor for the current login state.  (The response isn't recorded; a login has no
     // history.)
+    #[framed]
     pub async fn handle_input(&self, terminal: &mut Terminal) {
         self.0.pending.dequeue(); // Dequeue all acknowledged output.
 
@@ -380,6 +382,7 @@ impl Login {
 
     // Process login prompt response.
     #[instrument(level = "debug", skip_all)]
+    #[framed]
     pub async fn handle_login_input(&self, terminal: &mut Terminal, input: &str) {
         let Some(editor) = self.editor() else { return };
         let mut line = input;
@@ -409,6 +412,7 @@ impl Login {
 
     // Process password prompt response.
     #[instrument(level = "debug", skip_all)]
+    #[framed]
     pub async fn handle_password_input(&self, terminal: &mut Terminal, line: &str) {
         let Some(_editor) = self.editor() else { return };
 
@@ -452,6 +456,7 @@ impl Login {
     }
 
     // Check name availability.
+    #[framed]
     pub async fn check_name_availability(&self, terminal: &mut Terminal, name: &str, double_check: bool, transferring: bool) -> bool {
         let Some(user) = self.user() else { return false };
 
@@ -522,6 +527,7 @@ impl Login {
 
     // Process name prompt response.
     #[instrument(level = "debug", skip_all)]
+    #[framed]
     pub async fn handle_name_input(&self, terminal: &mut Terminal, line: &str) {
         let (Some(user), Some(_editor)) = (self.user(), self.editor()) else { return };
         let mut line = line;
@@ -547,6 +553,7 @@ impl Login {
 
     // Process transfer prompt response.
     #[instrument(level = "debug", skip_all)]
+    #[framed]
     pub async fn handle_transfer_input(&self, terminal: &mut Terminal, input: &str) {
         let Some(_editor) = self.editor() else { return };
         let mut line = input;
@@ -565,6 +572,7 @@ impl Login {
 
     // Process blurb prompt response.
     #[instrument(level = "debug", skip_all)]
+    #[framed]
     pub async fn handle_blurb_input(&self, terminal: &mut Terminal, input: &str) {
         let (Some(user), Some(editor)) = (self.user(), self.editor()) else { return };
         let mut line = input.to_string();

@@ -20,6 +20,7 @@ use crate::string::{isalpha, islower, isupper, length};
 use crate::terminal::{Terminal, TerminalType};
 use crate::text::Text;
 use crate::timestamp::Timestamp;
+use async_backtrace::framed;
 use parking_lot::{Mutex, MutexGuard};
 use std::collections::VecDeque;
 use std::fmt;
@@ -311,6 +312,7 @@ impl Editor {
     //
     // All of the messages which are waiting are taken together.  Output among them is displayed as a batch: the input
     // line is undrawn once before it, and redrawn once after it.
+    #[framed]
     pub async fn run(self, mut rx: mpsc::UnboundedReceiver<EditorMsg>) {
         let mut batch = VecDeque::new();
         loop {

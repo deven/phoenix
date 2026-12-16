@@ -22,6 +22,7 @@ use crate::telnet::Telnet;
 use crate::text::Text;
 use crate::timestamp::Timestamp;
 use crate::user::USER_MANAGER;
+use async_backtrace::{frame, framed};
 use parking_lot::Mutex;
 use socket2::{Domain, Socket, Type};
 use std::collections::BTreeMap;
@@ -279,6 +280,7 @@ impl Server {
 
     // Close all connections, and accept no more.  (Clients which connect now have to wait for the next server, if any.)
     #[instrument(level = "debug", skip_all)]
+    #[framed]
     pub async fn close_all(&self) {
         self.0.stopping.store(true, Ordering::Relaxed);
         self.notify(); // (The server may be waiting for a connection.)
@@ -313,24 +315,28 @@ impl Server {
 
     // Add a session to the list of signed-on sessions, unless its name is already in use.
     #[instrument(level = "debug", skip_all)]
+    #[framed]
     pub async fn enter(&self, session: &Session) -> bool {
         self.request(|reply| ServerMsg::Enter(session.clone(), reply)).await.unwrap_or(false)
     }
 
     // Remove a session from the list of signed-on sessions, which gives up its name.
     #[instrument(level = "debug", skip_all)]
+    #[framed]
     pub async fn exit(&self, session: &Session) {
         let _ = self.request(|reply| ServerMsg::Exit(session.clone(), reply)).await;
     }
 
     // Change the name of a session, unless the new name is already in use by another session or by a discussion.
     #[instrument(level = "debug", skip_all)]
+    #[framed]
     pub async fn rename(&self, session: &Session, name: &str) -> bool {
         self.request(|reply| ServerMsg::Rename(session.clone(), Text::new(name), reply)).await.unwrap_or(false)
     }
 
     // Create a discussion, unless its name is already in use.
     #[instrument(level = "debug", skip_all, fields(public = public))]
+    #[framed]
     pub async fn create_discussion(&self, creator: &Session, name: &str, title: &str, public: bool) -> Option<Discussion> {
         let creation = Creation { creator: creator.clone(), name: name.to_string(), title: title.to_string(), public };
         self.request(|reply| ServerMsg::CreateDiscussion(creation, reply)).await.flatten()
@@ -338,16 +344,19 @@ impl Server {
 
     // Remove a discussion which has been destroyed from the list, which gives up its name.
     #[instrument(level = "debug", skip_all, fields(discussion = %discussion.name()))]
+    #[framed]
     pub async fn destroy_discussion(&self, discussion: &Discussion) {
         let _ = self.request(|reply| ServerMsg::DestroyDiscussion(discussion.clone(), reply)).await;
     }
 
     // Make sure discussion A exists.
+    #[framed]
     pub async fn ensure_discussion_a(&self) {
         let _ = self.request(ServerMsg::EnsureDiscussionA).await;
     }
 
     // Send a request to the server's task, and wait for the reply.
+    #[framed]
     async fn request<T>(&self, msg: impl FnOnce(oneshot::Sender<T>) -> ServerMsg) -> Option<T> {
         let (reply, answer) = oneshot::channel();
         let _ = self.0.tx.send(msg(reply));
@@ -398,6 +407,7 @@ impl Server {
     // Run the server: handle events until the server shuts down.  (This only returns if there is an error.)
     //
     // (Sessions wait for the server to answer them, so this never waits for a session.)
+    #[framed]
     pub async fn run(&self) -> Result<(), ServerError> {
         USER_MANAGER.spawn(self.config().enable_guests); // Start the user manager's task.
         for discussion in Session::discussions().iter() {
@@ -464,6 +474,7 @@ impl Server {
     }
 
     // Exit if shutting down and no users are left.
+    #[framed]
     pub async fn check_shutdown(&self) -> Result<(), ServerError> {
         if self.connection_count() != 0 || !Login::logins().is_empty() || !Session::sessions().is_empty() {
             return Ok(());
@@ -533,7 +544,7 @@ impl Server {
         }
 
         let server = self.clone();
-        let handle = tokio::spawn(async move {
+        let handle = tokio::spawn(frame!(async move {
             if let Some(seconds) = seconds {
                 let deadline = Instant::now() + Duration::from_secs(seconds);
 
@@ -564,7 +575,7 @@ impl Server {
                 return;
             }
             server.perform_shutdown_or_restart(restart).await;
-        });
+        }));
 
         self.set_shutdown_handle(Some(handle.abort_handle()));
     }
@@ -576,6 +587,7 @@ impl Server {
     }
 
     // Perform a server shutdown or restart.  (This only returns if there is an error, which the server is told about.)
+    #[framed]
     pub async fn perform_shutdown_or_restart(&self, restart: bool) {
         if !restart {
             shutdown_server();
@@ -586,6 +598,7 @@ impl Server {
 
     // Restart the server.  (This only returns if there is an error, which is to stop the server.)
     #[instrument(level = "debug", skip_all)]
+    #[framed]
     pub async fn restart_server(&self) -> ServerError {
         info!("Restarting server.");
         self.close_all().await; // (The log file will be closed by exec().)

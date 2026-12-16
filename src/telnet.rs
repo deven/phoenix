@@ -18,6 +18,7 @@ use crate::outbuf::OutputBuffer;
 use crate::server::Server;
 use crate::string::strerror;
 use crate::terminal::{Terminal, TerminalType};
+use async_backtrace::frame;
 use crossbeam_utils::atomic::AtomicCell;
 use parking_lot::{Mutex, MutexGuard};
 use std::fmt;
@@ -1262,13 +1263,13 @@ impl Telnet {
             // The connection reference is weak, since the connection refers to its close timeout task.
             let telnet = Arc::downgrade(&self.0);
             let handle = tokio::spawn(
-                async move {
+                frame!(async move {
                     sleep(Self::CLOSE_TIMEOUT_TIME).await;
 
                     if let Some(telnet) = telnet.upgrade().map(Telnet) {
                         telnet.send(ConnectionMsg::TimedOut);
                     }
-                }
+                })
                 .instrument(self.editor().span()),
             );
             self.0.close_timeout.set(Some(handle.abort_handle()));
@@ -1334,7 +1335,7 @@ impl Telnet {
         self.init_telnet_options(); // Initiate TELNET protocol option negotiations.
         let telnet = self.clone();
         tokio::spawn(
-            async move {
+            frame!(async move {
                 let _connection = connection;
                 let mut msgs = Vec::new();
 
@@ -1373,7 +1374,7 @@ impl Telnet {
                         telnet.server().notify();
                     }
                 }
-            }
+            })
             .instrument(self.editor().span()),
         );
     }
