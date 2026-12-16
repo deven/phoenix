@@ -243,7 +243,7 @@ impl Discussion {
             let mut names = String::new();
             let mut count = 0;
             parse_sendlist(args, &mut names);
-            for user in names.split(Separator) {
+            for user in names.split(SEPARATOR) {
                 let mut user = user.trim_matches(isspace);
                 if user.is_empty() {
                     continue; // Skip empty names.
@@ -315,7 +315,7 @@ impl Discussion {
             let mut names = String::new();
             let mut count = 0;
             parse_sendlist(args, &mut names);
-            for user in names.split(Separator) {
+            for user in names.split(SEPARATOR) {
                 let mut user = user.trim_matches(isspace);
                 if user.is_empty() {
                     continue; // Skip empty names.
@@ -400,7 +400,7 @@ impl Discussion {
             let mut names = String::new();
             let mut count = 0;
             parse_sendlist(args, &mut names);
-            for user in names.split(Separator) {
+            for user in names.split(SEPARATOR) {
                 let user = user.trim_matches(isspace);
                 if user.is_empty() {
                     continue; // Skip empty names.
@@ -441,7 +441,7 @@ impl Discussion {
             let mut names = String::new();
             let mut count = 0;
             parse_sendlist(args, &mut names);
-            for user in names.split(Separator) {
+            for user in names.split(SEPARATOR) {
                 let user = user.trim_matches(isspace);
                 if user.is_empty() {
                     continue; // Skip empty names.

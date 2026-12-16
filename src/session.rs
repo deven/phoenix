@@ -776,7 +776,7 @@ impl Session {
 
     // Print sessions matching sendlist string.
     pub fn session_matches(&self, name: &str, matches: &[Session]) {
-        let tmp = name.replace(UnquotedUnderscore, "_");
+        let tmp = name.replace(UNQUOTED_UNDERSCORE, "_");
 
         if !matches.is_empty() {
             let count = matches.len();
@@ -800,7 +800,7 @@ impl Session {
 
     // Print discussions matching sendlist string.
     pub fn discussion_matches(&self, name: &str, matches: &[Discussion]) {
-        let tmp = name.replace(UnquotedUnderscore, "_");
+        let tmp = name.replace(UNQUOTED_UNDERSCORE, "_");
 
         if !matches.is_empty() {
             let count = matches.len();
@@ -848,7 +848,7 @@ impl Session {
             }
         }
 
-        telnet.output_char(Newline);
+        telnet.output_char(NEWLINE);
     }
 
     // Process login prompt response.
@@ -890,7 +890,7 @@ impl Session {
     pub fn handle_password_input(&self, line: &str) {
         let Some(telnet) = self.telnet() else { return };
 
-        telnet.output_char(Newline); // Send newline.
+        telnet.output_char(NEWLINE); // Send newline.
         telnet.set_do_echo(true); // Enable echoing.
 
         USER_MANAGER.update_all(); // Update user accounts.
@@ -1527,17 +1527,17 @@ impl Session {
         let Some(telnet) = self.telnet() else { return };
         let mut args = args;
 
-        let var = getword(&mut args, Equals);
+        let var = getword(&mut args, EQUALS);
         let Some(mut var) = var.filter(|_| !args.is_empty()) else {
             self.output("Usage: /set <variable>=<value>\n");
             return;
         };
 
-        if var.starts_with(DollarSign) {
+        if var.starts_with(DOLLAR_SIGN) {
             self.set_user_var(var.to_string(), args.to_string());
         } else if match_(&mut var, "echo", 0) {
             // Check for "on" or "off" value for echo.
-            let value = getword(&mut args, Null);
+            let value = getword(&mut args, NULL);
             if value.is_some_and(|mut value| match_(&mut value, "on", 0)) {
                 telnet.set_echo(true);
                 self.output("Remote echoing is now enabled.\n");
@@ -1592,8 +1592,8 @@ impl Session {
             return;
         }
 
-        while let Some(mut var) = getword(&mut args, Comma) {
-            if var.starts_with(DollarSign) {
+        while let Some(mut var) = getword(&mut args, COMMA) {
+            if var.starts_with(DOLLAR_SIGN) {
                 let value = self.get_user_var(var);
                 if let Some(value) = value {
                     self.output(&format!("{var} = \"{value}\"\n"));
@@ -1731,25 +1731,24 @@ impl Session {
 
     // Find the next comma which isn't quoted or escaped with a backslash, the
     // same way as parse_sendlist().  Returns None if there isn't one.
-    #[allow(non_upper_case_globals)]
     pub fn find_unquoted_comma(p: &str) -> Option<usize> {
         let mut chars = p.char_indices();
         while let Some((pos, c)) = chars.next() {
             match c {
-                Backslash => {
+                BACKSLASH => {
                     chars.next();
                 }
-                Quote => loop {
+                QUOTE => loop {
                     match chars.next() {
                         None => return None, // Unterminated quote.
-                        Some((_, Quote)) => break,
-                        Some((_, Backslash)) => {
+                        Some((_, QUOTE)) => break,
+                        Some((_, BACKSLASH)) => {
                             chars.next()?;
                         }
                         Some(_) => {}
                     }
                 },
-                Comma => return Some(pos),
+                COMMA => return Some(pos),
                 _ => {}
             }
         }
@@ -1821,7 +1820,7 @@ impl Session {
                     attached = true;
                 } else {
                     if !send.is_empty() {
-                        send.push(Separator);
+                        send.push(SEPARATOR);
                     }
                     parse_sendlist(args, &mut send); // Parse names the same way as /send.
                     break;
@@ -1976,9 +1975,9 @@ impl Session {
                 if (now - login_time) < 86400 {
                     self.output(&login_time.date(11, 8));
                 } else if (now - login_time) < 31536000 {
-                    self.output_char(Space);
+                    self.output_char(SPACE);
                     self.output(&login_time.date(4, 6));
-                    self.output_char(Space);
+                    self.output_char(SPACE);
                 } else {
                     self.output(&login_time.date(4, 4));
                     self.output(&login_time.date(20, 4));
@@ -2079,9 +2078,9 @@ impl Session {
             if (now - login_time) < 86400 {
                 self.output(&login_time.date(11, 8));
             } else if (now - login_time) < 31536000 {
-                self.output_char(Space);
+                self.output_char(SPACE);
                 self.output(&login_time.date(4, 6));
-                self.output_char(Space);
+                self.output_char(SPACE);
             } else {
                 self.output(&login_time.date(4, 4));
                 self.output(&login_time.date(20, 4));
@@ -2183,11 +2182,11 @@ impl Session {
             } else {
                 self.output("     ");
             }
-            self.output_char(if col { Newline } else { Space });
+            self.output_char(if col { NEWLINE } else { SPACE });
             col = !col;
         }
         if col {
-            self.output_char(Newline);
+            self.output_char(NEWLINE);
         }
         self.output(&msg);
         if !errors.is_empty() {
@@ -2240,14 +2239,14 @@ impl Session {
         self.output(&format!("\n Name            Users{pad:extend$}  Idle  Title\n ----            -----{pad:extend$}  ----  -----\n"));
 
         for discussion in &sendlist.discussions {
-            self.output_char(Space);
+            self.output_char(SPACE);
             let (members, member) = {
                 let members = discussion.0.members.lock();
                 (members.len(), members.contains(self))
             };
             let disc = &discussion.name();
             let plus = if length(disc) > 15 { '+' } else { ' ' };
-            let star = if member { '*' } else { Space };
+            let star = if member { '*' } else { SPACE };
             self.output(&format!("{disc:<15.15}{plus}{members:3}{star} "));
             let idle = ((now - discussion.idle_since()) / 60) as i32;
             if idle != 0 {
@@ -2344,7 +2343,6 @@ impl Session {
     }
 
     // Do /send command.
-    #[allow(non_upper_case_globals)]
     pub fn do_send(&self, args: &str) {
         let mut slist = String::new();
 
@@ -2426,7 +2424,7 @@ impl Session {
     // Do /here command.
     pub fn do_here(&self, args: &str) {
         self.reset_idle(10);
-        let args = args.trim_start_matches(Space);
+        let args = args.trim_start_matches(SPACE);
         if !args.is_empty() {
             self.do_blurb(args, false);
         }
@@ -2438,7 +2436,7 @@ impl Session {
     // Do /away command.
     pub fn do_away(&self, args: &str) {
         self.reset_idle(10);
-        let args = args.trim_start_matches(Space);
+        let args = args.trim_start_matches(SPACE);
         if !args.is_empty() {
             self.do_blurb(args, false);
         }
@@ -2450,7 +2448,7 @@ impl Session {
     // Do /busy command.
     pub fn do_busy(&self, args: &str) {
         self.reset_idle(10);
-        let args = args.trim_start_matches(Space);
+        let args = args.trim_start_matches(SPACE);
         if !args.is_empty() {
             self.do_blurb(args, false);
         }
@@ -2462,7 +2460,7 @@ impl Session {
     // Do /gone command.
     pub fn do_gone(&self, args: &str) {
         self.reset_idle(10);
-        let args = args.trim_start_matches(Space);
+        let args = args.trim_start_matches(SPACE);
         if !args.is_empty() {
             self.do_blurb(args, false);
         }
@@ -2493,7 +2491,7 @@ impl Session {
         } else if match_(&mut args, "private", 7) {
             public = false;
         }
-        let name = getword(&mut args, Null);
+        let name = getword(&mut args, NULL);
         let Some(name) = name.filter(|_| !args.is_empty()) else {
             self.output("Usage: /create [public|private] <name> <title>\n");
             return;
@@ -2544,7 +2542,7 @@ impl Session {
         // Process each discussion name, skipping empty names.
         let mut count = 0;
         while !args.is_empty() {
-            let Some(name) = getword(&mut args, Comma) else { continue };
+            let Some(name) = getword(&mut args, COMMA) else { continue };
             count += 1;
 
             match self.find_discussion(name, false) {
@@ -2573,7 +2571,7 @@ impl Session {
         // Process each discussion name, skipping empty names.
         let mut count = 0;
         while !args.is_empty() {
-            let Some(name) = getword(&mut args, Comma) else { continue };
+            let Some(name) = getword(&mut args, COMMA) else { continue };
             count += 1;
 
             match self.find_discussion(name, false) {
@@ -2599,7 +2597,7 @@ impl Session {
         // Process each discussion name, skipping empty names.
         let mut count = 0;
         while !args.is_empty() {
-            let Some(name) = getword(&mut args, Comma) else { continue };
+            let Some(name) = getword(&mut args, COMMA) else { continue };
             count += 1;
 
             match self.find_discussion(name, false) {
@@ -2620,7 +2618,7 @@ impl Session {
     pub fn do_permit(&self, args: &str) {
         let mut args = args;
 
-        let name = getword(&mut args, Null).unwrap_or_default();
+        let name = getword(&mut args, NULL).unwrap_or_default();
         if args.is_empty() {
             self.output("Usage: /permit <disc> <person>[,<person>...]\n");
             return;
@@ -2639,7 +2637,7 @@ impl Session {
     pub fn do_depermit(&self, args: &str) {
         let mut args = args;
 
-        let name = getword(&mut args, Null).unwrap_or_default();
+        let name = getword(&mut args, NULL).unwrap_or_default();
         if args.is_empty() {
             self.output("Usage: /depermit <disc> <person>[,<person>...]\n");
             return;
@@ -2658,7 +2656,7 @@ impl Session {
     pub fn do_appoint(&self, args: &str) {
         let mut args = args;
 
-        let name = getword(&mut args, Null).unwrap_or_default();
+        let name = getword(&mut args, NULL).unwrap_or_default();
         if args.is_empty() {
             self.output("Usage: /appoint <disc> <person>[,<person>...]\n");
             return;
@@ -2677,7 +2675,7 @@ impl Session {
     pub fn do_unappoint(&self, args: &str) {
         let mut args = args;
 
-        let name = getword(&mut args, Null).unwrap_or_default();
+        let name = getword(&mut args, NULL).unwrap_or_default();
         if args.is_empty() {
             self.output("Usage: /unappoint <disc> <person>[,<person>...]\n");
             return;
@@ -3261,7 +3259,7 @@ impl Session {
         if self.away() == AwayState::Gone {
             self.output("[Warning: you are listed as \"gone\".]\n");
         } else if self.away() == AwayState::Busy && (now - self.idle_since()) >= 600 {
-            self.output_char(Bell);
+            self.output_char(BELL);
             self.output("[Warning: you are still listed as \"busy\".]\n");
         }
 
@@ -3369,7 +3367,7 @@ pub fn match_name(name: &str, sendlist: &str) -> usize {
         let (mut p, mut q) = (start, 0);
         while p < name.len() && q < sendlist.len() {
             // Let an unquoted underscore match a space or an underscore.
-            if !(sendlist[q] == UnquotedUnderscore && (name[p] == Space || name[p] == Underscore)) && name[p] != sendlist[q] {
+            if !(sendlist[q] == UNQUOTED_UNDERSCORE && (name[p] == SPACE || name[p] == UNDERSCORE)) && name[p] != sendlist[q] {
                 break;
             }
             p += 1;
@@ -3383,7 +3381,6 @@ pub fn match_name(name: &str, sendlist: &str) -> usize {
 }
 
 // Find the start of message text following possible explicit sendlist.
-#[allow(non_upper_case_globals)]
 pub fn message_start<'a>(line: &'a str, sendlist: &mut String, last_explicit_sendlist: &mut Text, is_explicit: &mut bool) -> &'a str {
     *is_explicit = false; // Assume implicit sendlist.
 
@@ -3403,16 +3400,16 @@ pub fn message_start<'a>(line: &'a str, sendlist: &mut String, last_explicit_sen
     let mut p = line.char_indices();
     while let Some((pos, c)) = p.next() {
         match c {
-            Space | Tab => {
+            SPACE | TAB => {
                 *sendlist = String::from("default");
-                return line.trim_prefix(Space);
+                return line.trim_prefix(SPACE);
             }
-            Colon | Semicolon => {
+            COLON | SEMICOLON => {
                 *is_explicit = true;
                 *last_explicit_sendlist = Text::new(&line[..pos]);
-                return p.as_str().trim_prefix(Space);
+                return p.as_str().trim_prefix(SPACE);
             }
-            Backslash => {
+            BACKSLASH => {
                 if let Some((_, c)) = p.next() {
                     sendlist.push(c);
                 } else {
@@ -3420,11 +3417,11 @@ pub fn message_start<'a>(line: &'a str, sendlist: &mut String, last_explicit_sen
                     return line;
                 }
             }
-            Quote => {
+            QUOTE => {
                 while let Some((_, c)) = p.next() {
-                    if c == Quote {
+                    if c == QUOTE {
                         break;
-                    } else if c == Backslash {
+                    } else if c == BACKSLASH {
                         if let Some((_, c)) = p.next() {
                             sendlist.push(c);
                         }
@@ -3433,13 +3430,13 @@ pub fn message_start<'a>(line: &'a str, sendlist: &mut String, last_explicit_sen
                     }
                 }
             }
-            Underscore => sendlist.push(UnquotedUnderscore),
-            Comma => sendlist.push(Separator),
+            UNDERSCORE => sendlist.push(UNQUOTED_UNDERSCORE),
+            COMMA => sendlist.push(SEPARATOR),
             _ => sendlist.push(c),
         }
     }
     *sendlist = String::from("default");
-    line.trim_prefix(Space)
+    line.trim_prefix(SPACE)
 }
 
 const fn assert_send_sync_static<T: Send + Sync + 'static>() {}

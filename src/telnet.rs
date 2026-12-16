@@ -9,8 +9,6 @@
 
 // The telnet command and option codes keep their original names, to match
 // the character constants they are used with.
-#![allow(non_upper_case_globals)]
-
 use crate::constants::*;
 use crate::name::Name;
 use crate::outbuf::OutputBuffer;
@@ -35,29 +33,29 @@ use tokio::task::AbortHandle;
 use tokio::time::sleep;
 
 // Telnet commands.
-pub const TelnetSubnegotiationEnd: char = '\u{f0}';
-pub const TelnetNOP: char = '\u{f1}';
-pub const TelnetDataMark: char = '\u{f2}';
-pub const TelnetBreak: char = '\u{f3}';
-pub const TelnetInterruptProcess: char = '\u{f4}';
-pub const TelnetAbortOutput: char = '\u{f5}';
-pub const TelnetAreYouThere: char = '\u{f6}';
-pub const TelnetEraseCharacter: char = '\u{f7}';
-pub const TelnetEraseLine: char = '\u{f8}';
-pub const TelnetGoAhead: char = '\u{f9}';
-pub const TelnetSubnegotiationBegin: char = '\u{fa}';
-pub const TelnetWill: char = '\u{fb}';
-pub const TelnetWont: char = '\u{fc}';
-pub const TelnetDo: char = '\u{fd}';
-pub const TelnetDont: char = '\u{fe}';
-pub const TelnetIAC: char = '\u{ff}';
+pub const TELNET_SUBNEGOTIATION_END: char = '\u{f0}';
+pub const TELNET_NOP: char = '\u{f1}';
+pub const TELNET_DATA_MARK: char = '\u{f2}';
+pub const TELNET_BREAK: char = '\u{f3}';
+pub const TELNET_INTERRUPT_PROCESS: char = '\u{f4}';
+pub const TELNET_ABORT_OUTPUT: char = '\u{f5}';
+pub const TELNET_ARE_YOU_THERE: char = '\u{f6}';
+pub const TELNET_ERASE_CHARACTER: char = '\u{f7}';
+pub const TELNET_ERASE_LINE: char = '\u{f8}';
+pub const TELNET_GO_AHEAD: char = '\u{f9}';
+pub const TELNET_SUBNEGOTIATION_BEGIN: char = '\u{fa}';
+pub const TELNET_WILL: char = '\u{fb}';
+pub const TELNET_WONT: char = '\u{fc}';
+pub const TELNET_DO: char = '\u{fd}';
+pub const TELNET_DONT: char = '\u{fe}';
+pub const TELNET_IAC: char = '\u{ff}';
 
 // Telnet options.
-pub const TelnetTransmitBinary: char = '\x00';
-pub const TelnetEcho: char = '\x01';
-pub const TelnetSuppressGoAhead: char = '\x03';
-pub const TelnetTimingMark: char = '\x06';
-pub const TelnetNAWS: char = '\x1f';
+pub const TELNET_TRANSMIT_BINARY: char = '\x00';
+pub const TELNET_ECHO: char = '\x01';
+pub const TELNET_SUPPRESS_GO_AHEAD: char = '\x03';
+pub const TELNET_TIMING_MARK: char = '\x06';
+pub const TELNET_NAWS: char = '\x1f';
 
 // Telnet options are stored in a single byte each, with bit 0 representing
 // WILL or WON'T state and bit 1 representing DO or DON'T state.  The option
@@ -227,10 +225,10 @@ impl Telnet {
     // queue output byte
     pub fn output_char(&self, byte: char) {
         let select = match byte {
-            TelnetIAC => self.output_buffer().out(&[TelnetIAC as u8, TelnetIAC as u8]), // command escape: double it
-            Return => self.output_buffer().out(&[Return as u8, Null as u8]),            // carriage return: send "\r\0"
-            Newline => self.output_buffer().out(&[Return as u8, Newline as u8]),        // newline: send "\r\n"
-            _ => self.output_buffer().out(&[byte as u8]),                               // normal character: send it
+            TELNET_IAC => self.output_buffer().out(&[TELNET_IAC as u8, TELNET_IAC as u8]), // command escape: double it
+            RETURN => self.output_buffer().out(&[RETURN as u8, NULL as u8]),               // carriage return: send "\r\0"
+            NEWLINE => self.output_buffer().out(&[RETURN as u8, NEWLINE as u8]),           // newline: send "\r\n"
+            _ => self.output_buffer().out(&[byte as u8]),                                  // normal character: send it
         };
         if select {
             self.write_select();
@@ -246,10 +244,10 @@ impl Telnet {
         let mut output = self.output_buffer();
         for byte in buf {
             match byte {
-                TelnetIAC => output.out(&[TelnetIAC as u8, TelnetIAC as u8]), // command escape: double it
-                Return => output.out(&[Return as u8, Null as u8]),            // carriage return: send "\r\0"
-                Newline => output.out(&[Return as u8, Newline as u8]),        // newline: send "\r\n"
-                _ => output.out(&[byte as u8]),                               // normal character: send it
+                TELNET_IAC => output.out(&[TELNET_IAC as u8, TELNET_IAC as u8]), // command escape: double it
+                RETURN => output.out(&[RETURN as u8, NULL as u8]),               // carriage return: send "\r\0"
+                NEWLINE => output.out(&[RETURN as u8, NEWLINE as u8]),           // newline: send "\r\n"
+                _ => output.out(&[byte as u8]),                                  // normal character: send it
             };
         }
     }
@@ -261,10 +259,10 @@ impl Telnet {
         let mut output = self.output_buffer();
         for &byte in buf {
             match byte {
-                TelnetIAC => output.out(&[TelnetIAC as u8, TelnetIAC as u8]), // command escape: double it
-                Return => output.out(&[Return as u8, Null as u8]),            // carriage return: send "\r\0"
-                Newline => output.out(&[Return as u8, Newline as u8]),        // newline: send "\r\n"
-                _ => output.out(&[byte as u8]),                               // normal character: send it
+                TELNET_IAC => output.out(&[TELNET_IAC as u8, TELNET_IAC as u8]), // command escape: double it
+                RETURN => output.out(&[RETURN as u8, NULL as u8]),               // carriage return: send "\r\0"
+                NEWLINE => output.out(&[RETURN as u8, NEWLINE as u8]),           // newline: send "\r\n"
+                _ => output.out(&[byte as u8]),                                  // normal character: send it
             };
         }
     }
@@ -318,7 +316,7 @@ impl Telnet {
     pub fn timing_mark(&self) {
         if self.acknowledge() {
             self.set_outstanding(self.outstanding() + 1);
-            self.output_buffer().out(&[TelnetIAC as u8, TelnetDo as u8, TelnetTimingMark as u8]);
+            self.output_buffer().out(&[TELNET_IAC as u8, TELNET_DO as u8, TELNET_TIMING_MARK as u8]);
         }
     }
 
@@ -329,7 +327,7 @@ impl Telnet {
             OutputType::PublicMessage => {
                 // Print message header.
                 if session.signal_public() {
-                    self.output_char(Bell);
+                    self.output_char(BELL);
                 }
                 self.output(&format!("\n -> From {from} to everyone:"));
             }
@@ -357,34 +355,34 @@ impl Telnet {
                     let mut quote = false;
                     let mut reply_sendlist = String::new();
                     for c in from.name().chars() {
-                        if c == Quote || c == Backslash {
-                            reply_sendlist.push(Backslash);
+                        if c == QUOTE || c == BACKSLASH {
+                            reply_sendlist.push(BACKSLASH);
                             quote = true;
-                        } else if [Space, Comma, Colon, Semicolon, Underscore].contains(&c) {
+                        } else if [SPACE, COMMA, COLON, SEMICOLON, UNDERSCORE].contains(&c) {
                             quote = true;
                         }
                         reply_sendlist.push(c);
                     }
                     if quote {
-                        reply_sendlist.insert(0, Quote);
-                        reply_sendlist.push(Quote);
+                        reply_sendlist.insert(0, QUOTE);
+                        reply_sendlist.push(QUOTE);
                     }
                     session.set_reply_sendlist(reply_sendlist);
 
                     if session.signal_private() {
-                        self.output_char(Bell);
+                        self.output_char(BELL);
                     }
                     if to.sessions.contains(&session) {
                         self.output("\n >> Private message from ");
                     } else {
                         if !session.signal_private() && session.signal_public() {
-                            self.output_char(Bell);
+                            self.output_char(BELL);
                         }
                         self.output("\n >> From ");
                     }
                 } else {
                     if session.signal_public() {
-                        self.output_char(Bell);
+                        self.output_char(BELL);
                     }
                     self.output("\n -> From ");
                 }
@@ -420,7 +418,7 @@ impl Telnet {
                         }
                     }
                 }
-                self.output_char(Colon);
+                self.output_char(COLON);
             }
             _ => {
                 let file = file!();
@@ -441,7 +439,7 @@ impl Telnet {
             let mut col = 0;
 
             while p < text.len() && col < self.width() - 4 {
-                if text[p] == Space {
+                if text[p] == SPACE {
                     wrap = Some(p);
                 }
                 p += 1;
@@ -454,7 +452,7 @@ impl Telnet {
             } else if let Some(wrap) = wrap {
                 self.output_chars(&text[start..wrap]);
                 start = wrap + 1;
-                if text.get(start) == Some(&Space) {
+                if text.get(start) == Some(&SPACE) {
                     start += 1;
                 }
             } else {
@@ -463,7 +461,7 @@ impl Telnet {
             }
             self.output("\n - ");
         }
-        self.output_char(Newline);
+        self.output_char(NEWLINE);
     }
 
     // Send welcome banner and login prompt.
@@ -531,10 +529,10 @@ impl Telnet {
     // Set telnet ECHO option. (local)
     pub fn set_echo_option(&self, callback: Option<CallbackFuncPtr>, state: bool) {
         if state {
-            self.command(&[TelnetIAC, TelnetWill, TelnetEcho]);
+            self.command(&[TELNET_IAC, TELNET_WILL, TELNET_ECHO]);
             self.0.echo.store(self.echo_option() | TELNET_WILL_WONT); // mark WILL sent
         } else {
-            self.command(&[TelnetIAC, TelnetWont, TelnetEcho]);
+            self.command(&[TELNET_IAC, TELNET_WONT, TELNET_ECHO]);
             self.0.echo.store(self.echo_option() & !TELNET_WILL_WONT); // mark WON'T sent
         }
         self.0.echo_callback.store(callback); // save callback function
@@ -543,10 +541,10 @@ impl Telnet {
     // Set telnet SUPPRESS-GO-AHEAD option. (local)
     pub fn set_lsga(&self, callback: Option<CallbackFuncPtr>, state: bool) {
         if state {
-            self.command(&[TelnetIAC, TelnetWill, TelnetSuppressGoAhead]);
+            self.command(&[TELNET_IAC, TELNET_WILL, TELNET_SUPPRESS_GO_AHEAD]);
             self.0.lsga.store(self.lsga() | TELNET_WILL_WONT); // mark WILL sent
         } else {
-            self.command(&[TelnetIAC, TelnetWont, TelnetSuppressGoAhead]);
+            self.command(&[TELNET_IAC, TELNET_WONT, TELNET_SUPPRESS_GO_AHEAD]);
             self.0.lsga.store(self.lsga() & !TELNET_WILL_WONT); // mark WON'T sent
         }
         self.0.lsga_callback.store(callback); // save callback function
@@ -555,10 +553,10 @@ impl Telnet {
     // Set telnet SUPPRESS-GO-AHEAD option. (remote)
     pub fn set_rsga(&self, callback: Option<CallbackFuncPtr>, state: bool) {
         if state {
-            self.command(&[TelnetIAC, TelnetDo, TelnetSuppressGoAhead]);
+            self.command(&[TELNET_IAC, TELNET_DO, TELNET_SUPPRESS_GO_AHEAD]);
             self.0.rsga.store(self.rsga() | TELNET_DO_DONT); // mark DO sent
         } else {
-            self.command(&[TelnetIAC, TelnetDont, TelnetSuppressGoAhead]);
+            self.command(&[TELNET_IAC, TELNET_DONT, TELNET_SUPPRESS_GO_AHEAD]);
             self.0.rsga.store(self.rsga() & !TELNET_DO_DONT); // mark DON'T sent
         }
         self.0.rsga_callback.store(callback); // save callback function
@@ -567,10 +565,10 @@ impl Telnet {
     // Set telnet TRANSMIT-BINARY option. (local)
     pub fn set_lbin(&self, callback: Option<CallbackFuncPtr>, state: bool) {
         if state {
-            self.command(&[TelnetIAC, TelnetWill, TelnetTransmitBinary]);
+            self.command(&[TELNET_IAC, TELNET_WILL, TELNET_TRANSMIT_BINARY]);
             self.0.lbin.store(self.lbin() | TELNET_WILL_WONT); // mark WILL sent
         } else {
-            self.command(&[TelnetIAC, TelnetWont, TelnetTransmitBinary]);
+            self.command(&[TELNET_IAC, TELNET_WONT, TELNET_TRANSMIT_BINARY]);
             self.0.lbin.store(self.lbin() & !TELNET_WILL_WONT); // mark WON'T sent
         }
         self.0.lbin_callback.store(callback); // save callback function
@@ -579,10 +577,10 @@ impl Telnet {
     // Set telnet TRANSMIT-BINARY option. (remote)
     pub fn set_rbin(&self, callback: Option<CallbackFuncPtr>, state: bool) {
         if state {
-            self.command(&[TelnetIAC, TelnetDo, TelnetTransmitBinary]);
+            self.command(&[TELNET_IAC, TELNET_DO, TELNET_TRANSMIT_BINARY]);
             self.0.rbin.store(self.rbin() | TELNET_DO_DONT); // mark DO sent
         } else {
-            self.command(&[TelnetIAC, TelnetDont, TelnetTransmitBinary]);
+            self.command(&[TELNET_IAC, TELNET_DONT, TELNET_TRANSMIT_BINARY]);
             self.0.rbin.store(self.rbin() & !TELNET_DO_DONT); // mark DON'T sent
         }
         self.0.rbin_callback.store(callback); // save callback function
@@ -591,10 +589,10 @@ impl Telnet {
     // Set telnet NAWS option. (remote)
     pub fn set_naws(&self, callback: Option<CallbackFuncPtr>, state: bool) {
         if state {
-            self.command(&[TelnetIAC, TelnetDo, TelnetNAWS]);
+            self.command(&[TELNET_IAC, TELNET_DO, TELNET_NAWS]);
             self.0.naws.store(self.naws() | TELNET_DO_DONT); // mark DO sent
         } else {
-            self.command(&[TelnetIAC, TelnetDont, TelnetNAWS]);
+            self.command(&[TELNET_IAC, TELNET_DONT, TELNET_NAWS]);
             self.0.naws.store(self.naws() & !TELNET_DO_DONT); // mark DON'T sent
         }
         self.0.naws_callback.store(callback); // save callback function
@@ -718,7 +716,7 @@ impl Telnet {
 
     // Resume the input state which a telnet command interrupted, if any.
     pub fn resume_state(&self) {
-        self.set_state(self.0.resume_state.swap(Null));
+        self.set_state(self.0.resume_state.swap(NULL));
     }
 
     pub fn undrawn(&self) -> bool {
@@ -813,7 +811,7 @@ impl Telnet {
             session: Mutex::new(None),
             login_timeout: Mutex::new(None),
             close_timeout: Mutex::new(None),
-            data: Mutex::new(vec![Null; Self::INPUT_SIZE]), // Allocate input line buffer.
+            data: Mutex::new(vec![NULL; Self::INPUT_SIZE]), // Allocate input line buffer.
             free: AtomicCell::new(0),                       // Mark input line as empty.
             point: AtomicCell::new(0),
             mark: AtomicCell::new(None), // No mark set initially.
@@ -825,8 +823,8 @@ impl Telnet {
             output_buffer: Mutex::new(OutputBuffer::new()),
             command_buffer: Mutex::new(OutputBuffer::new()),
             outstanding: AtomicCell::new(0),
-            state: AtomicCell::new(Null),                               // telnet input state = 0 (data)
-            resume_state: AtomicCell::new(Null),                        // no input state to resume
+            state: AtomicCell::new(NULL),                               // telnet input state = 0 (data)
+            resume_state: AtomicCell::new(NULL),                        // no input state to resume
             undrawn: AtomicCell::new(false),                            // Input line not undrawn.
             closing: AtomicCell::new(false),                            // connection not closing
             close_on_eof: AtomicCell::new(true),                        // close on EOF
@@ -858,8 +856,8 @@ impl Telnet {
         telnet.reset_login_timeout(); // Reset login timeout.
 
         // Test TIMING-MARK option before sending initial option negotions.
-        telnet.command(&[TelnetIAC, TelnetDo, TelnetTimingMark]);
-        telnet.command(&[TelnetIAC, TelnetDo, TelnetTimingMark]);
+        telnet.command(&[TELNET_IAC, TELNET_DO, TELNET_TIMING_MARK]);
+        telnet.command(&[TELNET_IAC, TELNET_DO, TELNET_TIMING_MARK]);
         telnet.set_outstanding(2); // Two outstanding acknowledgements.
 
         // Start initial options negotiations.
@@ -973,7 +971,7 @@ impl Telnet {
     // Get a character from the input line buffer.  (This may be past the end
     // of the input, as in the C++ code, but not past the end of the buffer.)
     fn data_at(&self, pos: usize) -> char {
-        self.data().get(pos).copied().unwrap_or(Null)
+        self.data().get(pos).copied().unwrap_or(NULL)
     }
 
     // Close telnet connection.
@@ -1187,7 +1185,7 @@ impl Telnet {
             let mut data = self.data();
             if free + slen >= data.len() {
                 let n = data.len();
-                data.resize(n + slen, Null);
+                data.resize(n + slen, NULL);
             }
             if let Some(mark) = self.0.mark.load()
                 && mark >= point
@@ -1306,7 +1304,7 @@ impl Telnet {
         if let Some(line) = line {
             self.insert_string(&line);
         } else {
-            self.output_char(Bell);
+            self.output_char(BELL);
         }
     }
 
@@ -1326,7 +1324,7 @@ impl Telnet {
         if let Some(line) = line {
             self.insert_string(&line);
         } else {
-            self.output_char(Bell);
+            self.output_char(BELL);
         }
     }
 
@@ -1337,7 +1335,7 @@ impl Telnet {
         if let Some(kill) = kill {
             self.insert_string(&kill);
         } else {
-            self.output_char(Bell);
+            self.output_char(BELL);
         }
     }
 
@@ -1349,7 +1347,7 @@ impl Telnet {
             let last_explicit = session.last_explicit();
             self.insert_string(&last_explicit);
         }
-        self.insert_char(Semicolon);
+        self.insert_char(SEMICOLON);
     }
 
     // Do colon processing.
@@ -1360,7 +1358,7 @@ impl Telnet {
             let reply_sendlist = session.reply_sendlist();
             self.insert_string(&reply_sendlist);
         }
-        self.insert_char(Colon);
+        self.insert_char(COLON);
     }
 
     // Accept input line.
@@ -1372,7 +1370,7 @@ impl Telnet {
         }
 
         let free = self.free();
-        self.data()[free] = Null; // Make input line null-terminated.
+        self.data()[free] = NULL; // Make input line null-terminated.
 
         // Check if initial option negotiations are pending.
         if is_welcome(&self.0.echo_callback)
@@ -1434,13 +1432,13 @@ impl Telnet {
         if self.undrawn() {
             // Line undrawn, queue as text output.
             session.output(&line);
-            session.output_char(Newline);
+            session.output_char(NEWLINE);
         } else {
             // Jump to end of line and echo newline.
             if !self.at_end() {
                 self.end_of_line();
             }
-            self.echo_char(Newline);
+            self.echo_char(NEWLINE);
         }
 
         self.set_point(0); // Wipe input line. (data intact)
@@ -1453,7 +1451,7 @@ impl Telnet {
         let mut data = self.data();
         if data.len() > Self::INPUT_SIZE {
             // Drop buffer back to normal size.
-            *data = vec![Null; Self::INPUT_SIZE];
+            *data = vec![NULL; Self::INPUT_SIZE];
             self.set_point(0);
             self.set_free(0);
             self.set_mark(None);
@@ -1462,7 +1460,7 @@ impl Telnet {
 
     // Insert character at point.
     pub fn insert_char(&self, ch: char) {
-        if (ch >= Space && ch < Delete) || (ch >= NBSpace && ch <= y_umlaut) {
+        if (ch >= SPACE && ch < DELETE) || (ch >= NBSP && ch <= Y_UMLAUT_LOWER) {
             let (point, free) = (self.0.point.load(), self.free());
 
             // Make room for the new character if necessary.
@@ -1488,7 +1486,7 @@ impl Telnet {
                     // Go to the start of the next line and insert a character.
                     self.echo("\r\n\x1b[@"); // XXX ANSI!
                     wrap += self.width(); // Find wrapped character.
-                    self.echo_char(if wrap < free as i32 { self.data_at(wrap as usize) } else { Space }); // Echo wrapped character.
+                    self.echo_char(if wrap < free as i32 { self.data_at(wrap as usize) } else { SPACE }); // Echo wrapped character.
                 }
                 if self.end_line() > self.point_line() {
                     // Move cursor back to point.
@@ -1510,11 +1508,11 @@ impl Telnet {
                 if self.point_column() == 0 {
                     // Force line wrapping.
                     self.echo_char(self.data_at(point + 1));
-                    self.echo_char(Backspace);
+                    self.echo_char(BACKSPACE);
                 }
             }
         } else {
-            self.output_char(Bell);
+            self.output_char(BELL);
         }
     }
 
@@ -1537,7 +1535,7 @@ impl Telnet {
         if self.point() != 0 {
             if self.point_column() != 0 {
                 // Backspace on current screen line.
-                self.echo_char(Backspace);
+                self.echo_char(BACKSPACE);
             } else {
                 // Move to end of previous screen line.
                 let columns = self.width() - 1;
@@ -1572,7 +1570,7 @@ impl Telnet {
                     let columns = self.width() - 1;
                     self.echo(&format!("\r\x1b[{columns}C")); // XXX ANSI!
                     wrap += self.width(); // Find wrapped character.
-                    self.echo_char(if wrap < free as i32 { self.data_at(wrap as usize) } else { Space }); // Echo wrapped character.
+                    self.echo_char(if wrap < free as i32 { self.data_at(wrap as usize) } else { SPACE }); // Echo wrapped character.
                     // Force line wrap and delete a character.
                     self.echo(" \x08\x1b[P"); // XXX ANSI!
                 }
@@ -1598,7 +1596,7 @@ impl Telnet {
     // Exchange two characters at point.
     pub fn transpose_chars(&self) {
         if self.point() == 0 || self.end() < 2 {
-            self.output_char(Bell);
+            self.output_char(BELL);
         } else {
             if self.at_end() {
                 self.backward_char();
@@ -1611,8 +1609,8 @@ impl Telnet {
             self.set_point(point + 2);
             if self.point_column() == 0 {
                 // Force line wrapping.
-                self.echo_char(if self.at_end() { Space } else { self.data_at(point + 2) });
-                self.echo_char(Backspace);
+                self.echo_char(if self.at_end() { SPACE } else { self.data_at(point + 2) });
+                self.echo_char(BACKSPACE);
             }
         }
     }
@@ -1685,8 +1683,8 @@ impl Telnet {
     fn wrap_word(&self) {
         if self.point_column() == 0 {
             // Force line wrapping.
-            self.echo_char(if self.at_end() { Space } else { self.data_at(self.0.point.load()) });
-            self.echo_char(Backspace);
+            self.echo_char(if self.at_end() { SPACE } else { self.data_at(self.0.point.load()) });
+            self.echo_char(BACKSPACE);
         }
     }
 
@@ -1728,7 +1726,7 @@ impl Telnet {
 
     // Exchange two words at point.
     pub fn transpose_words(&self) {
-        self.output_char(Bell);
+        self.output_char(BELL);
     }
 
     // Telnet stream can input data.
@@ -1771,7 +1769,7 @@ impl Telnet {
                 let mut data = self.data();
                 if self.free() >= data.len() {
                     let n = data.len();
-                    data.resize(n + Self::INPUT_SIZE, Null);
+                    data.resize(n + Self::INPUT_SIZE, NULL);
                 }
             }
             let n = char::from(buf[from]);
@@ -1782,61 +1780,61 @@ impl Telnet {
             // of an editing sequence (such as an escape sequence or a compose
             // sequence), so save the editing state to resume after the command.
             // (Telnet command states all use values from 240 to 255.)
-            if n == TelnetIAC && state != Null && state < TelnetSubnegotiationEnd {
+            if n == TELNET_IAC && state != NULL && state < TELNET_SUBNEGOTIATION_END {
                 self.0.resume_state.store(state);
-                self.set_state(TelnetIAC);
+                self.set_state(TELNET_IAC);
                 continue;
             }
 
             match state {
-                TelnetIAC => match n {
-                    TelnetAbortOutput => {
+                TELNET_IAC => match n {
+                    TELNET_ABORT_OUTPUT => {
                         // Abort all output data.
                         self.output_buffer().reset();
                         self.resume_state();
                     }
-                    TelnetAreYouThere => {
+                    TELNET_ARE_YOU_THERE => {
                         // Are we here?  Yes!  Queue confirmation to command queue,
                         // to be output as soon as possible.
                         self.command_str("\r\n[Yes]\r\n");
                         self.resume_state();
                     }
-                    TelnetEraseCharacter => {
+                    TELNET_ERASE_CHARACTER => {
                         // Erase last input character.
                         self.erase_char();
                         self.resume_state();
                     }
-                    TelnetEraseLine => {
+                    TELNET_ERASE_LINE => {
                         // Erase current input line.
                         self.erase_line();
                         self.resume_state();
                     }
-                    TelnetWill | TelnetWont | TelnetDo | TelnetDont | TelnetSubnegotiationBegin => {
+                    TELNET_WILL | TELNET_WONT | TELNET_DO | TELNET_DONT | TELNET_SUBNEGOTIATION_BEGIN => {
                         // Option negotiation/subnegotiation.  Remember which type.
                         self.set_state(n);
                     }
-                    TelnetIAC => {
+                    TELNET_IAC => {
                         // Escaped (doubled) TelnetIAC is data.  (This abandons
                         // any interrupted editing sequence.)
-                        self.insert_char(TelnetIAC);
-                        self.set_state(Null);
-                        self.0.resume_state.store(Null);
+                        self.insert_char(TELNET_IAC);
+                        self.set_state(NULL);
+                        self.0.resume_state.store(NULL);
                     }
                     _ => {
                         // Ignore any other telnet command.
                         self.resume_state();
                     }
                 },
-                TelnetWill | TelnetWont => {
+                TELNET_WILL | TELNET_WONT => {
                     // Negotiate remote option.
                     match n {
-                        TelnetTransmitBinary => {
-                            if state == TelnetWill {
+                        TELNET_TRANSMIT_BINARY => {
+                            if state == TELNET_WILL {
                                 self.0.rbin.store(self.rbin() | TELNET_WILL_WONT);
                                 if self.rbin() & TELNET_DO_DONT == 0 {
                                     // Turn on TRANSMIT-BINARY option.
                                     self.0.rbin.store(self.rbin() | TELNET_DO_DONT);
-                                    self.command(&[TelnetIAC, TelnetDo, TelnetTransmitBinary]);
+                                    self.command(&[TELNET_IAC, TELNET_DO, TELNET_TRANSMIT_BINARY]);
 
                                     // Me, too!
                                     if self.lbin() == 0 {
@@ -1848,7 +1846,7 @@ impl Telnet {
                                 if self.rbin() & TELNET_DO_DONT != 0 {
                                     // Turn off TRANSMIT-BINARY option.
                                     self.0.rbin.store(self.rbin() & !TELNET_DO_DONT);
-                                    self.command(&[TelnetIAC, TelnetDont, TelnetTransmitBinary]);
+                                    self.command(&[TELNET_IAC, TELNET_DONT, TELNET_TRANSMIT_BINARY]);
                                 }
                             }
                             if let Some(callback) = self.0.rbin_callback.load() {
@@ -1856,13 +1854,13 @@ impl Telnet {
                                 self.0.rbin_callback.store(None);
                             }
                         }
-                        TelnetSuppressGoAhead => {
-                            if state == TelnetWill {
+                        TELNET_SUPPRESS_GO_AHEAD => {
+                            if state == TELNET_WILL {
                                 self.0.rsga.store(self.rsga() | TELNET_WILL_WONT);
                                 if self.rsga() & TELNET_DO_DONT == 0 {
                                     // Turn on SUPPRESS-GO-AHEAD option.
                                     self.0.rsga.store(self.rsga() | TELNET_DO_DONT);
-                                    self.command(&[TelnetIAC, TelnetDo, TelnetSuppressGoAhead]);
+                                    self.command(&[TELNET_IAC, TELNET_DO, TELNET_SUPPRESS_GO_AHEAD]);
 
                                     // Me, too!
                                     if self.lsga() == 0 {
@@ -1874,7 +1872,7 @@ impl Telnet {
                                 if self.rsga() & TELNET_DO_DONT != 0 {
                                     // Turn off SUPPRESS-GO-AHEAD option.
                                     self.0.rsga.store(self.rsga() & !TELNET_DO_DONT);
-                                    self.command(&[TelnetIAC, TelnetDont, TelnetSuppressGoAhead]);
+                                    self.command(&[TELNET_IAC, TELNET_DONT, TELNET_SUPPRESS_GO_AHEAD]);
                                 }
                             }
                             if let Some(callback) = self.0.rsga_callback.load() {
@@ -1882,20 +1880,20 @@ impl Telnet {
                                 self.0.rsga_callback.store(None);
                             }
                         }
-                        TelnetNAWS => {
-                            if state == TelnetWill {
+                        TELNET_NAWS => {
+                            if state == TELNET_WILL {
                                 self.0.naws.store(self.naws() | TELNET_WILL_WONT);
                                 if self.naws() & TELNET_DO_DONT == 0 {
                                     // Turn on NAWS option.
                                     self.0.naws.store(self.naws() | TELNET_DO_DONT);
-                                    self.command(&[TelnetIAC, TelnetDo, TelnetNAWS]);
+                                    self.command(&[TELNET_IAC, TELNET_DO, TELNET_NAWS]);
                                 }
                             } else {
                                 self.0.naws.store(self.naws() & !TELNET_WILL_WONT);
                                 if self.naws() & TELNET_DO_DONT != 0 {
                                     // Turn off NAWS option.
                                     self.0.naws.store(self.naws() & !TELNET_DO_DONT);
-                                    self.command(&[TelnetIAC, TelnetDont, TelnetNAWS]);
+                                    self.command(&[TELNET_IAC, TELNET_DONT, TELNET_NAWS]);
                                 }
                             }
                             if let Some(callback) = self.0.naws_callback.load() {
@@ -1903,7 +1901,7 @@ impl Telnet {
                                 self.0.naws_callback.store(None);
                             }
                         }
-                        TelnetTimingMark => {
+                        TELNET_TIMING_MARK => {
                             if self.outstanding() != 0 {
                                 self.set_outstanding(self.outstanding() - 1);
                             }
@@ -1918,23 +1916,23 @@ impl Telnet {
                         }
                         _ => {
                             // Don't know this option, refuse it.
-                            if state == TelnetWill {
-                                self.command(&[TelnetIAC, TelnetDont, n]);
+                            if state == TELNET_WILL {
+                                self.command(&[TELNET_IAC, TELNET_DONT, n]);
                             }
                         }
                     }
                     self.resume_state();
                 }
-                TelnetDo | TelnetDont => {
+                TELNET_DO | TELNET_DONT => {
                     // Negotiate local option.
                     match n {
-                        TelnetTransmitBinary => {
-                            if state == TelnetDo {
+                        TELNET_TRANSMIT_BINARY => {
+                            if state == TELNET_DO {
                                 self.0.lbin.store(self.lbin() | TELNET_DO_DONT);
                                 if self.lbin() & TELNET_WILL_WONT == 0 {
                                     // Turn on TRANSMIT-BINARY option.
                                     self.0.lbin.store(self.lbin() | TELNET_WILL_WONT);
-                                    self.command(&[TelnetIAC, TelnetWill, TelnetTransmitBinary]);
+                                    self.command(&[TELNET_IAC, TELNET_WILL, TELNET_TRANSMIT_BINARY]);
 
                                     // You can too.
                                     if self.rbin() == 0 {
@@ -1946,7 +1944,7 @@ impl Telnet {
                                 if self.lbin() & TELNET_WILL_WONT != 0 {
                                     // Turn off TRANSMIT-BINARY option.
                                     self.0.lbin.store(self.lbin() & !TELNET_WILL_WONT);
-                                    self.command(&[TelnetIAC, TelnetWont, TelnetTransmitBinary]);
+                                    self.command(&[TELNET_IAC, TELNET_WONT, TELNET_TRANSMIT_BINARY]);
                                 }
                             }
                             if let Some(callback) = self.0.lbin_callback.load() {
@@ -1954,20 +1952,20 @@ impl Telnet {
                                 self.0.lbin_callback.store(None);
                             }
                         }
-                        TelnetEcho => {
-                            if state == TelnetDo {
+                        TELNET_ECHO => {
+                            if state == TELNET_DO {
                                 self.0.echo.store(self.echo_option() | TELNET_DO_DONT);
                                 if self.echo_option() & TELNET_WILL_WONT == 0 {
                                     // Turn on ECHO option.
                                     self.0.echo.store(self.echo_option() | TELNET_WILL_WONT);
-                                    self.command(&[TelnetIAC, TelnetWill, TelnetEcho]);
+                                    self.command(&[TELNET_IAC, TELNET_WILL, TELNET_ECHO]);
                                 }
                             } else {
                                 self.0.echo.store(self.echo_option() & !TELNET_DO_DONT);
                                 if self.echo_option() & TELNET_WILL_WONT != 0 {
                                     // Turn off ECHO option.
                                     self.0.echo.store(self.echo_option() & !TELNET_WILL_WONT);
-                                    self.command(&[TelnetIAC, TelnetWont, TelnetEcho]);
+                                    self.command(&[TELNET_IAC, TELNET_WONT, TELNET_ECHO]);
                                 }
                             }
                             if let Some(callback) = self.0.echo_callback.load() {
@@ -1975,13 +1973,13 @@ impl Telnet {
                                 self.0.echo_callback.store(None);
                             }
                         }
-                        TelnetSuppressGoAhead => {
-                            if state == TelnetDo {
+                        TELNET_SUPPRESS_GO_AHEAD => {
+                            if state == TELNET_DO {
                                 self.0.lsga.store(self.lsga() | TELNET_DO_DONT);
                                 if self.lsga() & TELNET_WILL_WONT == 0 {
                                     // Turn on SUPPRESS-GO-AHEAD option.
                                     self.0.lsga.store(self.lsga() | TELNET_WILL_WONT);
-                                    self.command(&[TelnetIAC, TelnetWill, TelnetSuppressGoAhead]);
+                                    self.command(&[TELNET_IAC, TELNET_WILL, TELNET_SUPPRESS_GO_AHEAD]);
 
                                     // You can too.
                                     if self.rsga() == 0 {
@@ -1993,7 +1991,7 @@ impl Telnet {
                                 if self.lsga() & TELNET_WILL_WONT != 0 {
                                     // Turn off SUPPRESS-GO-AHEAD option.
                                     self.0.lsga.store(self.lsga() & !TELNET_WILL_WONT);
-                                    self.command(&[TelnetIAC, TelnetWont, TelnetSuppressGoAhead]);
+                                    self.command(&[TELNET_IAC, TELNET_WONT, TELNET_SUPPRESS_GO_AHEAD]);
                                 }
                             }
                             if let Some(callback) = self.0.lsga_callback.load() {
@@ -2003,22 +2001,22 @@ impl Telnet {
                         }
                         _ => {
                             // Don't know this option, refuse it.
-                            if state == TelnetDo {
-                                self.command(&[TelnetIAC, TelnetWont, n]);
+                            if state == TELNET_DO {
+                                self.command(&[TELNET_IAC, TELNET_WONT, n]);
                             }
                         }
                     }
                     self.resume_state();
                 }
-                TelnetSubnegotiationBegin | TelnetSubnegotiationEnd => {
+                TELNET_SUBNEGOTIATION_BEGIN | TELNET_SUBNEGOTIATION_END => {
                     // Process option subnegotiation sequence.
-                    if state == TelnetSubnegotiationBegin && n == TelnetIAC {
+                    if state == TELNET_SUBNEGOTIATION_BEGIN && n == TELNET_IAC {
                         // Watch for IAC in subnegotiation sequence.
-                        self.set_state(TelnetSubnegotiationEnd);
+                        self.set_state(TELNET_SUBNEGOTIATION_END);
                         continue;
-                    } else if state == TelnetSubnegotiationEnd {
+                    } else if state == TELNET_SUBNEGOTIATION_END {
                         // Received IAC during subnegotiation sequence, check for SE.
-                        if n == TelnetSubnegotiationEnd {
+                        if n == TELNET_SUBNEGOTIATION_END {
                             // Subnegotiation sequence is complete.
                             match self.sb_state() {
                                 TelnetSubnegotiationState::NawsDone => {
@@ -2035,11 +2033,11 @@ impl Telnet {
                             continue;
                         } else {
                             // Return to subnegotiation sequence processing.
-                            self.set_state(TelnetSubnegotiationBegin);
+                            self.set_state(TELNET_SUBNEGOTIATION_BEGIN);
                         }
 
                         // Allow doubled IAC to fall through as data, ignore others.
-                        if n != TelnetIAC {
+                        if n != TELNET_IAC {
                             continue;
                         }
                     }
@@ -2049,7 +2047,7 @@ impl Telnet {
                         TelnetSubnegotiationState::Idle => {
                             // Get subnegotiation option.
                             match n {
-                                TelnetNAWS => {
+                                TELNET_NAWS => {
                                     // NAWS subnegotiation started.
                                     self.set_sb_state(TelnetSubnegotiationState::NawsWidthHigh);
                                 }
@@ -2084,56 +2082,56 @@ impl Telnet {
                         }
                     }
                 }
-                Return => {
+                RETURN => {
                     // Throw away next character.
-                    self.set_state(Null);
-                    if n != Null && n != Newline {
+                    self.set_state(NULL);
+                    if n != NULL && n != NEWLINE {
                         from -= 1;
                     }
                 }
-                Escape => match n {
+                ESCAPE => match n {
                     '[' | 'O' => self.set_state(CSI),
-                    ControlL => {
+                    CONTROL_L => {
                         self.undraw_input();
                         self.output("\x1b[H\x1b[J"); // XXX ANSI!
                         self.redraw_input();
-                        self.set_state(Null);
+                        self.set_state(NULL);
                     }
                     'b' => {
                         self.backward_word();
-                        self.set_state(Null);
+                        self.set_state(NULL);
                     }
                     'c' => {
                         self.capitalize_word();
-                        self.set_state(Null);
+                        self.set_state(NULL);
                     }
                     'd' => {
                         self.delete_word();
-                        self.set_state(Null);
+                        self.set_state(NULL);
                     }
                     'f' => {
                         self.forward_word();
-                        self.set_state(Null);
+                        self.set_state(NULL);
                     }
                     'l' => {
                         self.downcase_word();
-                        self.set_state(Null);
+                        self.set_state(NULL);
                     }
                     't' => {
                         self.transpose_words();
-                        self.set_state(Null);
+                        self.set_state(NULL);
                     }
                     'u' => {
                         self.upcase_word();
-                        self.set_state(Null);
+                        self.set_state(NULL);
                     }
-                    Backspace | Delete => {
+                    BACKSPACE | DELETE => {
                         self.erase_word();
-                        self.set_state(Null);
+                        self.set_state(NULL);
                     }
                     _ => {
-                        self.output_char(Bell);
-                        self.set_state(Null);
+                        self.output_char(BELL);
+                        self.set_state(NULL);
                     }
                 },
                 CSI => {
@@ -2142,263 +2140,263 @@ impl Telnet {
                         'B' => self.next_line(),
                         'C' => self.forward_char(),
                         'D' => self.backward_char(),
-                        _ => self.output_char(Bell),
+                        _ => self.output_char(BELL),
                     }
-                    self.set_state(Null);
+                    self.set_state(NULL);
                 }
-                ControlC => {
+                CONTROL_C => {
                     // Compose character.
-                    self.set_state(Null);
+                    self.set_state(NULL);
                     match n {
                         // Extended compose sequences.
-                        ControlI => self.set_state(ControlI),       // Compose Icelandic character.
-                        ControlL => self.set_state(ControlL),       // Compose ligature.
-                        ControlO => self.set_state(DegreeSign),     // Compose ring-accented character.
-                        Quote => self.set_state(Umlaut),            // Compose umlaut-accented character.
-                        Backquote => self.set_state(Backquote),     // Compose grave-accented character.
-                        SingleQuote => self.set_state(AcuteAccent), // Compose acute-accented character.
-                        Carat => self.set_state(Carat),             // Compose circumflex-accented character.
-                        Tilde => self.set_state(Tilde),             // Compose tilde-accented character.
-                        Slash => self.set_state(Slash),             // Compose slash-accented character.
-                        Comma => self.set_state(Cedilla),           // Compose cedilla-accented character.
+                        CONTROL_I => self.set_state(CONTROL_I),       // Compose Icelandic character.
+                        CONTROL_L => self.set_state(CONTROL_L),       // Compose ligature.
+                        CONTROL_O => self.set_state(DEGREE_SIGN),     // Compose ring-accented character.
+                        QUOTE => self.set_state(UMLAUT),              // Compose umlaut-accented character.
+                        BACKQUOTE => self.set_state(BACKQUOTE),       // Compose grave-accented character.
+                        SINGLE_QUOTE => self.set_state(ACUTE_ACCENT), // Compose acute-accented character.
+                        CARAT => self.set_state(CARAT),               // Compose circumflex-accented character.
+                        TILDE => self.set_state(TILDE),               // Compose tilde-accented character.
+                        SLASH => self.set_state(SLASH),               // Compose slash-accented character.
+                        COMMA => self.set_state(CEDILLA),             // Compose cedilla-accented character.
 
                         // Simple compose sequences.
-                        ControlN => self.insert_char(NotSign),
-                        ControlU => self.insert_char(MicroSign),
-                        ControlY => self.insert_char(YenSign),
-                        Space => self.insert_char(NBSpace),
-                        Exclamation => self.insert_char(InvertedExclamation),
-                        PoundSign => self.insert_char(PoundSterling),
-                        DollarSign => self.insert_char(GeneralCurrencySign),
-                        Period => self.insert_char(MiddleDot),
-                        One => self.insert_char(SuperscriptOne),
-                        Two => self.insert_char(SuperscriptTwo),
-                        Three => self.insert_char(SuperscriptThree),
-                        Plus => self.insert_char(PlusMinus),
-                        Minus => self.insert_char(SoftHyphen),
-                        LessThan => self.insert_char(LeftAngleQuote),
-                        GreaterThan => self.insert_char(RightAngleQuote),
-                        Question => self.insert_char(InvertedQuestion),
-                        'A' => self.insert_char(A_acute),
-                        'C' => self.insert_char(Copyright),
-                        'E' => self.insert_char(E_acute),
-                        'F' => self.insert_char(FeminineOrdinal),
-                        'I' => self.insert_char(I_acute),
-                        'M' => self.insert_char(MasculineOrdinal),
-                        'N' => self.insert_char(N_tilde),
-                        'O' => self.insert_char(O_acute),
-                        'P' => self.insert_char(ParagraphSign),
-                        'R' => self.insert_char(RegisteredTrademark),
-                        'S' => self.insert_char(SectionSign),
-                        'U' => self.insert_char(U_acute),
-                        'Y' => self.insert_char(Y_acute),
-                        'a' => self.insert_char(a_acute),
-                        'c' => self.insert_char(CentSign),
-                        'd' => self.insert_char(DegreeSign),
-                        'e' => self.insert_char(e_acute),
-                        'i' => self.insert_char(i_acute),
-                        'n' => self.insert_char(n_tilde),
-                        'o' => self.insert_char(o_acute),
-                        'u' => self.insert_char(u_acute),
-                        'x' => self.insert_char(MultiplySign),
-                        'y' => self.insert_char(y_acute),
-                        VerticalBar => self.insert_char(BrokenVerticalBar),
-                        Underscore => self.insert_char(MacronAccent),
-                        _ => self.output_char(Bell),
+                        CONTROL_N => self.insert_char(NOT_SIGN),
+                        CONTROL_U => self.insert_char(MICRO_SIGN),
+                        CONTROL_Y => self.insert_char(YEN_SIGN),
+                        SPACE => self.insert_char(NBSP),
+                        EXCLAMATION => self.insert_char(INVERTED_EXCLAMATION),
+                        POUND_SIGN => self.insert_char(POUND_STERLING),
+                        DOLLAR_SIGN => self.insert_char(GENERAL_CURRENCY_SIGN),
+                        PERIOD => self.insert_char(MIDDLE_DOT),
+                        ONE => self.insert_char(SUPERSCRIPT_ONE),
+                        TWO => self.insert_char(SUPERSCRIPT_TWO),
+                        THREE => self.insert_char(SUPERSCRIPT_THREE),
+                        PLUS => self.insert_char(PLUS_MINUS),
+                        MINUS => self.insert_char(SOFT_HYPHEN),
+                        LESS_THAN => self.insert_char(LEFT_ANGLE_QUOTE),
+                        GREATER_THAN => self.insert_char(RIGHT_ANGLE_QUOTE),
+                        QUESTION => self.insert_char(INVERTED_QUESTION),
+                        'A' => self.insert_char(A_ACUTE),
+                        'C' => self.insert_char(COPYRIGHT),
+                        'E' => self.insert_char(E_ACUTE),
+                        'F' => self.insert_char(FEMININE_ORDINAL),
+                        'I' => self.insert_char(I_ACUTE),
+                        'M' => self.insert_char(MASCULINE_ORDINAL),
+                        'N' => self.insert_char(N_TILDE),
+                        'O' => self.insert_char(O_ACUTE),
+                        'P' => self.insert_char(PARAGRAPH_SIGN),
+                        'R' => self.insert_char(REGISTERED_TRADEMARK),
+                        'S' => self.insert_char(SECTION_SIGN),
+                        'U' => self.insert_char(U_ACUTE),
+                        'Y' => self.insert_char(Y_ACUTE),
+                        'a' => self.insert_char(A_ACUTE_LOWER),
+                        'c' => self.insert_char(CENT_SIGN),
+                        'd' => self.insert_char(DEGREE_SIGN),
+                        'e' => self.insert_char(E_ACUTE_LOWER),
+                        'i' => self.insert_char(I_ACUTE_LOWER),
+                        'n' => self.insert_char(N_TILDE_LOWER),
+                        'o' => self.insert_char(O_ACUTE_LOWER),
+                        'u' => self.insert_char(U_ACUTE_LOWER),
+                        'x' => self.insert_char(MULTIPLY_SIGN),
+                        'y' => self.insert_char(Y_ACUTE_LOWER),
+                        VERTICAL_BAR => self.insert_char(BROKEN_VERTICAL_BAR),
+                        UNDERSCORE => self.insert_char(MACRON_ACCENT),
+                        _ => self.output_char(BELL),
                     }
                 }
-                ControlX => {
+                CONTROL_X => {
                     // Command character.
-                    self.set_state(Null);
+                    self.set_state(NULL);
                     match n {
-                        ControlE => self.set_echo(!self.get_echo()), // Toggle remote echo.
-                        _ => self.output_char(Bell),
+                        CONTROL_E => self.set_echo(!self.get_echo()), // Toggle remote echo.
+                        _ => self.output_char(BELL),
                     }
                 }
-                Umlaut => {
+                UMLAUT => {
                     // Compose umlaut-accented character.
                     match n {
-                        Quote => self.insert_char(Umlaut),
-                        'A' => self.insert_char(A_umlaut),
-                        'E' => self.insert_char(E_umlaut),
-                        'I' => self.insert_char(I_umlaut),
-                        'O' => self.insert_char(O_umlaut),
-                        'U' => self.insert_char(U_umlaut),
-                        'a' => self.insert_char(a_umlaut),
-                        'e' => self.insert_char(e_umlaut),
-                        'i' => self.insert_char(i_umlaut),
-                        'o' => self.insert_char(o_umlaut),
-                        'u' => self.insert_char(u_umlaut),
-                        'y' => self.insert_char(y_umlaut),
-                        _ => self.output_char(Bell),
+                        QUOTE => self.insert_char(UMLAUT),
+                        'A' => self.insert_char(A_UMLAUT),
+                        'E' => self.insert_char(E_UMLAUT),
+                        'I' => self.insert_char(I_UMLAUT),
+                        'O' => self.insert_char(O_UMLAUT),
+                        'U' => self.insert_char(U_UMLAUT),
+                        'a' => self.insert_char(A_UMLAUT_LOWER),
+                        'e' => self.insert_char(E_UMLAUT_LOWER),
+                        'i' => self.insert_char(I_UMLAUT_LOWER),
+                        'o' => self.insert_char(O_UMLAUT_LOWER),
+                        'u' => self.insert_char(U_UMLAUT_LOWER),
+                        'y' => self.insert_char(Y_UMLAUT_LOWER),
+                        _ => self.output_char(BELL),
                     }
-                    self.set_state(Null);
+                    self.set_state(NULL);
                 }
-                Backquote => {
+                BACKQUOTE => {
                     // Compose grave-accented character.
                     match n {
-                        Backquote => self.insert_char(Backquote),
-                        'A' => self.insert_char(A_grave),
-                        'E' => self.insert_char(E_grave),
-                        'I' => self.insert_char(I_grave),
-                        'O' => self.insert_char(O_grave),
-                        'U' => self.insert_char(U_grave),
-                        'a' => self.insert_char(a_grave),
-                        'e' => self.insert_char(e_grave),
-                        'i' => self.insert_char(i_grave),
-                        'o' => self.insert_char(o_grave),
-                        'u' => self.insert_char(u_grave),
-                        _ => self.output_char(Bell),
+                        BACKQUOTE => self.insert_char(BACKQUOTE),
+                        'A' => self.insert_char(A_GRAVE),
+                        'E' => self.insert_char(E_GRAVE),
+                        'I' => self.insert_char(I_GRAVE),
+                        'O' => self.insert_char(O_GRAVE),
+                        'U' => self.insert_char(U_GRAVE),
+                        'a' => self.insert_char(A_GRAVE_LOWER),
+                        'e' => self.insert_char(E_GRAVE_LOWER),
+                        'i' => self.insert_char(I_GRAVE_LOWER),
+                        'o' => self.insert_char(O_GRAVE_LOWER),
+                        'u' => self.insert_char(U_GRAVE_LOWER),
+                        _ => self.output_char(BELL),
                     }
-                    self.set_state(Null);
+                    self.set_state(NULL);
                 }
-                AcuteAccent => {
+                ACUTE_ACCENT => {
                     // Compose acute-accented character.
                     match n {
-                        SingleQuote => self.insert_char(AcuteAccent),
-                        'A' => self.insert_char(A_acute),
-                        'E' => self.insert_char(E_acute),
-                        'I' => self.insert_char(I_acute),
-                        'O' => self.insert_char(O_acute),
-                        'U' => self.insert_char(U_acute),
-                        'Y' => self.insert_char(Y_acute),
-                        'a' => self.insert_char(a_acute),
-                        'e' => self.insert_char(e_acute),
-                        'i' => self.insert_char(i_acute),
-                        'o' => self.insert_char(o_acute),
-                        'u' => self.insert_char(u_acute),
-                        'y' => self.insert_char(y_acute),
-                        _ => self.output_char(Bell),
+                        SINGLE_QUOTE => self.insert_char(ACUTE_ACCENT),
+                        'A' => self.insert_char(A_ACUTE),
+                        'E' => self.insert_char(E_ACUTE),
+                        'I' => self.insert_char(I_ACUTE),
+                        'O' => self.insert_char(O_ACUTE),
+                        'U' => self.insert_char(U_ACUTE),
+                        'Y' => self.insert_char(Y_ACUTE),
+                        'a' => self.insert_char(A_ACUTE_LOWER),
+                        'e' => self.insert_char(E_ACUTE_LOWER),
+                        'i' => self.insert_char(I_ACUTE_LOWER),
+                        'o' => self.insert_char(O_ACUTE_LOWER),
+                        'u' => self.insert_char(U_ACUTE_LOWER),
+                        'y' => self.insert_char(Y_ACUTE_LOWER),
+                        _ => self.output_char(BELL),
                     }
-                    self.set_state(Null);
+                    self.set_state(NULL);
                 }
-                Carat => {
+                CARAT => {
                     // Compose circumflex-accented character.
                     match n {
-                        Carat => self.insert_char(Carat),
-                        'A' => self.insert_char(A_circumflex),
-                        'E' => self.insert_char(E_circumflex),
-                        'I' => self.insert_char(I_circumflex),
-                        'O' => self.insert_char(O_circumflex),
-                        'U' => self.insert_char(U_circumflex),
-                        'a' => self.insert_char(a_circumflex),
-                        'e' => self.insert_char(e_circumflex),
-                        'i' => self.insert_char(i_circumflex),
-                        'o' => self.insert_char(o_circumflex),
-                        'u' => self.insert_char(u_circumflex),
-                        _ => self.output_char(Bell),
+                        CARAT => self.insert_char(CARAT),
+                        'A' => self.insert_char(A_CIRCUMFLEX),
+                        'E' => self.insert_char(E_CIRCUMFLEX),
+                        'I' => self.insert_char(I_CIRCUMFLEX),
+                        'O' => self.insert_char(O_CIRCUMFLEX),
+                        'U' => self.insert_char(U_CIRCUMFLEX),
+                        'a' => self.insert_char(A_CIRCUMFLEX_LOWER),
+                        'e' => self.insert_char(E_CIRCUMFLEX_LOWER),
+                        'i' => self.insert_char(I_CIRCUMFLEX_LOWER),
+                        'o' => self.insert_char(O_CIRCUMFLEX_LOWER),
+                        'u' => self.insert_char(U_CIRCUMFLEX_LOWER),
+                        _ => self.output_char(BELL),
                     }
-                    self.set_state(Null);
+                    self.set_state(NULL);
                 }
-                Tilde => {
+                TILDE => {
                     // Compose tilde-accented character.
                     match n {
-                        Tilde => self.insert_char(Tilde),
-                        'A' => self.insert_char(A_tilde),
-                        'N' => self.insert_char(N_tilde),
-                        'O' => self.insert_char(O_tilde),
-                        'a' => self.insert_char(a_tilde),
-                        'n' => self.insert_char(n_tilde),
-                        'o' => self.insert_char(o_tilde),
-                        _ => self.output_char(Bell),
+                        TILDE => self.insert_char(TILDE),
+                        'A' => self.insert_char(A_TILDE),
+                        'N' => self.insert_char(N_TILDE),
+                        'O' => self.insert_char(O_TILDE),
+                        'a' => self.insert_char(A_TILDE_LOWER),
+                        'n' => self.insert_char(N_TILDE_LOWER),
+                        'o' => self.insert_char(O_TILDE_LOWER),
+                        _ => self.output_char(BELL),
                     }
-                    self.set_state(Null);
+                    self.set_state(NULL);
                 }
-                DegreeSign => {
+                DEGREE_SIGN => {
                     // Compose ring-accented character.
                     match n {
-                        ControlO | 'o' => self.insert_char(DegreeSign),
-                        'A' => self.insert_char(A_ring),
-                        'a' => self.insert_char(a_ring),
-                        _ => self.output_char(Bell),
+                        CONTROL_O | 'o' => self.insert_char(DEGREE_SIGN),
+                        'A' => self.insert_char(A_RING),
+                        'a' => self.insert_char(A_RING_LOWER),
+                        _ => self.output_char(BELL),
                     }
-                    self.set_state(Null);
+                    self.set_state(NULL);
                 }
-                Slash => {
+                SLASH => {
                     // Compose slash-accented character.
                     match n {
-                        Slash => self.insert_char(DivisionSign),
-                        Two => self.insert_char(OneHalf),
-                        Three => self.insert_char(ThreeFourths),
-                        Four => self.insert_char(OneFourth),
-                        'O' => self.insert_char(O_slash),
-                        'o' => self.insert_char(o_slash),
-                        _ => self.output_char(Bell),
+                        SLASH => self.insert_char(DIVISION_SIGN),
+                        TWO => self.insert_char(ONE_HALF),
+                        THREE => self.insert_char(THREE_FOURTHS),
+                        FOUR => self.insert_char(ONE_FOURTH),
+                        'O' => self.insert_char(O_SLASH),
+                        'o' => self.insert_char(O_SLASH_LOWER),
+                        _ => self.output_char(BELL),
                     }
-                    self.set_state(Null);
+                    self.set_state(NULL);
                 }
-                Cedilla => {
+                CEDILLA => {
                     // Compose cedilla-accented character.
                     match n {
-                        Comma => self.insert_char(Cedilla),
-                        'C' => self.insert_char(C_cedilla),
-                        'c' => self.insert_char(c_cedilla),
-                        _ => self.output_char(Bell),
+                        COMMA => self.insert_char(CEDILLA),
+                        'C' => self.insert_char(C_CEDILLA),
+                        'c' => self.insert_char(C_CEDILLA_LOWER),
+                        _ => self.output_char(BELL),
                     }
-                    self.set_state(Null);
+                    self.set_state(NULL);
                 }
-                ControlI => {
+                CONTROL_I => {
                     // Compose Icelandic character.
                     match n {
-                        'E' => self.insert_char(ETH_Icelandic),
-                        'T' => self.insert_char(THORN_Icelandic),
-                        'e' => self.insert_char(eth_Icelandic),
-                        't' => self.insert_char(thorn_Icelandic),
-                        _ => self.output_char(Bell),
+                        'E' => self.insert_char(ETH_ICELANDIC),
+                        'T' => self.insert_char(THORN_ICELANDIC),
+                        'e' => self.insert_char(ETH_ICELANDIC_LOWER),
+                        't' => self.insert_char(THORN_ICELANDIC_LOWER),
+                        _ => self.output_char(BELL),
                     }
-                    self.set_state(Null);
+                    self.set_state(NULL);
                 }
-                ControlL => {
+                CONTROL_L => {
                     // Compose ligature.
                     match n {
-                        'A' => self.insert_char(AE_ligature),
-                        'a' => self.insert_char(ae_ligature),
-                        's' => self.insert_char(sz_ligature),
-                        _ => self.output_char(Bell),
+                        'A' => self.insert_char(AE_LIGATURE),
+                        'a' => self.insert_char(AE_LIGATURE_LOWER),
+                        's' => self.insert_char(SZ_LIGATURE_LOWER),
+                        _ => self.output_char(BELL),
                     }
-                    self.set_state(Null);
+                    self.set_state(NULL);
                 }
                 _ => {
                     // Normal data.
-                    self.set_state(Null);
+                    self.set_state(NULL);
                     from -= 1; // Backup to current input character.
-                    while self.state() == Null && from < from_end && self.free() < self.data().len() && self.fd() != -1 {
+                    while self.state() == NULL && from < from_end && self.free() < self.data().len() && self.fd() != -1 {
                         let n = char::from(buf[from]);
                         from += 1;
                         match n {
-                            TelnetIAC => self.set_state(TelnetIAC),
-                            ControlA => self.beginning_of_line(),
-                            ControlB => self.backward_char(),
-                            ControlC => self.set_state(ControlC), // Compose character.
-                            ControlD => {
+                            TELNET_IAC => self.set_state(TELNET_IAC),
+                            CONTROL_A => self.beginning_of_line(),
+                            CONTROL_B => self.backward_char(),
+                            CONTROL_C => self.set_state(CONTROL_C), // Compose character.
+                            CONTROL_D => {
                                 if self.close_on_eof() && self.0.point.load() == self.free() && self.free() == 0 {
                                     self.close(true);
                                 } else {
                                     self.delete_char();
                                 }
                             }
-                            ControlE => self.end_of_line(),
-                            ControlF => self.forward_char(),
-                            ControlK => self.kill_line(),
-                            ControlL => {
+                            CONTROL_E => self.end_of_line(),
+                            CONTROL_F => self.forward_char(),
+                            CONTROL_K => self.kill_line(),
+                            CONTROL_L => {
                                 self.undraw_input();
                                 self.redraw_input();
                             }
-                            ControlN => self.next_line(),
-                            ControlP => self.previous_line(),
-                            ControlT => self.transpose_chars(),
-                            ControlU => self.erase_line(),
-                            ControlY => self.yank(),
-                            ControlX => self.set_state(ControlX), // Command character.
-                            Backspace | Delete => self.erase_char(),
-                            Semicolon => self.do_semicolon(),
-                            Colon => self.do_colon(),
-                            Return => {
-                                self.set_state(Return);
+                            CONTROL_N => self.next_line(),
+                            CONTROL_P => self.previous_line(),
+                            CONTROL_T => self.transpose_chars(),
+                            CONTROL_U => self.erase_line(),
+                            CONTROL_Y => self.yank(),
+                            CONTROL_X => self.set_state(CONTROL_X), // Command character.
+                            BACKSPACE | DELETE => self.erase_char(),
+                            SEMICOLON => self.do_semicolon(),
+                            COLON => self.do_colon(),
+                            RETURN => {
+                                self.set_state(RETURN);
                                 self.accept_input();
                             }
-                            Newline => self.accept_input(),
-                            Escape => self.set_state(Escape),
+                            NEWLINE => self.accept_input(),
+                            ESCAPE => self.set_state(ESCAPE),
                             CSI => self.set_state(CSI),
                             _ => self.insert_char(n),
                         }

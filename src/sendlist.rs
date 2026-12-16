@@ -17,18 +17,17 @@ use std::fmt::Write;
 
 // Convert a typed sendlist to internal form, handling backslashes, quotes,
 // underscores and commas.
-#[allow(non_upper_case_globals)]
 pub fn parse_sendlist(args: &str, slist: &mut String) {
     let mut p = args.chars();
     while let Some(c) = p.next() {
         match c {
-            Backslash => slist.push(p.next().unwrap_or(Backslash)),
-            Quote => {
+            BACKSLASH => slist.push(p.next().unwrap_or(BACKSLASH)),
+            QUOTE => {
                 // (An unterminated quote ends at the end of the line.)
                 while let Some(c) = p.next() {
-                    if c == Quote {
+                    if c == QUOTE {
                         break;
-                    } else if c == Backslash {
+                    } else if c == BACKSLASH {
                         let Some(c) = p.next() else { break };
                         slist.push(c);
                     } else {
@@ -36,8 +35,8 @@ pub fn parse_sendlist(args: &str, slist: &mut String) {
                     }
                 }
             }
-            Underscore => slist.push(UnquotedUnderscore),
-            Comma => slist.push(Separator),
+            UNDERSCORE => slist.push(UNQUOTED_UNDERSCORE),
+            COMMA => slist.push(SEPARATOR),
             _ => slist.push(c),
         }
     }
@@ -71,7 +70,7 @@ impl Sendlist {
         self.discussions.clear();
 
         // Loop for each sendlist component.
-        for start in sendlist.split(Separator) {
+        for start in sendlist.split(SEPARATOR) {
             // Ignore whitespace around names, and skip empty names.
             let start = start.trim_matches(isspace);
             if start.is_empty() {
@@ -88,7 +87,7 @@ impl Sendlist {
                     self.discussions.add(discussion);
                 }
             } else {
-                let tmp = start.replace(UnquotedUnderscore, "_");
+                let tmp = start.replace(UNQUOTED_UNDERSCORE, "_");
                 let sessions = sessionmatches.len();
                 let discussions = discussionmatches.len();
 
