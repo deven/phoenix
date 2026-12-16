@@ -95,7 +95,7 @@ pub fn close_log() {
 
 // XXX Use << operator instead of printf() formats?
 // XXX log message
-pub fn log_message(args: fmt::Arguments) {
+pub fn log_message(args: fmt::Arguments<'_>) {
     let t = Timestamp::now();
     let date = t.date(4, 15);
 
@@ -113,7 +113,7 @@ macro_rules! log {
 pub(crate) use log;
 
 // XXX print error message
-pub fn warn(err: &io::Error, args: fmt::Arguments) {
+pub fn warn(err: &io::Error, args: fmt::Arguments<'_>) {
     let t = Timestamp::now();
     let date = t.date(4, 15);
 
@@ -126,7 +126,7 @@ pub fn warn(err: &io::Error, args: fmt::Arguments) {
 }
 
 // XXX print error message and exit
-pub fn error(err: &io::Error, args: fmt::Arguments) -> ! {
+pub fn error(err: &io::Error, args: fmt::Arguments<'_>) -> ! {
     let t = Timestamp::now();
     let date = t.date(4, 15);
 
@@ -140,7 +140,7 @@ pub fn error(err: &io::Error, args: fmt::Arguments) -> ! {
 }
 
 // XXX print error message and crash
-pub fn crash(args: fmt::Arguments) -> ! {
+pub fn crash(args: fmt::Arguments<'_>) -> ! {
     let t = Timestamp::now();
     let date = t.date(4, 15);
 

@@ -1060,7 +1060,7 @@ impl TextStr {
 
     // All matches of a pattern in this text, as ranges of this text: from the
     // left, not overlapping.
-    fn match_ranges(&self, matcher: &mut Matcher) -> Vec<Range<usize>> {
+    fn match_ranges(&self, matcher: &mut Matcher<'_>) -> Vec<Range<usize>> {
         match matcher {
             Matcher::Text(pat) => Folded::new(&self.0).matches(pat),
             Matcher::Char(test) => self.0.char_indices().filter(|&(_, c)| test(c)).map(|(pos, c)| pos..pos + c.len_utf8()).collect(),
@@ -1069,7 +1069,7 @@ impl TextStr {
 
     // All matches of a pattern in this text, as ranges of this text: from the
     // right, not overlapping.
-    fn rmatch_ranges(&self, matcher: &mut Matcher) -> Vec<Range<usize>> {
+    fn rmatch_ranges(&self, matcher: &mut Matcher<'_>) -> Vec<Range<usize>> {
         match matcher {
             Matcher::Text(pat) => Folded::new(&self.0).rmatches(pat),
             Matcher::Char(test) => self.0.char_indices().rev().filter(|&(_, c)| test(c)).map(|(pos, c)| pos..pos + c.len_utf8()).collect(),
@@ -1077,7 +1077,7 @@ impl TextStr {
     }
 
     // The length of a match of a pattern at the start of this text.
-    fn prefix_len(&self, matcher: &mut Matcher) -> Option<usize> {
+    fn prefix_len(&self, matcher: &mut Matcher<'_>) -> Option<usize> {
         match matcher {
             Matcher::Text(pat) => {
                 // If the text is ASCII as far as the pattern goes, nothing
@@ -1093,7 +1093,7 @@ impl TextStr {
     }
 
     // The position of a match of a pattern at the end of this text.
-    fn suffix_start(&self, matcher: &mut Matcher) -> Option<usize> {
+    fn suffix_start(&self, matcher: &mut Matcher<'_>) -> Option<usize> {
         match matcher {
             Matcher::Text(pat) => {
                 // If the end of the text is ASCII as far as the pattern
@@ -1276,7 +1276,7 @@ impl TextStr {
     }
 
     // Remove every match of a pattern from the start of this text.
-    fn trim_start_with(&self, matcher: &mut Matcher) -> &TextStr {
+    fn trim_start_with(&self, matcher: &mut Matcher<'_>) -> &TextStr {
         let mut text = self;
         while let Some(len) = text.prefix_len(matcher).filter(|&len| len > 0) {
             text = &text[len..];
@@ -1285,7 +1285,7 @@ impl TextStr {
     }
 
     // Remove every match of a pattern from the end of this text.
-    fn trim_end_with(&self, matcher: &mut Matcher) -> &TextStr {
+    fn trim_end_with(&self, matcher: &mut Matcher<'_>) -> &TextStr {
         let mut text = self;
         while let Some(start) = text.suffix_start(matcher).filter(|&start| start < text.len()) {
             text = &text[..start];
@@ -2126,8 +2126,8 @@ mod tests {
         assert!(matches!(Cow::<str>::from(text.clone()), Cow::Owned(_)));
 
         // A Cow of TextStr borrows a TextStr or owns a Text.
-        let borrowed: Cow<TextStr> = Cow::from(&text);
-        let owned: Cow<TextStr> = Cow::from(text.clone());
+        let borrowed: Cow<'_, TextStr> = Cow::from(&text);
+        let owned: Cow<'_, TextStr> = Cow::from(text.clone());
         assert!(matches!(borrowed, Cow::Borrowed(_)) && matches!(owned, Cow::Owned(_)));
         assert!(*borrowed == "HELLO" && *owned == "HELLO");
         assert!(borrowed.into_owned().eq_exact("Hello"));
