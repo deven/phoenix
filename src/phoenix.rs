@@ -13,7 +13,6 @@ use crate::server::{Server, is_port_busy};
 use crate::session::Session;
 use crate::string::{isspace, latin1, scan_int, strerror};
 use crate::timestamp::Timestamp;
-use crossbeam_utils::atomic::AtomicCell;
 use nix::sys::wait::{WaitStatus, wait};
 use nix::unistd::{ForkResult, dup2_stderr, dup2_stdin, dup2_stdout, fork, getpid, setsid};
 use parking_lot::Mutex;
@@ -56,8 +55,6 @@ const fn parse_port(port: &str) -> i32 {
 
 // Global variables.
 static LOGFILE: Mutex<Option<File>> = Mutex::new(None); // log file
-pub static SERVER_START_TIME: AtomicCell<i64> = AtomicCell::new(0); // time server started
-pub static SERVER_START_UPTIME: AtomicCell<i32> = AtomicCell::new(0); // system uptime when server started
 
 // The C++ server is a single-threaded event loop, so each event (input or
 // output on a connection, a timed event or a signal) is handled completely
@@ -306,10 +303,6 @@ pub fn main() {
     if cron && is_port_busy(port) {
         exit(0);
     }
-
-    // Mark server start with current time and system uptime if available.
-    SERVER_START_TIME.store(Timestamp::now().time());
-    SERVER_START_UPTIME.store(system_uptime());
 
     // Change to LIBDIR (create if necessary).
     if let Err(e) = std::env::set_current_dir(LIBDIR) {

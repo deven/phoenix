@@ -19,7 +19,7 @@ use crate::name::Name;
 use crate::outbuf::OutputBuffer;
 use crate::output::*;
 use crate::outstr::OutputStream;
-use crate::phoenix::{SERVER, SERVER_START_TIME, SERVER_START_UPTIME, getword, log, match_, system_uptime, trim};
+use crate::phoenix::{SERVER, getword, log, match_, system_uptime, trim};
 use crate::sendlist::{Sendlist, parse_sendlist};
 use crate::server::Server;
 use crate::set::Set;
@@ -1748,12 +1748,13 @@ impl Session {
                 }
             } else if match_(&mut var, "uptime", 0) {
                 let mut system = system_uptime();
-                let uptime = if system != 0 && SERVER_START_UPTIME.load() != 0 {
-                    (system - SERVER_START_UPTIME.load()) / 60
+                let server = self.server();
+                let uptime = if system != 0 && server.server_start_uptime() != 0 {
+                    (system - server.server_start_uptime()) / 60
                 } else {
                     let now = Timestamp::now();
 
-                    ((now.time() - SERVER_START_TIME.load()) / 60) as i32
+                    ((now.time() - server.server_start_time()) / 60) as i32
                 };
 
                 self.output("This server has been running for");

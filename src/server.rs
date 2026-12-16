@@ -7,10 +7,11 @@
 // SPDX-License-Identifier: MIT
 //
 
-use crate::phoenix::{SERVER, SERVER_PATH, close_log, crash, duration, error, log, quit, warn};
+use crate::phoenix::{SERVER, SERVER_PATH, close_log, crash, duration, error, log, quit, system_uptime, warn};
 use crate::session::Session;
 use crate::telnet::Telnet;
 use crate::text::Text;
+use crate::timestamp::Timestamp;
 use arc_swap::ArcSwapOption;
 use parking_lot::Mutex;
 use socket2::{Domain, SockAddr, Socket, Type};
@@ -43,6 +44,8 @@ pub struct ServerInner {
     pub ready: Notify,                                  // Notified after an event is handled.
     pub shutdown_handle: ArcSwapOption<AbortHandle>,    // Handle of shutdown or restart task, if any.
     pub restarting: AtomicBool,                         // Is the server restarting, not shutting down?
+    pub server_start_time: i64,                         // time server started
+    pub server_start_uptime: i32,                       // system uptime when server started
 }
 
 // Time between the final warning and the shutdown or restart.
@@ -94,6 +97,10 @@ impl Server {
 
     // Create the server, listening on a port.
     pub fn new(port: i32, debug: bool) -> Self {
+        // Mark server start with current time and system uptime if available.
+        let server_start_time = Timestamp::now().time();
+        let server_start_uptime = system_uptime();
+
         Server(Arc::new(ServerInner {
             port,
             debug: AtomicBool::new(debug),
@@ -102,6 +109,8 @@ impl Server {
             ready: Notify::new(),
             shutdown_handle: ArcSwapOption::new(None),
             restarting: AtomicBool::new(false),
+            server_start_time,
+            server_start_uptime,
         }))
     }
 
@@ -135,6 +144,16 @@ impl Server {
 
     pub fn set_restarting(&self, value: bool) {
         self.0.restarting.store(value, Ordering::Relaxed);
+    }
+
+    // Get the server start time.
+    pub fn server_start_time(&self) -> i64 {
+        self.0.server_start_time
+    }
+
+    // Get the system uptime when server started.  (0 if not available)
+    pub fn server_start_uptime(&self) -> i32 {
+        self.0.server_start_uptime
     }
 
     // Open a telnet connection.
