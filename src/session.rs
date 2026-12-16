@@ -153,7 +153,7 @@ impl Session {
             closing: AtomicCell::new(false),
             attempts: AtomicCell::new(0),   // No login attempts yet.
             priv_level: AtomicCell::new(0), // No privileges yet.
-            name: Mutex::new(Name::with_name_only("")),
+            name: Mutex::new(Name::new("", None)),
             last_message: Mutex::new(None),
             default_sendlist: Mutex::new(None),
             last_sendlist: Mutex::new(None),
@@ -352,16 +352,13 @@ impl Session {
 
     // Get the current user name (pseudo) without the blurb.
     pub fn name_only(&self) -> Text {
-        Text::new(self.name().name())
+        self.name().name().clone()
     }
 
     // Set the current user name (pseudo), keeping the blurb.
     pub fn set_name(&self, value: impl AsRef<str>) {
         let name = self.name();
-        *self.0.name.lock() = match name.blurb() {
-            Some(blurb) => Name::for_session(self, value.as_ref(), Some(blurb)),
-            None => Name::for_session(self, value.as_ref(), None),
-        };
+        *self.0.name.lock() = Name::for_session(self, value, name.blurb().cloned());
     }
 
     // Does the user have a blurb?
@@ -371,7 +368,7 @@ impl Session {
 
     // Get the current user blurb, if any.
     pub fn blurb(&self) -> Option<Text> {
-        self.name().blurb().map(Text::new)
+        self.name().blurb().cloned()
     }
 
     pub fn last_message(&self) -> Option<Arc<Message>> {
@@ -1387,10 +1384,7 @@ impl Session {
     pub fn set_blurb(&self, newblurb: Option<&str>) {
         self.reset_idle(10);
         let name = self.name();
-        *self.0.name.lock() = match newblurb {
-            Some(newblurb) => Name::for_session(self, name.name(), Some(newblurb)),
-            None => Name::for_session(self, name.name(), None),
-        };
+        *self.0.name.lock() = Name::for_session(self, name.name(), newblurb.map(Text::new));
     }
 
     // Parse a number of seconds for !restart or !down, defaulting to 30 seconds.
