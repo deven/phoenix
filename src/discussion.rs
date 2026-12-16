@@ -35,11 +35,11 @@ pub struct DiscussionInner {
     pub title: Text,                       // title of discussion
     pub is_public: AtomicCell<bool>,       // public discussion?
     pub destroyed: AtomicCell<bool>,       // Has discussion been destroyed?
-    pub creator: Option<Arc<Name>>,        // creator of discussion
+    pub creator: Option<Name>,             // creator of discussion
     pub members: Mutex<Vec<Session>>,      // members of discussion
-    pub moderators: Mutex<Vec<Arc<Name>>>, // moderators of discussion
-    pub allowed: Mutex<Vec<Arc<Name>>>,    // explicitly allowed users
-    pub denied: Mutex<Vec<Arc<Name>>>,     // explicitly denied users
+    pub moderators: Mutex<Vec<Name>>,      // moderators of discussion
+    pub allowed: Mutex<Vec<Name>>,         // explicitly allowed users
+    pub denied: Mutex<Vec<Name>>,          // explicitly denied users
     pub creation_time: Timestamp,          // when discussion was created
     pub idle_since: AtomicCell<Timestamp>, // when discussion was last active
 }
@@ -123,7 +123,7 @@ impl Discussion {
         self.0.destroyed.store(value);
     }
 
-    pub fn creator(&self) -> Option<Arc<Name>> {
+    pub fn creator(&self) -> Option<Name> {
         self.0.creator.clone()
     }
 
@@ -134,9 +134,9 @@ impl Discussion {
 
     // Add a name to a list of names, unless the same name object is already in
     // it.
-    fn add_name(names: &Mutex<Vec<Arc<Name>>>, name: Arc<Name>) {
+    fn add_name(names: &Mutex<Vec<Name>>, name: Name) {
         let mut names = names.lock();
-        if !names.iter().any(|n| Arc::ptr_eq(n, &name)) {
+        if !names.iter().any(|n| n.same(&name)) {
             names.push(name);
         }
     }

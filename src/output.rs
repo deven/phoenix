@@ -99,13 +99,13 @@ impl OutputObj for TextOutput {
 #[derive(Debug)]
 pub struct Message {
     base: OutputBase,
-    pub from: Arc<Name>,
+    pub from: Name,
     pub to: Arc<Sendlist>,
     pub text: Text,
 }
 
 impl Message {
-    pub fn new(output_type: OutputType, sender: Arc<Name>, dest: Arc<Sendlist>, msg: impl Into<Text>) -> Arc<Self> {
+    pub fn new(output_type: OutputType, sender: Name, dest: Arc<Sendlist>, msg: impl Into<Text>) -> Arc<Self> {
         Arc::new(Message { base: OutputBase::new(output_type, OutputClass::MessageClass, 0), from: sender, to: dest, text: msg.into() })
     }
 }
@@ -123,11 +123,11 @@ impl OutputObj for Message {
 #[derive(Debug)]
 pub struct EntryNotify {
     base: OutputBase,
-    name: Arc<Name>,
+    name: Name,
 }
 
 impl EntryNotify {
-    pub fn new(who: Arc<Name>, when: i64) -> Arc<Self> {
+    pub fn new(who: Name, when: i64) -> Arc<Self> {
         Arc::new(EntryNotify { base: OutputBase::new(OutputType::EntryOutput, OutputClass::NotificationClass, when), name: who })
     }
 }
@@ -147,11 +147,11 @@ impl OutputObj for EntryNotify {
 #[derive(Debug)]
 pub struct ExitNotify {
     base: OutputBase,
-    name: Arc<Name>,
+    name: Name,
 }
 
 impl ExitNotify {
-    pub fn new(who: Arc<Name>, when: i64) -> Arc<Self> {
+    pub fn new(who: Name, when: i64) -> Arc<Self> {
         Arc::new(ExitNotify { base: OutputBase::new(OutputType::ExitOutput, OutputClass::NotificationClass, when), name: who })
     }
 }
@@ -171,11 +171,11 @@ impl OutputObj for ExitNotify {
 #[derive(Debug)]
 pub struct TransferNotify {
     base: OutputBase,
-    name: Arc<Name>,
+    name: Name,
 }
 
 impl TransferNotify {
-    pub fn new(who: Arc<Name>, when: i64) -> Arc<Self> {
+    pub fn new(who: Name, when: i64) -> Arc<Self> {
         Arc::new(TransferNotify { base: OutputBase::new(OutputType::TransferOutput, OutputClass::NotificationClass, when), name: who })
     }
 }
@@ -195,11 +195,11 @@ impl OutputObj for TransferNotify {
 #[derive(Debug)]
 pub struct AttachNotify {
     base: OutputBase,
-    name: Arc<Name>,
+    name: Name,
 }
 
 impl AttachNotify {
-    pub fn new(who: Arc<Name>, when: i64) -> Arc<Self> {
+    pub fn new(who: Name, when: i64) -> Arc<Self> {
         Arc::new(AttachNotify { base: OutputBase::new(OutputType::AttachOutput, OutputClass::NotificationClass, when), name: who })
     }
 }
@@ -219,12 +219,12 @@ impl OutputObj for AttachNotify {
 #[derive(Debug)]
 pub struct DetachNotify {
     base: OutputBase,
-    name: Arc<Name>,
+    name: Name,
     intentional: bool,
 }
 
 impl DetachNotify {
-    pub fn new(who: Arc<Name>, i: bool, when: i64) -> Arc<Self> {
+    pub fn new(who: Name, i: bool, when: i64) -> Arc<Self> {
         Arc::new(DetachNotify { base: OutputBase::new(OutputType::DetachOutput, OutputClass::NotificationClass, when), name: who, intentional: i })
     }
 }
@@ -248,11 +248,11 @@ impl OutputObj for DetachNotify {
 #[derive(Debug)]
 pub struct HereNotify {
     base: OutputBase,
-    name: Arc<Name>,
+    name: Name,
 }
 
 impl HereNotify {
-    pub fn new(who: Arc<Name>, when: i64) -> Arc<Self> {
+    pub fn new(who: Name, when: i64) -> Arc<Self> {
         Arc::new(HereNotify { base: OutputBase::new(OutputType::HereOutput, OutputClass::NotificationClass, when), name: who })
     }
 }
@@ -272,11 +272,11 @@ impl OutputObj for HereNotify {
 #[derive(Debug)]
 pub struct AwayNotify {
     base: OutputBase,
-    name: Arc<Name>,
+    name: Name,
 }
 
 impl AwayNotify {
-    pub fn new(who: Arc<Name>, when: i64) -> Arc<Self> {
+    pub fn new(who: Name, when: i64) -> Arc<Self> {
         Arc::new(AwayNotify { base: OutputBase::new(OutputType::AwayOutput, OutputClass::NotificationClass, when), name: who })
     }
 }
@@ -296,11 +296,11 @@ impl OutputObj for AwayNotify {
 #[derive(Debug)]
 pub struct BusyNotify {
     base: OutputBase,
-    name: Arc<Name>,
+    name: Name,
 }
 
 impl BusyNotify {
-    pub fn new(who: Arc<Name>, when: i64) -> Arc<Self> {
+    pub fn new(who: Name, when: i64) -> Arc<Self> {
         Arc::new(BusyNotify { base: OutputBase::new(OutputType::BusyOutput, OutputClass::NotificationClass, when), name: who })
     }
 }
@@ -320,11 +320,11 @@ impl OutputObj for BusyNotify {
 #[derive(Debug)]
 pub struct GoneNotify {
     base: OutputBase,
-    name: Arc<Name>,
+    name: Name,
 }
 
 impl GoneNotify {
-    pub fn new(who: Arc<Name>, when: i64) -> Arc<Self> {
+    pub fn new(who: Name, when: i64) -> Arc<Self> {
         Arc::new(GoneNotify { base: OutputBase::new(OutputType::GoneOutput, OutputClass::NotificationClass, when), name: who })
     }
 }
@@ -379,7 +379,7 @@ impl OutputObj for CreateNotify {
 pub struct DestroyNotify {
     base: OutputBase,
     discussion: Discussion,
-    name: Arc<Name>,
+    name: Name,
 }
 
 impl DestroyNotify {
@@ -409,7 +409,7 @@ impl OutputObj for DestroyNotify {
 pub struct JoinNotify {
     base: OutputBase,
     discussion: Discussion,
-    name: Arc<Name>,
+    name: Name,
 }
 
 impl JoinNotify {
@@ -435,7 +435,7 @@ impl OutputObj for JoinNotify {
 pub struct QuitNotify {
     base: OutputBase,
     discussion: Discussion,
-    name: Arc<Name>,
+    name: Name,
 }
 
 impl QuitNotify {
@@ -461,7 +461,7 @@ impl OutputObj for QuitNotify {
 pub struct PublicNotify {
     base: OutputBase,
     discussion: Discussion,
-    name: Arc<Name>,
+    name: Name,
 }
 
 impl PublicNotify {
@@ -487,7 +487,7 @@ impl OutputObj for PublicNotify {
 pub struct PrivateNotify {
     base: OutputBase,
     discussion: Discussion,
-    name: Arc<Name>,
+    name: Name,
 }
 
 impl PrivateNotify {
@@ -517,7 +517,7 @@ impl OutputObj for PrivateNotify {
 pub struct PermitNotify {
     base: OutputBase,
     discussion: Discussion,
-    name: Arc<Name>,
+    name: Name,
     is_explicit: bool,
     public: bool, // Was discussion public at the time?
 }
@@ -562,10 +562,10 @@ impl OutputObj for PermitNotify {
 pub struct DepermitNotify {
     base: OutputBase,
     discussion: Discussion,
-    name: Arc<Name>,
+    name: Name,
     is_explicit: bool,
     public: bool, // Was discussion public at the time?
-    removed: Option<Arc<Name>>,
+    removed: Option<Name>,
     removed_session: Option<Session>, // Session removed, if any.
 }
 
@@ -621,8 +621,8 @@ impl OutputObj for DepermitNotify {
 pub struct AppointNotify {
     base: OutputBase,
     discussion: Discussion,
-    appointer: Arc<Name>,
-    appointee: Arc<Name>,
+    appointer: Name,
+    appointee: Name,
     appointee_session: Session, // Session appointed.
 }
 
@@ -656,8 +656,8 @@ impl OutputObj for AppointNotify {
 pub struct UnappointNotify {
     base: OutputBase,
     discussion: Discussion,
-    unappointer: Arc<Name>,
-    unappointee: Arc<Name>,
+    unappointer: Name,
+    unappointee: Name,
     unappointee_session: Session, // Session unappointed.
 }
 

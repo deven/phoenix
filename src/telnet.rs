@@ -172,7 +172,7 @@ pub struct TelnetInner {
     pub history: Mutex<VecDeque<String>>,                   // history lines
     pub history_position: AtomicCell<Option<usize>>,        // history position
     pub kill_ring: Mutex<VecDeque<String>>,                 // kill-ring
-    pub reply_to: Mutex<Option<Arc<Name>>>,                 // sender of last private message
+    pub reply_to: Mutex<Option<Name>>,                      // sender of last private message
     pub output_buffer: Mutex<OutputBuffer>,                 // pending data output
     pub command_buffer: Mutex<OutputBuffer>,                // pending command output
     pub outstanding: AtomicCell<i32>,                       // outstanding acknowledgement count
@@ -323,7 +323,7 @@ impl Telnet {
     }
 
     // Print user message.
-    pub fn print_message(&self, output_type: OutputType, time: Timestamp, from: &Arc<Name>, to: &Sendlist, start: &str) {
+    pub fn print_message(&self, output_type: OutputType, time: Timestamp, from: &Name, to: &Sendlist, start: &str) {
         let Some(session) = self.session() else { return };
         match output_type {
             OutputType::PublicMessage => {
@@ -682,11 +682,11 @@ impl Telnet {
         self.0.kill_ring.lock()
     }
 
-    pub fn reply_to(&self) -> Option<Arc<Name>> {
+    pub fn reply_to(&self) -> Option<Name> {
         self.0.reply_to.lock().clone()
     }
 
-    pub fn set_reply_to(&self, value: Option<Arc<Name>>) {
+    pub fn set_reply_to(&self, value: Option<Name>) {
         *self.0.reply_to.lock() = value;
     }
 

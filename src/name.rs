@@ -20,8 +20,15 @@ use unicase::UniCase;
 
 // The name (pseudo) of a session, with its blurb if it has one.  A Name
 // never changes; a session gets a new one when its name or blurb changes.
+//
+// Name is a handle, which is cheap to clone.  Beware that it derefs to the
+// name with the blurb, as a str: compare a Name itself (name == other), which
+// compares the names alone, and not what it derefs to (*name == other).
 #[derive(Clone, Debug)]
-pub struct Name {
+pub struct Name(pub Arc<NameInner>);
+
+#[derive(Debug)]
+pub struct NameInner {
     pub user: Option<User>,   // User owning this session, if any.
     pub session_id: usize,    // ID of session this name refers to.  (0 if none.)
     pub reserved: bool,       // Is this one of the user's reserved names?
@@ -32,22 +39,22 @@ pub struct Name {
 
 impl Name {
     // Create a `Name` with a blurb.
-    pub fn new(name: impl AsRef<str>, blurb: impl AsRef<str>) -> Arc<Self> {
+    pub fn new(name: impl AsRef<str>, blurb: impl AsRef<str>) -> Self {
         Self::with_owner(None, 0, name.as_ref(), Some(blurb.as_ref()))
     }
 
     // Create a `Name` with no blurb.
-    pub fn with_name_only(name: impl AsRef<str>) -> Arc<Self> {
+    pub fn with_name_only(name: impl AsRef<str>) -> Self {
         Self::with_owner(None, 0, name.as_ref(), None)
     }
 
     // Create the `Name` of a session.
-    pub fn for_session(s: &Session, name: &str, blurb: Option<&str>) -> Arc<Self> {
+    pub fn for_session(s: &Session, name: &str, blurb: Option<&str>) -> Self {
         Self::with_owner(s.user(), s.id(), name, blurb)
     }
 
     // Create a `Name` for a session of a user.
-    fn with_owner(user: Option<User>, session_id: usize, name: &str, blurb: Option<&str>) -> Arc<Self> {
+    fn with_owner(user: Option<User>, session_id: usize, name: &str, blurb: Option<&str>) -> Self {
         let reserved = user.as_ref().is_some_and(|user| USER_MANAGER.find_reserved(name).is_some_and(|(_, u)| *user == u));
         let name_blurb = match blurb {
             Some(blurb) => Text::from(format!("{name} [{blurb}]")),
@@ -56,7 +63,7 @@ impl Name {
         let name_len = name.len();
         let column_display = Self::format_column_display(name_blurb.as_str());
 
-        Arc::new(Name { user, session_id, reserved, name_blurb, name_len, column_display })
+        Name(Arc::new(NameInner { user, session_id, reserved, name_blurb, name_len, column_display }))
     }
 
     // Check if this name refers to the same session as the given session
@@ -64,7 +71,7 @@ impl Name {
     // the same reserved name.
     pub fn matches(&self, s: &Session) -> bool {
         // A name always refers to its own session, even after renaming.
-        if self.session_id == s.id() {
+        if self.0.session_id == s.id() {
             return true;
         }
 
@@ -73,7 +80,13 @@ impl Name {
         // names, even if also reserved by the user, since that would reveal
         // which names belong to the same user.  Guests have no reserved names.)
         let other = s.name();
-        self.reserved && self.user == s.user() && other.reserved && *self == *other
+        self.0.reserved && self.0.user == s.user() && other.0.reserved && *self == other
+    }
+
+    // Is this the same Name object?  (Lists of names hold each object once, like
+    // the C++ Set<Name>.)
+    pub fn same(&self, other: &Name) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
     }
 
     // Format the name and blurb for column display.
@@ -83,15 +96,15 @@ impl Name {
 
     // Get just the name without the blurb.
     pub fn name(&self) -> &str {
-        &self.name_blurb[..self.name_len]
+        &self.0.name_blurb[..self.0.name_len]
     }
 
     // Get just the blurb, if any.
     pub fn blurb(&self) -> Option<&str> {
         if self.has_blurb() {
-            let start = self.name_len + 2; // skip name and " ["
-            let end = self.name_blurb.len() - 1; // drop trailing ']'
-            Some(&self.name_blurb[start..end])
+            let start = self.0.name_len + 2; // skip name and " ["
+            let end = self.0.name_blurb.len() - 1; // drop trailing ']'
+            Some(&self.0.name_blurb[start..end])
         } else {
             None
         }
@@ -99,33 +112,33 @@ impl Name {
 
     // Check if this `Name` has a blurb.
     pub fn has_blurb(&self) -> bool {
-        self.name_blurb.len() > self.name_len
+        self.0.name_blurb.len() > self.0.name_len
     }
 
     // Get the name with the blurb, or "you" for the one being told.
     pub fn you(&self, you: bool) -> &str {
-        if you { "you" } else { self.name_blurb.as_str() }
+        if you { "you" } else { self.0.name_blurb.as_str() }
     }
 
     // Get the name with the blurb.
     pub fn name_blurb(&self) -> &Text {
-        &self.name_blurb
+        &self.0.name_blurb
     }
 
     // Get the name and blurb formatted for column display.
     pub fn column_display(&self) -> &Text {
-        &self.column_display
+        &self.0.column_display
     }
 
     // Get the name with the blurb as &str.
     pub fn as_str(&self) -> &str {
-        self.name_blurb.as_str()
+        self.0.name_blurb.as_str()
     }
 }
 
 impl fmt::Display for Name {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.name_blurb.fmt(f)
+        self.0.name_blurb.fmt(f)
     }
 }
 
@@ -133,13 +146,13 @@ impl Deref for Name {
     type Target = str;
 
     fn deref(&self) -> &Self::Target {
-        self.name_blurb.as_str()
+        self.0.name_blurb.as_str()
     }
 }
 
 impl AsRef<str> for Name {
     fn as_ref(&self) -> &str {
-        self.name_blurb.as_str()
+        self.0.name_blurb.as_str()
     }
 }
 
@@ -250,12 +263,12 @@ mod tests {
     fn test_compare_with_text() {
         let name = Name::new("Alice", "away");
 
-        assert!(*name == Text::new("ALICE"));
-        assert!(Text::new("alice") == *name);
-        assert!(*name == *TextStr::new("alice"));
-        assert!(*name == "ALICE");
-        assert!(*name != "Alice [away]");
-        assert!(*name != Text::new("Bob"));
+        assert!(name == Text::new("ALICE"));
+        assert!(Text::new("alice") == name);
+        assert!(name == *TextStr::new("alice"));
+        assert!(name == "ALICE");
+        assert!(name != "Alice [away]");
+        assert!(name != Text::new("Bob"));
     }
 
     #[test]
@@ -263,14 +276,14 @@ mod tests {
         use std::collections::HashSet;
 
         let mut names = HashSet::new();
-        names.insert(Name::new("Alice", "away").as_ref().clone());
-        names.insert(Name::with_name_only("\u{c9}ric").as_ref().clone());
+        names.insert(Name::new("Alice", "away"));
+        names.insert(Name::with_name_only("\u{c9}ric"));
 
         assert!(names.contains(TextStr::new("ALICE")));
         assert!(names.contains("\u{e9}RIC".as_text()));
         assert!(names.contains(&*Text::new("alice")));
         assert!(!names.contains(TextStr::new("Alice [away]")));
-        assert!(names.contains(Name::new("ALICE", "other").as_ref()));
+        assert!(names.contains(&Name::new("ALICE", "other")));
     }
 
     #[test]

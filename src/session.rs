@@ -87,7 +87,7 @@ pub struct SessionInner {
     pub closing: AtomicCell<bool>,                      // Session closing?
     pub attempts: AtomicCell<i32>,                      // login attempts
     pub priv_level: AtomicCell<i32>,                    // current privilege level
-    pub name: Mutex<Arc<Name>>,                         // current user name (pseudo) and blurb
+    pub name: Mutex<Name>,                              // current user name (pseudo) and blurb
     pub last_message: Mutex<Option<Arc<Message>>>,      // last message sent
     pub default_sendlist: Mutex<Option<Arc<Sendlist>>>, // current default sendlist
     pub last_sendlist: Mutex<Option<Arc<Sendlist>>>,    // last explicit sendlist
@@ -346,7 +346,7 @@ impl Session {
     }
 
     // Get the current Name object: the user name (pseudo) with the blurb.
-    pub fn name(&self) -> Arc<Name> {
+    pub fn name(&self) -> Name {
         self.0.name.lock().clone()
     }
 
