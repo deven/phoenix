@@ -112,7 +112,7 @@ impl Sendlist {
                                 _ => self.errors += ", ",
                             }
 
-                            self.errors += &session.name();
+                            self.errors += &session.name_only();
                         }
 
                         self.errors += if discussions > 0 { "; " } else { ".\n" };
@@ -173,7 +173,7 @@ impl Sendlist {
             if session.signed_on() {
                 copy.sessions.push(session.clone());
             } else {
-                let name = session.name();
+                let name = session.name_only();
                 departed.push_str(&format!("{name} is no longer signed on.\n"));
                 changed = true;
             }

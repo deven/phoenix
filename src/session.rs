@@ -89,9 +89,7 @@ pub struct SessionInner {
     pub closing: AtomicCell<bool>,                      // Session closing?
     pub attempts: AtomicCell<i32>,                      // login attempts
     pub priv_level: AtomicCell<i32>,                    // current privilege level
-    pub name: Mutex<String>,                            // current user name (pseudo)
-    pub blurb: Mutex<String>,                           // current user blurb
-    pub name_obj: Mutex<Option<Arc<Name>>>,             // current name object
+    pub name: Mutex<Arc<Name>>,                         // current user name (pseudo) and blurb
     pub last_message: Mutex<Option<Arc<Message>>>,      // last message sent
     pub default_sendlist: Mutex<Option<Arc<Sendlist>>>, // current default sendlist
     pub last_sendlist: Mutex<Option<Arc<Sendlist>>>,    // last explicit sendlist
@@ -134,9 +132,7 @@ impl Session {
             closing: AtomicCell::new(false),
             attempts: AtomicCell::new(0),   // No login attempts yet.
             priv_level: AtomicCell::new(0), // No privileges yet.
-            name: Mutex::new(String::new()),
-            blurb: Mutex::new(String::new()),
-            name_obj: Mutex::new(None),
+            name: Mutex::new(Name::with_name_only("")),
             last_message: Mutex::new(None),
             default_sendlist: Mutex::new(None),
             last_sendlist: Mutex::new(None),
@@ -322,27 +318,33 @@ impl Session {
         self.0.priv_level.store(value);
     }
 
-    // Get the current user name. (pseudo)
-    pub fn name(&self) -> String {
+    // Get the current Name object: the user name (pseudo) with the blurb.
+    pub fn name(&self) -> Arc<Name> {
         self.0.name.lock().clone()
     }
 
-    pub fn set_name(&self, value: impl Into<String>) {
-        *self.0.name.lock() = value.into();
+    // Get the current user name (pseudo) without the blurb.
+    pub fn name_only(&self) -> Text {
+        Text::new(self.name().name())
     }
 
-    // Get the current user blurb.
-    pub fn blurb(&self) -> String {
-        self.0.blurb.lock().clone()
+    // Set the current user name (pseudo), keeping the blurb.
+    pub fn set_name(&self, value: impl AsRef<str>) {
+        let name = self.name();
+        *self.0.name.lock() = match name.blurb() {
+            Some(blurb) => Name::for_session(self, value.as_ref(), Some(blurb)),
+            None => Name::for_session(self, value.as_ref(), None),
+        };
     }
 
-    // Get the current name object.  (Only valid once the blurb has been set.)
-    pub fn name_obj(&self) -> Arc<Name> {
-        self.0.name_obj.lock().clone().expect("session has no name object")
+    // Does the user have a blurb?
+    pub fn has_blurb(&self) -> bool {
+        self.name().has_blurb()
     }
 
-    pub fn set_name_obj(&self, value: Arc<Name>) {
-        *self.0.name_obj.lock() = Some(value);
+    // Get the current user blurb, if any.
+    pub fn blurb(&self) -> Option<Text> {
+        self.name().blurb().map(Text::new)
     }
 
     pub fn last_message(&self) -> Option<Arc<Message>> {
@@ -400,16 +402,9 @@ impl Session {
 
     // Get the current user name with the account name, as used in the log.
     pub fn name_user(&self) -> String {
-        let name = self.name();
+        let name = self.name_only();
         let user_name = self.user_name();
         format!("{name} ({user_name})")
-    }
-
-    // Get the current user name with the blurb.
-    pub fn name_blurb(&self) -> String {
-        let name = self.name();
-        let blurb = self.blurb();
-        name + &blurb
     }
 
     // Close a detached session if its user has been removed from the password
@@ -479,7 +474,7 @@ impl Session {
         log!("Transfer: {who} from fd {old_fd} to fd {new_fd}.");
         old.output("*** This session has been transferred to a new connection. ***\n");
         old.close(true);
-        self.enqueue_others(TransferNotify::new(self.name_obj(), 0));
+        self.enqueue_others(TransferNotify::new(self.name(), 0));
         self.0.pending.attach(Some(t.as_ref()));
         self.output("*** End of reviewed output. ***\n");
         self.enqueue_output();
@@ -493,7 +488,7 @@ impl Session {
         let who = self.name_user();
         let fd = t.fd.load();
         log!("Attach: {who} on fd {fd}.");
-        self.enqueue_others(AttachNotify::new(self.name_obj(), 0));
+        self.enqueue_others(AttachNotify::new(self.name(), 0));
         self.0.pending.attach(Some(t.as_ref()));
         self.output("*** End of reviewed output. ***\n");
         self.enqueue_output();
@@ -513,7 +508,7 @@ impl Session {
                 } else {
                     log!("Detach: {who} on fd {fd}. (accidental)");
                 }
-                self.enqueue_others(DetachNotify::new(self.name_obj(), intentional, 0));
+                self.enqueue_others(DetachNotify::new(self.name(), intentional, 0));
                 self.set_telnet(None);
             }
         } else {
@@ -669,8 +664,8 @@ impl Session {
             }
 
             for s in Self::sessions() {
-                let name = s.name();
-                if name.eq_ignore_ascii_case(sendlist) {
+                let name = s.name_only();
+                if name == sendlist {
                     session = Some(s.clone());
                     sessionmatches.add(s);
                 } else if !exact {
@@ -741,7 +736,7 @@ impl Session {
             if i > 0 {
                 self.output(", ");
             }
-            self.output(&session.name());
+            self.output(&session.name_only());
         }
     }
 
@@ -770,7 +765,7 @@ impl Session {
                     _ => self.output(", "),
                 }
 
-                self.output(&session.name());
+                self.output(&session.name_only());
             }
 
             self.output(".\n");
@@ -951,7 +946,7 @@ impl Session {
                         self.close(true);
                     }
                 } else {
-                    let found_name = session.name();
+                    let found_name = session.name_only();
                     let already = if double_check { "now" } else { "already" };
                     telnet.output(&format!("The name \"{found_name}\" is {already} in use.  Choose another.\n"));
                     self.switch_login_state(LoginState::AwaitingName, Some("Enter name: "));
@@ -990,7 +985,7 @@ impl Session {
             self.set_name(line); // Save user's name.
         }
 
-        if self.check_name_availability(&self.name(), false, false) {
+        if self.check_name_availability(&self.name_only(), false, false) {
             self.switch_login_state(LoginState::AwaitingBlurb, Some("Enter blurb: "));
         }
     }
@@ -1006,7 +1001,7 @@ impl Session {
             return;
         }
 
-        if self.check_name_availability(&self.name(), true, true) {
+        if self.check_name_availability(&self.name_only(), true, true) {
             telnet.output("(That session is now gone.)\n");
             self.switch_login_state(LoginState::AwaitingBlurb, Some("Enter blurb: "));
         }
@@ -1017,7 +1012,7 @@ impl Session {
         let (Some(user), Some(telnet)) = (self.user(), self.telnet()) else { return };
         let mut line = input.to_string();
 
-        if !self.check_name_availability(&self.name(), true, false) {
+        if !self.check_name_availability(&self.name_only(), true, false) {
             return;
         }
         if line.is_empty() && !user.blurb.lock().is_empty() {
@@ -1161,7 +1156,7 @@ impl Session {
         let now = Timestamp::now();
         self.set_login_time(now);
         self.set_idle_since(now);
-        self.enqueue_others(EntryNotify::new(self.name_obj(), now.time()));
+        self.enqueue_others(EntryNotify::new(self.name(), now.time()));
     }
 
     // Notify other users of exit and log.
@@ -1173,7 +1168,7 @@ impl Session {
         } else {
             log!("Exit: {who}, detached.");
         }
-        self.enqueue_others(ExitNotify::new(self.name_obj(), 0));
+        self.enqueue_others(ExitNotify::new(self.name(), 0));
     }
 
     // Print time value, long format.
@@ -1364,11 +1359,11 @@ impl Session {
     // Set a new blurb.
     pub fn set_blurb(&self, newblurb: Option<&str>) {
         self.reset_idle(10);
-        *self.0.blurb.lock() = match newblurb {
-            Some(newblurb) => format!(" [{newblurb}]"),
-            None => String::new(),
+        let name = self.name();
+        *self.0.name.lock() = match newblurb {
+            Some(newblurb) => Name::for_session(self, name.name(), Some(newblurb)),
+            None => Name::for_session(self, name.name(), None),
         };
-        self.set_name_obj(Name::new(self, &self.name(), &self.blurb()));
     }
 
     // Parse a number of seconds for !restart or !down, defaulting to 30 seconds.
@@ -1393,7 +1388,7 @@ impl Session {
     pub fn do_restart(&self, args: &str) {
         let mut args = args;
         let who = self.name_user();
-        let name = self.name_blurb();
+        let name = self.name();
 
         if args == "!" {
             Self::announce(&format!("*** {name} has restarted Phoenix! ***\n"));
@@ -1424,7 +1419,7 @@ impl Session {
     pub fn do_down(&self, args: &str) {
         let mut args = args;
         let who = self.name_user();
-        let name = self.name_blurb();
+        let name = self.name();
 
         if args == "!" {
             Self::announce(&format!("*** {name} has shut down Phoenix! ***\n"));
@@ -1466,9 +1461,9 @@ impl Session {
         match self.find_session(target) {
             (Some(session), _) => {
                 let who = session.name_user();
-                let name = session.name();
+                let name = session.name_only();
                 let by_who = self.name_user();
-                let by_name = self.name_blurb();
+                let by_name = self.name();
 
                 // Nuke target session.  // XXX Should require confirmation!
                 if drain {
@@ -1953,12 +1948,8 @@ impl Session {
             let detached = session.detached_indicator();
             self.output(detached);
 
-            let tmp = session.name_blurb();
-            if length(&tmp) > 33 {
-                self.output(&format!("{tmp:<32.32}+ "));
-            } else {
-                self.output(&format!("{tmp:<33.33} "));
-            }
+            let tmp = session.name();
+            self.output(tmp.column_display());
             if telnet {
                 let login_time = session.login_time();
                 if (now - login_time) < 86400 {
@@ -2061,7 +2052,7 @@ impl Session {
             let detached = session.detached_indicator();
             self.output(detached);
 
-            let tmp = session.name_blurb();
+            let tmp = session.name();
             let plus = if length(&tmp) > 32 { '+' } else { ' ' };
             self.output(&format!("{tmp:<32.32}{plus} "));
             let login_time = session.login_time();
@@ -2151,7 +2142,7 @@ impl Session {
             let detached = session.detached_indicator();
             self.output(detached);
 
-            let tmp = session.name_blurb();
+            let tmp = session.name();
             let plus = if length(&tmp) > 32 { '+' } else { ' ' };
             self.output(&format!("{tmp:<32.32}{plus}"));
             let idle = ((now - session.idle_since()) / 60) as i32;
@@ -2387,7 +2378,7 @@ impl Session {
         if !start.is_empty() {
             let blurb = start.trim_end_matches(isspace);
             if blurb.eq_ignore_ascii_case("off") {
-                if entry || !self.blurb().is_empty() {
+                if entry || self.has_blurb() {
                     self.set_blurb(None);
                     if !entry {
                         self.output("Your blurb has been turned off.\n");
@@ -2399,16 +2390,14 @@ impl Session {
                 let quoted = blurb.len() > 1 && blurb.starts_with('"') && blurb.ends_with('"');
                 let bracketed = blurb.starts_with('[') && blurb.ends_with(']');
                 self.set_blurb(Some(if quoted || bracketed { &blurb[1..blurb.len() - 1] } else { blurb }));
-                if !entry {
-                    let blurb = self.blurb();
-                    self.output(&format!("Your blurb has been set to{blurb}.\n"));
+                if !entry && let Some(blurb) = self.blurb() {
+                    self.output(&format!("Your blurb has been set to [{blurb}].\n"));
                 }
             }
         } else if entry {
             self.set_blurb(None);
-        } else if !self.blurb().is_empty() {
-            let blurb = self.blurb();
-            self.output(&format!("Your blurb is currently set to{blurb}.\n"));
+        } else if let Some(blurb) = self.blurb() {
+            self.output(&format!("Your blurb is currently set to [{blurb}].\n"));
         } else {
             self.output("You do not currently have a blurb set.\n");
         }
@@ -2423,7 +2412,7 @@ impl Session {
         }
         self.output("You are now \"here\".\n");
         self.set_away(AwayState::Here);
-        self.enqueue_others(HereNotify::new(self.name_obj(), 0));
+        self.enqueue_others(HereNotify::new(self.name(), 0));
     }
 
     // Do /away command.
@@ -2435,7 +2424,7 @@ impl Session {
         }
         self.output("You are now \"away\".\n");
         self.set_away(AwayState::Away);
-        self.enqueue_others(AwayNotify::new(self.name_obj(), 0));
+        self.enqueue_others(AwayNotify::new(self.name(), 0));
     }
 
     // Do /busy command.
@@ -2447,7 +2436,7 @@ impl Session {
         }
         self.output("You are now \"busy\".\n");
         self.set_away(AwayState::Busy);
-        self.enqueue_others(BusyNotify::new(self.name_obj(), 0));
+        self.enqueue_others(BusyNotify::new(self.name(), 0));
     }
 
     // Do /gone command.
@@ -2459,7 +2448,7 @@ impl Session {
         }
         self.output("You are now \"gone\".\n");
         self.set_away(AwayState::Gone);
-        self.enqueue_others(GoneNotify::new(self.name_obj(), 0));
+        self.enqueue_others(GoneNotify::new(self.name(), 0));
     }
 
     // Do /unidle idle time reset.
@@ -2504,7 +2493,7 @@ impl Session {
         }
         match self.find_sendable(name, false, true, true, true) {
             (Some(session), _, _, _) => {
-                let found_name = session.name();
+                let found_name = session.name_only();
                 self.output(&format!("There is already someone named \"{found_name}\". (not created)\n"));
                 return;
             }
@@ -2713,7 +2702,7 @@ impl Session {
         match self.find_sendable(args, false, true, true, true) {
             (Some(session), _, _, _) => {
                 if session != *self {
-                    let found_name = session.name();
+                    let found_name = session.name_only();
                     self.output(&format!("The name \"{found_name}\" is already in use.  (name unchanged)\n"));
                     return;
                 }
@@ -2725,10 +2714,9 @@ impl Session {
             }
             _ => {}
         }
-        self.enqueue_others(RenameNotify::new(&self.name(), args, 0));
+        self.enqueue_others(RenameNotify::new(&self.name_only(), args, 0));
         self.output(&format!("You have changed your name to \"{args}\".\n"));
         self.set_name(args);
-        self.set_name_obj(Name::new(self, &self.name(), &self.blurb()));
     }
 
     // Do /also command.
@@ -3269,7 +3257,6 @@ impl Session {
             }
             let mut flag = false;
             self.output(&session.name());
-            self.output(&session.blurb());
             if session.telnet().is_none() {
                 self.output(if flag { ", " } else { " (" });
                 flag = true;
@@ -3335,7 +3322,7 @@ impl Session {
             self.output(&departed);
         }
 
-        let last_message = Message::new(OutputType::PrivateMessage, self.name_obj(), sendlist.clone(), msg);
+        let last_message = Message::new(OutputType::PrivateMessage, self.name(), sendlist.clone(), msg);
         self.set_last_message(Some(last_message.clone()));
         for session in recipients {
             session.enqueue(last_message.clone());

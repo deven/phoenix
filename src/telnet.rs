@@ -264,9 +264,7 @@ impl Telnet {
                 if session.signal_public() {
                     self.output_char(Bell);
                 }
-                let from_name = &from.name;
-                let from_blurb = &from.blurb;
-                self.output(&format!("\n -> From {from_name}{from_blurb} to everyone:"));
+                self.output(&format!("\n -> From {from} to everyone:"));
             }
             OutputType::PrivateMessage => {
                 // Save name to reply to.
@@ -291,7 +289,7 @@ impl Telnet {
                     // backslashes in the name.
                     let mut quote = false;
                     let mut reply_sendlist = String::new();
-                    for c in from.name.chars() {
+                    for c in from.name().chars() {
                         if c == Quote || c == Backslash {
                             reply_sendlist.push(Backslash);
                             quote = true;
@@ -323,8 +321,7 @@ impl Telnet {
                     }
                     self.output("\n -> From ");
                 }
-                self.output(&from.name);
-                self.output(&from.blurb);
+                self.output(from);
                 if to.sessions.len() > 1 || !to.discussions.is_empty() {
                     self.output(" to ");
                     let mut first = true;
@@ -335,7 +332,7 @@ impl Telnet {
                         } else {
                             self.output(", ");
                         }
-                        self.output(&s.name());
+                        self.output(&s.name_only());
                     }
 
                     if !to.discussions.is_empty() {

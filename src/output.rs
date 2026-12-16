@@ -138,10 +138,9 @@ impl OutputObj for EntryNotify {
     }
 
     fn output(&self, telnet: &Telnet) {
-        let name = &self.name.name;
-        let blurb = &self.name.blurb;
+        let name = &self.name;
         let stamp = self.base.time.stamp();
-        telnet.output(&format!("*** {name}{blurb} has entered Phoenix! [{stamp}] ***\n"));
+        telnet.output(&format!("*** {name} has entered Phoenix! [{stamp}] ***\n"));
     }
 }
 
@@ -163,10 +162,9 @@ impl OutputObj for ExitNotify {
     }
 
     fn output(&self, telnet: &Telnet) {
-        let name = &self.name.name;
-        let blurb = &self.name.blurb;
+        let name = &self.name;
         let stamp = self.base.time.stamp();
-        telnet.output(&format!("*** {name}{blurb} has left Phoenix! [{stamp}] ***\n"));
+        telnet.output(&format!("*** {name} has left Phoenix! [{stamp}] ***\n"));
     }
 }
 
@@ -188,10 +186,9 @@ impl OutputObj for TransferNotify {
     }
 
     fn output(&self, telnet: &Telnet) {
-        let name = &self.name.name;
-        let blurb = &self.name.blurb;
+        let name = &self.name;
         let stamp = self.base.time.stamp();
-        telnet.output(&format!("*** {name}{blurb} has transferred to new connection. [{stamp}] ***\n"));
+        telnet.output(&format!("*** {name} has transferred to new connection. [{stamp}] ***\n"));
     }
 }
 
@@ -213,10 +210,9 @@ impl OutputObj for AttachNotify {
     }
 
     fn output(&self, telnet: &Telnet) {
-        let name = &self.name.name;
-        let blurb = &self.name.blurb;
+        let name = &self.name;
         let stamp = self.base.time.stamp();
-        telnet.output(&format!("*** {name}{blurb} is now attached. [{stamp}] ***\n"));
+        telnet.output(&format!("*** {name} is now attached. [{stamp}] ***\n"));
     }
 }
 
@@ -239,13 +235,12 @@ impl OutputObj for DetachNotify {
     }
 
     fn output(&self, telnet: &Telnet) {
-        let name = &self.name.name;
-        let blurb = &self.name.blurb;
+        let name = &self.name;
         let stamp = self.base.time.stamp();
         if self.intentional {
-            telnet.output(&format!("*** {name}{blurb} has intentionally detached. [{stamp}] ***\n"));
+            telnet.output(&format!("*** {name} has intentionally detached. [{stamp}] ***\n"));
         } else {
-            telnet.output(&format!("*** {name}{blurb} has accidentally detached. [{stamp}] ***\n"));
+            telnet.output(&format!("*** {name} has accidentally detached. [{stamp}] ***\n"));
         }
     }
 }
@@ -268,10 +263,9 @@ impl OutputObj for HereNotify {
     }
 
     fn output(&self, telnet: &Telnet) {
-        let name = &self.name.name;
-        let blurb = &self.name.blurb;
+        let name = &self.name;
         let stamp = self.base.time.stamp();
-        telnet.output(&format!("*** {name}{blurb} is now here. [{stamp}] ***\n"));
+        telnet.output(&format!("*** {name} is now here. [{stamp}] ***\n"));
     }
 }
 
@@ -293,10 +287,9 @@ impl OutputObj for AwayNotify {
     }
 
     fn output(&self, telnet: &Telnet) {
-        let name = &self.name.name;
-        let blurb = &self.name.blurb;
+        let name = &self.name;
         let stamp = self.base.time.stamp();
-        telnet.output(&format!("*** {name}{blurb} is now away. [{stamp}] ***\n"));
+        telnet.output(&format!("*** {name} is now away. [{stamp}] ***\n"));
     }
 }
 
@@ -318,10 +311,9 @@ impl OutputObj for BusyNotify {
     }
 
     fn output(&self, telnet: &Telnet) {
-        let name = &self.name.name;
-        let blurb = &self.name.blurb;
+        let name = &self.name;
         let stamp = self.base.time.stamp();
-        telnet.output(&format!("*** {name}{blurb} is now busy. [{stamp}] ***\n"));
+        telnet.output(&format!("*** {name} is now busy. [{stamp}] ***\n"));
     }
 }
 
@@ -343,10 +335,9 @@ impl OutputObj for GoneNotify {
     }
 
     fn output(&self, telnet: &Telnet) {
-        let name = &self.name.name;
-        let blurb = &self.name.blurb;
+        let name = &self.name;
         let stamp = self.base.time.stamp();
-        telnet.output(&format!("*** {name}{blurb} is now gone. [{stamp}] ***\n"));
+        telnet.output(&format!("*** {name} is now gone. [{stamp}] ***\n"));
     }
 }
 
@@ -372,15 +363,14 @@ impl OutputObj for CreateNotify {
     fn output(&self, telnet: &Telnet) {
         let discussion = &self.discussion;
         let Some(creator) = &discussion.creator else { return };
-        let name = &creator.name;
-        let blurb = &creator.blurb;
+        let name = creator;
         let disc = &discussion.name;
         let title = &discussion.title;
         let stamp = self.base.time.stamp();
         if self.public {
-            telnet.output(&format!("*** {name}{blurb} has created discussion {disc}, \"{title}\". [{stamp}] ***\n"));
+            telnet.output(&format!("*** {name} has created discussion {disc}, \"{title}\". [{stamp}] ***\n"));
         } else {
-            telnet.output(&format!("*** {name}{blurb} has created private discussion {disc}. [{stamp}] ***\n"));
+            telnet.output(&format!("*** {name} has created private discussion {disc}. [{stamp}] ***\n"));
         }
     }
 }
@@ -397,7 +387,7 @@ impl DestroyNotify {
         Arc::new(DestroyNotify {
             base: OutputBase::new(OutputType::DestroyOutput, OutputClass::NotificationClass, when),
             discussion: d.clone(),
-            name: s.name_obj(),
+            name: s.name(),
         })
     }
 }
@@ -408,11 +398,10 @@ impl OutputObj for DestroyNotify {
     }
 
     fn output(&self, telnet: &Telnet) {
-        let name = &self.name.name;
-        let blurb = &self.name.blurb;
+        let name = &self.name;
         let disc = &self.discussion.name;
         let stamp = self.base.time.stamp();
-        telnet.output(&format!("*** {name}{blurb} has destroyed discussion {disc}. [{stamp}] ***\n"));
+        telnet.output(&format!("*** {name} has destroyed discussion {disc}. [{stamp}] ***\n"));
     }
 }
 
@@ -425,7 +414,7 @@ pub struct JoinNotify {
 
 impl JoinNotify {
     pub fn new(d: &Arc<Discussion>, s: &Session, when: i64) -> Arc<Self> {
-        Arc::new(JoinNotify { base: OutputBase::new(OutputType::JoinOutput, OutputClass::NotificationClass, when), discussion: d.clone(), name: s.name_obj() })
+        Arc::new(JoinNotify { base: OutputBase::new(OutputType::JoinOutput, OutputClass::NotificationClass, when), discussion: d.clone(), name: s.name() })
     }
 }
 
@@ -435,11 +424,10 @@ impl OutputObj for JoinNotify {
     }
 
     fn output(&self, telnet: &Telnet) {
-        let name = &self.name.name;
-        let blurb = &self.name.blurb;
+        let name = &self.name;
         let disc = &self.discussion.name;
         let stamp = self.base.time.stamp();
-        telnet.output(&format!("*** {name}{blurb} has joined discussion {disc}. [{stamp}] ***\n"));
+        telnet.output(&format!("*** {name} has joined discussion {disc}. [{stamp}] ***\n"));
     }
 }
 
@@ -452,7 +440,7 @@ pub struct QuitNotify {
 
 impl QuitNotify {
     pub fn new(d: &Arc<Discussion>, s: &Session, when: i64) -> Arc<Self> {
-        Arc::new(QuitNotify { base: OutputBase::new(OutputType::QuitOutput, OutputClass::NotificationClass, when), discussion: d.clone(), name: s.name_obj() })
+        Arc::new(QuitNotify { base: OutputBase::new(OutputType::QuitOutput, OutputClass::NotificationClass, when), discussion: d.clone(), name: s.name() })
     }
 }
 
@@ -462,11 +450,10 @@ impl OutputObj for QuitNotify {
     }
 
     fn output(&self, telnet: &Telnet) {
-        let name = &self.name.name;
-        let blurb = &self.name.blurb;
+        let name = &self.name;
         let disc = &self.discussion.name;
         let stamp = self.base.time.stamp();
-        telnet.output(&format!("*** {name}{blurb} has quit discussion {disc}. [{stamp}] ***\n"));
+        telnet.output(&format!("*** {name} has quit discussion {disc}. [{stamp}] ***\n"));
     }
 }
 
@@ -479,11 +466,7 @@ pub struct PublicNotify {
 
 impl PublicNotify {
     pub fn new(d: &Arc<Discussion>, s: &Session, when: i64) -> Arc<Self> {
-        Arc::new(PublicNotify {
-            base: OutputBase::new(OutputType::PublicOutput, OutputClass::NotificationClass, when),
-            discussion: d.clone(),
-            name: s.name_obj(),
-        })
+        Arc::new(PublicNotify { base: OutputBase::new(OutputType::PublicOutput, OutputClass::NotificationClass, when), discussion: d.clone(), name: s.name() })
     }
 }
 
@@ -493,11 +476,10 @@ impl OutputObj for PublicNotify {
     }
 
     fn output(&self, telnet: &Telnet) {
-        let name = &self.name.name;
-        let blurb = &self.name.blurb;
+        let name = &self.name;
         let disc = &self.discussion.name;
         let stamp = self.base.time.stamp();
-        telnet.output(&format!("*** {name}{blurb} has made discussion {disc} public. [{stamp}] ***\n"));
+        telnet.output(&format!("*** {name} has made discussion {disc} public. [{stamp}] ***\n"));
     }
 }
 
@@ -513,7 +495,7 @@ impl PrivateNotify {
         Arc::new(PrivateNotify {
             base: OutputBase::new(OutputType::PrivateOutput, OutputClass::NotificationClass, when),
             discussion: d.clone(),
-            name: s.name_obj(),
+            name: s.name(),
         })
     }
 }
@@ -524,11 +506,10 @@ impl OutputObj for PrivateNotify {
     }
 
     fn output(&self, telnet: &Telnet) {
-        let name = &self.name.name;
-        let blurb = &self.name.blurb;
+        let name = &self.name;
         let disc = &self.discussion.name;
         let stamp = self.base.time.stamp();
-        telnet.output(&format!("*** {name}{blurb} has made discussion {disc} private. [{stamp}] ***\n"));
+        telnet.output(&format!("*** {name} has made discussion {disc} private. [{stamp}] ***\n"));
     }
 }
 
@@ -546,7 +527,7 @@ impl PermitNotify {
         Arc::new(PermitNotify {
             base: OutputBase::new(OutputType::PermitOutput, OutputClass::NotificationClass, when),
             discussion: d.clone(),
-            name: s.name_obj(),
+            name: s.name(),
             is_explicit: flag,
             public: d.public.load(),
         })
@@ -560,20 +541,19 @@ impl OutputObj for PermitNotify {
 
     fn output(&self, telnet: &Telnet) {
         let discussion = &self.discussion;
-        let name = &self.name.name;
-        let blurb = &self.name.blurb;
+        let name = &self.name;
         let disc = &discussion.name;
         let stamp = self.base.time.stamp();
         if self.public {
             if self.is_explicit {
-                telnet.output(&format!("*** {name}{blurb} has repermitted you to discussion {disc}. [{stamp}] ***\n"));
+                telnet.output(&format!("*** {name} has repermitted you to discussion {disc}. [{stamp}] ***\n"));
             } else {
-                telnet.output(&format!("*** {name}{blurb} has explicitly permitted you to public discussion {disc}. [{stamp}] ***\n"));
+                telnet.output(&format!("*** {name} has explicitly permitted you to public discussion {disc}. [{stamp}] ***\n"));
             }
         } else if self.is_explicit {
-            telnet.output(&format!("*** {name}{blurb} has repermitted you to private discussion {disc}. [{stamp}] ***\n"));
+            telnet.output(&format!("*** {name} has repermitted you to private discussion {disc}. [{stamp}] ***\n"));
         } else {
-            telnet.output(&format!("*** {name}{blurb} has permitted you to private discussion {disc}. [{stamp}] ***\n"));
+            telnet.output(&format!("*** {name} has permitted you to private discussion {disc}. [{stamp}] ***\n"));
         }
     }
 }
@@ -594,10 +574,10 @@ impl DepermitNotify {
         Arc::new(DepermitNotify {
             base: OutputBase::new(OutputType::DepermitOutput, OutputClass::NotificationClass, when),
             discussion: d.clone(),
-            name: s.name_obj(),
+            name: s.name(),
             is_explicit: flag,
             public: d.public.load(),
-            removed: who.map(|who| who.name_obj()),
+            removed: who.map(|who| who.name()),
             removed_session: who.map(|who| who.id()),
         })
     }
@@ -610,34 +590,29 @@ impl OutputObj for DepermitNotify {
 
     fn output(&self, telnet: &Telnet) {
         let discussion = &self.discussion;
-        let name = &self.name.name;
-        let blurb = &self.name.blurb;
+        let name = &self.name;
         let disc = &discussion.name;
         let stamp = self.base.time.stamp();
         if self.public {
             if let Some(removed) = &self.removed {
-                let removed_name = &removed.name;
-                let removed_blurb = &removed.blurb;
                 if telnet.session_id() == self.removed_session {
-                    telnet.output(&format!("*** {name}{blurb} has depermitted and removed you from discussion {disc}. [{stamp}] ***\n"));
+                    telnet.output(&format!("*** {name} has depermitted and removed you from discussion {disc}. [{stamp}] ***\n"));
                 } else {
-                    telnet.output(&format!("*** {removed_name}{removed_blurb} has been removed from discussion {disc}. [{stamp}] ***\n"));
+                    telnet.output(&format!("*** {removed} has been removed from discussion {disc}. [{stamp}] ***\n"));
                 }
             } else {
-                telnet.output(&format!("*** {name}{blurb} has depermitted you from discussion {disc}. [{stamp}] ***\n"));
+                telnet.output(&format!("*** {name} has depermitted you from discussion {disc}. [{stamp}] ***\n"));
             }
         } else if self.is_explicit {
-            telnet.output(&format!("*** {name}{blurb} has explicitly depermitted you from private discussion {disc}. [{stamp}] ***\n"));
+            telnet.output(&format!("*** {name} has explicitly depermitted you from private discussion {disc}. [{stamp}] ***\n"));
         } else if let Some(removed) = &self.removed {
-            let removed_name = &removed.name;
-            let removed_blurb = &removed.blurb;
             if telnet.session_id() == self.removed_session {
-                telnet.output(&format!("*** {name}{blurb} has depermitted and removed you from private discussion {disc}. [{stamp}] ***\n"));
+                telnet.output(&format!("*** {name} has depermitted and removed you from private discussion {disc}. [{stamp}] ***\n"));
             } else {
-                telnet.output(&format!("*** {removed_name}{removed_blurb} has been removed from discussion {disc}. [{stamp}] ***\n"));
+                telnet.output(&format!("*** {removed} has been removed from discussion {disc}. [{stamp}] ***\n"));
             }
         } else {
-            telnet.output(&format!("*** {name}{blurb} has depermitted you from private discussion {disc}. [{stamp}] ***\n"));
+            telnet.output(&format!("*** {name} has depermitted you from private discussion {disc}. [{stamp}] ***\n"));
         }
     }
 }
@@ -656,8 +631,8 @@ impl AppointNotify {
         Arc::new(AppointNotify {
             base: OutputBase::new(OutputType::AppointOutput, OutputClass::NotificationClass, when),
             discussion: d.clone(),
-            appointer: s1.name_obj(),
-            appointee: s2.name_obj(),
+            appointer: s1.name(),
+            appointee: s2.name(),
             appointee_session: s2.id(),
         })
     }
@@ -669,18 +644,14 @@ impl OutputObj for AppointNotify {
     }
 
     fn output(&self, telnet: &Telnet) {
-        let appointer_name = &self.appointer.name;
-        let appointer_blurb = &self.appointer.blurb;
-        let appointee_name = &self.appointee.name;
-        let appointee_blurb = &self.appointee.blurb;
+        let appointer = &self.appointer;
+        let appointee = &self.appointee;
         let disc = &self.discussion.name;
         let stamp = self.base.time.stamp();
         if telnet.session_id() == Some(self.appointee_session) {
-            telnet.output(&format!("*** {appointer_name}{appointer_blurb} has appointed you as a moderator of discussion {disc}. [{stamp}] ***\n"));
+            telnet.output(&format!("*** {appointer} has appointed you as a moderator of discussion {disc}. [{stamp}] ***\n"));
         } else {
-            telnet.output(&format!(
-                "*** {appointer_name}{appointer_blurb} has appointed {appointee_name}{appointee_blurb} as a moderator of discussion {disc}. [{stamp}] ***\n"
-            ));
+            telnet.output(&format!("*** {appointer} has appointed {appointee} as a moderator of discussion {disc}. [{stamp}] ***\n"));
         }
     }
 }
@@ -699,8 +670,8 @@ impl UnappointNotify {
         Arc::new(UnappointNotify {
             base: OutputBase::new(OutputType::UnappointOutput, OutputClass::NotificationClass, when),
             discussion: d.clone(),
-            unappointer: s1.name_obj(),
-            unappointee: s2.name_obj(),
+            unappointer: s1.name(),
+            unappointee: s2.name(),
             unappointee_session: s2.id(),
         })
     }
@@ -712,16 +683,14 @@ impl OutputObj for UnappointNotify {
     }
 
     fn output(&self, telnet: &Telnet) {
-        let unappointer_name = &self.unappointer.name;
-        let unappointer_blurb = &self.unappointer.blurb;
-        let unappointee_name = &self.unappointee.name;
-        let unappointee_blurb = &self.unappointee.blurb;
+        let unappointer = &self.unappointer;
+        let unappointee = &self.unappointee;
         let disc = &self.discussion.name;
         let stamp = self.base.time.stamp();
         if telnet.session_id() == Some(self.unappointee_session) {
-            telnet.output(&format!("*** {unappointer_name}{unappointer_blurb} has unappointed you as a moderator of discussion {disc}. [{stamp}] ***\n"));
+            telnet.output(&format!("*** {unappointer} has unappointed you as a moderator of discussion {disc}. [{stamp}] ***\n"));
         } else {
-            telnet.output(&format!("*** {unappointer_name}{unappointer_blurb} has unappointed {unappointee_name}{unappointee_blurb} as a moderator of discussion {disc}. [{stamp}] ***\n"));
+            telnet.output(&format!("*** {unappointer} has unappointed {unappointee} as a moderator of discussion {disc}. [{stamp}] ***\n"));
         }
     }
 }
