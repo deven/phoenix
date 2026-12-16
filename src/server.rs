@@ -67,7 +67,7 @@ impl Server {
 
     // Listen on a port.  (This is done before the server runs, so that it
     // can be done before the process forks to run in the background.)
-    fn listen(port: i32) -> std::net::TcpListener {
+    pub fn listen(port: i32) -> std::net::TcpListener {
         // Backlog on socket (for listen()): the one Tokio and the standard
         // library use.  (The C++ server used 8, which a burst of connections
         // overflows; the ones left out have to try again a second later.)
@@ -342,7 +342,7 @@ impl Server {
     }
 
     // Is the current task still the scheduled shutdown or restart task?
-    fn shutdown_scheduled(&self) -> bool {
+    pub fn shutdown_scheduled(&self) -> bool {
         let id = tokio::task::id();
         self.shutdown_handle().is_some_and(|handle| handle.id() == id)
     }
@@ -369,7 +369,7 @@ impl Server {
 }
 
 // Register a handler for a signal.
-fn handle_signal(kind: SignalKind) -> Signal {
+pub fn handle_signal(kind: SignalKind) -> Signal {
     match signal(kind) {
         Ok(signal) => signal,
         Err(e) => {
@@ -380,7 +380,7 @@ fn handle_signal(kind: SignalKind) -> Signal {
 }
 
 // Warn of a scheduled shutdown or restart, with the time remaining.
-fn shutdown_warning(remaining: u64, restart: bool) {
+pub fn shutdown_warning(remaining: u64, restart: bool) {
     let when = duration(remaining);
     if restart {
         Session::announce(&format!("\x07>>> This server will restart in {when}... <<<\n\x07"));
@@ -390,7 +390,7 @@ fn shutdown_warning(remaining: u64, restart: bool) {
 }
 
 // Give the final warning of a shutdown or restart.
-fn final_warning(restart: bool) {
+pub fn final_warning(restart: bool) {
     if restart {
         log!("Final restart warning.");
         Session::announce("\x07>>> Server restarting NOW!  Goodbye. <<<\n\x07");

@@ -576,7 +576,7 @@ impl Session {
     }
 
     // Call the input line processor for the current login state.
-    fn dispatch_input(&self, line: &str) {
+    pub fn dispatch_input(&self, line: &str) {
         match self.login_state() {
             LoginState::PreLogin => {
                 // Not ready for input yet, save input line for later.

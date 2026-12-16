@@ -98,7 +98,7 @@ impl Select {
         Select { read: AtomicCell::new(false), write: AtomicCell::new(false), changed: Notify::const_new() }
     }
 
-    fn set(&self, flag: &AtomicCell<bool>, value: bool) {
+    pub fn set(&self, flag: &AtomicCell<bool>, value: bool) {
         if flag.swap(value) != value {
             self.changed.notify_one();
         }
@@ -209,7 +209,7 @@ impl Telnet {
     pub const KILL_RING_MAX: usize = 1; // XXX Save last kill.
 
     // Log calling host and port.
-    fn log_caller(&self) {
+    pub fn log_caller(&self) {
         let Some(stream) = self.0.stream.lock().clone() else { return };
 
         let fd = self.fd();
@@ -269,7 +269,7 @@ impl Telnet {
     }
 
     // Should input be echoed right now?
-    fn echoing(&self) -> bool {
+    pub fn echoing(&self) -> bool {
         self.echo_option() == TELNET_ENABLED && self.do_echo() && !self.undrawn()
     }
 
@@ -971,7 +971,7 @@ impl Telnet {
 
     // Get a character from the input line buffer.  (This may be past the end
     // of the input, as in the C++ code, but not past the end of the buffer.)
-    fn data_at(&self, pos: usize) -> char {
+    pub fn data_at(&self, pos: usize) -> char {
         self.data().get(pos).copied().unwrap_or(NULL)
     }
 
@@ -1617,12 +1617,12 @@ impl Telnet {
     }
 
     // Is point before the end of the input, at a character which is alphabetic (or not)?
-    fn at_alpha(&self, alpha: bool) -> bool {
+    pub fn at_alpha(&self, alpha: bool) -> bool {
         self.0.point.load() < self.free() && isalpha(self.data_at(self.0.point.load())) == alpha
     }
 
     // Is point after the start of the input, after a character which is alphabetic (or not)?
-    fn after_alpha(&self, alpha: bool) -> bool {
+    pub fn after_alpha(&self, alpha: bool) -> bool {
         self.0.point.load() > 0 && isalpha(self.data_at(self.0.point.load() - 1)) == alpha
     }
 
@@ -1667,7 +1667,7 @@ impl Telnet {
     }
 
     // Change the case of the character at point if necessary, echo it and advance point.
-    fn change_case(&self, upper: bool) {
+    pub fn change_case(&self, upper: bool) {
         let point = self.0.point.load();
         let mut ch = self.data_at(point);
         if upper && islower(ch) {
@@ -1681,7 +1681,7 @@ impl Telnet {
     }
 
     // Force line wrapping after changing the case of a word.
-    fn wrap_word(&self) {
+    pub fn wrap_word(&self) {
         if self.point_column() == 0 {
             // Force line wrapping.
             self.echo_char(if self.at_end() { SPACE } else { self.data_at(self.0.point.load()) });
@@ -2411,7 +2411,7 @@ impl Telnet {
     }
 
     // Write the first block of an output buffer to the connection, if any.
-    fn write_block(stream: &TcpStream, buffer: &Mutex<OutputBuffer>) -> Option<io::Result<usize>> {
+    pub fn write_block(stream: &TcpStream, buffer: &Mutex<OutputBuffer>) -> Option<io::Result<usize>> {
         let mut buffer = buffer.lock();
         let block = buffer.head()?;
         let result = stream.try_write(block.data());

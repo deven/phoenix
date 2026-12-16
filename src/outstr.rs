@@ -21,7 +21,7 @@ struct OutputStreamObject {
 
 impl OutputStreamObject {
     // constructor
-    fn new(out: Arc<dyn OutputObj>) -> Self {
+    pub fn new(out: Arc<dyn OutputObj>) -> Self {
         OutputStreamObject { output: Some(out) }
     }
 }

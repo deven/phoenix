@@ -95,7 +95,7 @@ impl Name {
     }
 
     // Format the name and blurb for column display.
-    fn format_column_display(name_blurb: &str) -> Text {
+    pub fn format_column_display(name_blurb: &str) -> Text {
         if length(name_blurb) > 33 { Text::from(format!("{name_blurb:<32.32}+ ")) } else { Text::from(format!("{name_blurb:<33} ")) }
     }
 
