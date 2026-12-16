@@ -7,13 +7,17 @@
 // SPDX-License-Identifier: MIT
 //
 
-use std::borrow::Borrow;
+use std::borrow::{Borrow, Cow};
 use std::cmp::Ordering;
+use std::convert::Infallible;
+use std::ffi::OsStr;
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::iter::FusedIterator;
-use std::ops::{Add, Deref, Index, Range};
+use std::ops::{Add, AddAssign, Deref, Index, Range};
+use std::path::Path;
 use std::slice::SliceIndex;
+use std::str::FromStr;
 use std::sync::{Arc, LazyLock};
 use unicase::UniCase;
 
@@ -63,6 +67,25 @@ impl Text {
         s.push_str(left.as_str());
         s.push_str(right.as_str());
         Text::new(s)
+    }
+
+    /// Joins strings of any kind into a `Text`, with a separator between them.
+    ///
+    /// (The `join()` of a slice needs `Borrow<str>`, which `Text` must not
+    /// implement, since a `str` doesn't compare or hash as it does.)
+    pub fn join<I>(parts: I, separator: &str) -> Self
+    where
+        I: IntoIterator,
+        I::Item: AsRef<str>,
+    {
+        let mut s = String::new();
+        for (i, part) in parts.into_iter().enumerate() {
+            if i > 0 {
+                s.push_str(separator);
+            }
+            s.push_str(part.as_ref());
+        }
+        Text::from(s)
     }
 
     /// Returns a clone of the underlying `Arc<str>`.
@@ -123,6 +146,18 @@ impl AsRef<[u8]> for Text {
     }
 }
 
+impl AsRef<OsStr> for Text {
+    fn as_ref(&self) -> &OsStr {
+        self.as_str().as_ref()
+    }
+}
+
+impl AsRef<Path> for Text {
+    fn as_ref(&self) -> &Path {
+        self.as_str().as_ref()
+    }
+}
+
 // Borrow implementation for HashMap lookups.  Text borrows as TextStr, which
 // hashes and compares the way Text does.  It must not borrow as str, which
 // doesn't: a map keyed by Text could then be searched with a &str, and would
@@ -146,48 +181,6 @@ impl PartialEq for Text {
     }
 }
 
-// Text == &str
-impl<'a> PartialEq<&'a str> for Text {
-    fn eq(&self, other: &&'a str) -> bool {
-        self.0 == UniCase::new(*other)
-    }
-}
-
-// &str == Text
-impl PartialEq<Text> for &str {
-    fn eq(&self, other: &Text) -> bool {
-        UniCase::new(*self) == other.0
-    }
-}
-
-// Text == String
-impl PartialEq<String> for Text {
-    fn eq(&self, other: &String) -> bool {
-        self.0 == UniCase::new(other.as_str())
-    }
-}
-
-// String == Text
-impl PartialEq<Text> for String {
-    fn eq(&self, other: &Text) -> bool {
-        UniCase::new(self.as_str()) == other.0
-    }
-}
-
-// Text == Arc<str>
-impl PartialEq<Arc<str>> for Text {
-    fn eq(&self, other: &Arc<str>) -> bool {
-        self.0 == UniCase::new(&**other)
-    }
-}
-
-// Arc<str> == Text
-impl PartialEq<Text> for Arc<str> {
-    fn eq(&self, other: &Text) -> bool {
-        UniCase::new(&**self) == other.0
-    }
-}
-
 // Hash implementation - case-insensitive
 impl Hash for Text {
     fn hash<H: Hasher>(&self, state: &mut H) {
@@ -195,21 +188,132 @@ impl Hash for Text {
     }
 }
 
-impl<'a> From<&'a str> for Text {
-    fn from(s: &'a str) -> Self {
-        Text::new(s)
-    }
+// Compare two strings as Text does.
+fn eq_text(left: &str, right: &str) -> bool {
+    UniCase::new(left) == UniCase::new(right)
 }
 
-impl From<String> for Text {
-    fn from(s: String) -> Self {
-        Text::new(s)
-    }
+// Order two strings as Text does.
+fn cmp_text(left: &str, right: &str) -> Ordering {
+    UniCase::new(left).cmp(&UniCase::new(right))
 }
 
+// Text and TextStr compare with every kind of string, either way round, by
+// the same rules as they compare with themselves.
+macro_rules! compare_as_text {
+    ($($text:ty, $other:ty;)*) => {$(
+        impl PartialEq<$other> for $text {
+            fn eq(&self, other: &$other) -> bool {
+                eq_text(AsRef::<str>::as_ref(self), AsRef::<str>::as_ref(other))
+            }
+        }
+
+        impl PartialEq<$text> for $other {
+            fn eq(&self, other: &$text) -> bool {
+                eq_text(AsRef::<str>::as_ref(self), AsRef::<str>::as_ref(other))
+            }
+        }
+
+        impl PartialOrd<$other> for $text {
+            fn partial_cmp(&self, other: &$other) -> Option<Ordering> {
+                Some(cmp_text(AsRef::<str>::as_ref(self), AsRef::<str>::as_ref(other)))
+            }
+        }
+
+        impl PartialOrd<$text> for $other {
+            fn partial_cmp(&self, other: &$text) -> Option<Ordering> {
+                Some(cmp_text(AsRef::<str>::as_ref(self), AsRef::<str>::as_ref(other)))
+            }
+        }
+    )*};
+}
+
+compare_as_text! {
+    Text, str;
+    Text, &str;
+    Text, String;
+    Text, Cow<'_, str>;
+    Text, Arc<str>;
+    Text, Box<str>;
+    Text, TextStr;
+    Text, &TextStr;
+    TextStr, str;
+    TextStr, &str;
+    TextStr, String;
+    TextStr, Cow<'_, str>;
+    TextStr, Arc<str>;
+    TextStr, Box<str>;
+    &TextStr, String;
+}
+
+// From implementations: anything which is a string becomes a Text.
+macro_rules! text_from {
+    ($($from:ty),*) => {$(
+        impl From<$from> for Text {
+            fn from(s: $from) -> Self {
+                Text::new(AsRef::<str>::as_ref(&s))
+            }
+        }
+    )*};
+}
+
+text_from!(&str, &mut str, String, &String, Box<str>, Cow<'_, str>, &Text, &TextStr);
+
+// Special From for Arc<str> to avoid copying the string
 impl From<Arc<str>> for Text {
     fn from(s: Arc<str>) -> Self {
         Text::from_arc(s)
+    }
+}
+
+impl From<char> for Text {
+    fn from(c: char) -> Self {
+        Text::new(c.encode_utf8(&mut [0; 4]))
+    }
+}
+
+impl FromStr for Text {
+    type Err = Infallible;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Ok(Text::new(s))
+    }
+}
+
+// A Text can be collected from characters or from strings of any kind.
+macro_rules! text_from_iter {
+    ($(<$($a:lifetime)?> $item:ty;)*) => {$(
+        impl<$($a)?> FromIterator<$item> for Text {
+            fn from_iter<I: IntoIterator<Item = $item>>(iter: I) -> Self {
+                let mut s = String::new();
+                for item in iter {
+                    s.push_str(AsRef::<str>::as_ref(&item));
+                }
+                Text::from(s)
+            }
+        }
+    )*};
+}
+
+text_from_iter! {
+    <'a> &'a str;
+    <> String;
+    <> Box<str>;
+    <'a> Cow<'a, str>;
+    <> Text;
+    <'a> &'a Text;
+    <'a> &'a TextStr;
+}
+
+impl FromIterator<char> for Text {
+    fn from_iter<I: IntoIterator<Item = char>>(iter: I) -> Self {
+        Text::from(iter.into_iter().collect::<String>())
+    }
+}
+
+impl<'a> FromIterator<&'a char> for Text {
+    fn from_iter<I: IntoIterator<Item = &'a char>>(iter: I) -> Self {
+        Text::from(iter.into_iter().collect::<String>())
     }
 }
 
@@ -226,35 +330,129 @@ impl From<Text> for Arc<str> {
     }
 }
 
-// Addition operator for concatenation
-impl Add<&Text> for &Text {
-    type Output = Text;
-
-    fn add(self, rhs: &Text) -> Text {
-        Text::concat(self, rhs)
+impl From<Text> for Box<str> {
+    fn from(text: Text) -> Self {
+        Box::from(text.as_str())
     }
 }
 
-impl Add<&str> for &Text {
-    type Output = Text;
-
-    fn add(self, rhs: &str) -> Text {
-        let mut s = String::with_capacity(self.len() + rhs.len());
-        s.push_str(self.as_str());
-        s.push_str(rhs);
-        Text::new(s)
+impl From<Text> for Cow<'_, str> {
+    fn from(text: Text) -> Self {
+        Cow::Owned(text.into())
     }
 }
+
+impl<'a> From<&'a Text> for Cow<'a, str> {
+    fn from(text: &'a Text) -> Self {
+        Cow::Borrowed(text.as_str())
+    }
+}
+
+impl From<&Text> for String {
+    fn from(text: &Text) -> Self {
+        text.as_str().to_string()
+    }
+}
+
+impl<'a> From<&'a TextStr> for Cow<'a, str> {
+    fn from(text: &'a TextStr) -> Self {
+        Cow::Borrowed(text.as_str())
+    }
+}
+
+impl From<&TextStr> for String {
+    fn from(text: &TextStr) -> Self {
+        text.as_str().to_string()
+    }
+}
+
+impl From<&TextStr> for Arc<str> {
+    fn from(text: &TextStr) -> Self {
+        Arc::from(text.as_str())
+    }
+}
+
+impl From<&TextStr> for Box<str> {
+    fn from(text: &TextStr) -> Self {
+        Box::from(text.as_str())
+    }
+}
+
+// A Cow of TextStr borrows a TextStr or owns a Text.
+impl From<Text> for Cow<'_, TextStr> {
+    fn from(text: Text) -> Self {
+        Cow::Owned(text)
+    }
+}
+
+impl<'a> From<&'a Text> for Cow<'a, TextStr> {
+    fn from(text: &'a Text) -> Self {
+        Cow::Borrowed(text)
+    }
+}
+
+impl<'a> From<&'a TextStr> for Cow<'a, TextStr> {
+    fn from(text: &'a TextStr) -> Self {
+        Cow::Borrowed(text)
+    }
+}
+
+// Addition operator for concatenation: any kind of string can be added to a
+// Text, a &Text or a &TextStr, and gives a new Text.
+macro_rules! add_to_text {
+    ($($text:ty),*) => {$(
+        impl<T: AsRef<str> + ?Sized> Add<&T> for $text {
+            type Output = Text;
+
+            fn add(self, rhs: &T) -> Text {
+                let (left, right) = (AsRef::<str>::as_ref(&self), rhs.as_ref());
+                let mut s = String::with_capacity(left.len() + right.len());
+                s.push_str(left);
+                s.push_str(right);
+                Text::from(s)
+            }
+        }
+    )*};
+}
+
+add_to_text!(Text, &Text, &TextStr);
 
 impl Add<&Text> for &str {
     type Output = Text;
 
     fn add(self, rhs: &Text) -> Text {
-        let mut s = String::with_capacity(self.len() + rhs.len());
-        s.push_str(self);
-        s.push_str(rhs.as_str());
-        Text::new(s)
+        Text::from(self) + rhs
     }
+}
+
+impl Add<&TextStr> for &str {
+    type Output = Text;
+
+    fn add(self, rhs: &TextStr) -> Text {
+        Text::from(self) + rhs
+    }
+}
+
+impl<T: AsRef<str> + ?Sized> AddAssign<&T> for Text {
+    fn add_assign(&mut self, rhs: &T) {
+        *self = &*self + rhs;
+    }
+}
+
+/// Makes a `Text` from a format string, as `format!` makes a `String`.
+///
+/// # Examples
+/// ```
+/// use phoenix_cmc::format_text;
+///
+/// let name = "World";
+/// assert_eq!(format_text!("Hello, {name}!"), "HELLO, WORLD!");
+/// ```
+#[macro_export]
+macro_rules! format_text {
+    ($($arg:tt)*) => {
+        $crate::text::Text::from(format!($($arg)*))
+    };
 }
 
 // Fold the case of a string by the Unicode rules, as Text does to compare.
@@ -588,8 +786,20 @@ impl TextStr {
         unsafe { &*(s as *const str as *const TextStr) }
     }
 
+    /// Borrow a string constant as a `TextStr`, where a constant is wanted:
+    /// `const DEFAULT: &TextStr = TextStr::from_static("default");`
+    pub const fn from_static(s: &'static str) -> &'static TextStr {
+        // SAFETY: as for new().
+        unsafe { &*(s as *const str as *const TextStr) }
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+
+    /// Makes a `Text` of this text.
+    pub fn to_text(&self) -> Text {
+        Text::new(&self.0)
     }
 
     // The same case-insensitive view of the string which Text holds.
@@ -987,6 +1197,30 @@ impl AsRef<str> for TextStr {
     }
 }
 
+impl AsRef<[u8]> for TextStr {
+    fn as_ref(&self) -> &[u8] {
+        self.0.as_bytes()
+    }
+}
+
+impl AsRef<OsStr> for TextStr {
+    fn as_ref(&self) -> &OsStr {
+        self.0.as_ref()
+    }
+}
+
+impl AsRef<Path> for TextStr {
+    fn as_ref(&self) -> &Path {
+        self.0.as_ref()
+    }
+}
+
+impl Default for &TextStr {
+    fn default() -> Self {
+        TextStr::from_static("")
+    }
+}
+
 impl AsRef<TextStr> for TextStr {
     fn as_ref(&self) -> &TextStr {
         self
@@ -1037,55 +1271,6 @@ impl Ord for TextStr {
 impl Hash for TextStr {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.unicase().hash(state);
-    }
-}
-
-// TextStr == str
-impl PartialEq<str> for TextStr {
-    fn eq(&self, other: &str) -> bool {
-        self.unicase() == UniCase::new(other)
-    }
-}
-
-// str == TextStr
-impl PartialEq<TextStr> for str {
-    fn eq(&self, other: &TextStr) -> bool {
-        UniCase::new(self) == other.unicase()
-    }
-}
-
-// TextStr == &str
-impl PartialEq<&str> for TextStr {
-    fn eq(&self, other: &&str) -> bool {
-        self.unicase() == UniCase::new(*other)
-    }
-}
-
-// TextStr == Text
-impl PartialEq<Text> for TextStr {
-    fn eq(&self, other: &Text) -> bool {
-        self.unicase() == other.0
-    }
-}
-
-// Text == TextStr
-impl PartialEq<TextStr> for Text {
-    fn eq(&self, other: &TextStr) -> bool {
-        self.0 == other.unicase()
-    }
-}
-
-// Text == str
-impl PartialEq<str> for Text {
-    fn eq(&self, other: &str) -> bool {
-        self.0 == UniCase::new(other)
-    }
-}
-
-// str == Text
-impl PartialEq<Text> for str {
-    fn eq(&self, other: &Text) -> bool {
-        UniCase::new(self) == other.0
     }
 }
 
@@ -1553,6 +1738,142 @@ mod tests {
 
         assert!("Hello World".as_text().starts_with("HELLO"));
         assert!("Hello".as_text() == "HELLO".as_text());
+    }
+
+    #[test]
+    fn test_compare_with_every_kind_of_string() {
+        let text = Text::new("Hello");
+        let part = TextStr::new("Hello");
+        let (string, boxed, shared) = (String::from("HELLO"), Box::<str>::from("HELLO"), Arc::<str>::from("HELLO"));
+        let cow = Cow::Borrowed("HELLO");
+
+        // Equality, either way round.
+        assert!(text == "HELLO" && "HELLO" == text);
+        assert!(text == *"HELLO" && *"HELLO" == text);
+        assert!(text == string && string == text);
+        assert!(text == boxed && boxed == text);
+        assert!(text == shared && shared == text);
+        assert!(text == cow && cow == text);
+        assert!(text == *part && *part == text);
+        assert!(text == part && part == text);
+        assert!(*part == "HELLO" && "HELLO" == *part);
+        assert!(*part == *"HELLO" && *"HELLO" == *part);
+        assert!(*part == string && string == *part);
+        assert!(*part == boxed && boxed == *part);
+        assert!(*part == shared && shared == *part);
+        assert!(*part == cow && cow == *part);
+        assert!(part == string && string == part);
+        assert!(text != "Help" && *part != "Help");
+
+        // Order ignores case too.
+        assert!(text < "help");
+        assert!(text < "HELP");
+        assert!(text > "HELL");
+        assert!(text >= "hello");
+        assert!(text <= "HELLO");
+        assert!("apple" < text);
+        assert!("ZEBRA" > text);
+        assert!(text < string.clone() + "!");
+        assert!(*part < *"ZEBRA");
+        assert!(*part > "apple");
+        assert_eq!(text.partial_cmp("hello"), Some(Ordering::Equal));
+
+        // In a list.
+        assert!(vec![Text::new("a"), Text::new("B")] == vec!["A", "b"]);
+        let mut names = vec![Text::new("bob"), Text::new("Alice"), Text::new("CAROL")];
+        names.sort();
+        assert!(names == ["alice", "BOB", "carol"]);
+        assert!(names.iter().any(|name| name == "Bob"));
+    }
+
+    #[test]
+    fn test_build_a_text() {
+        // From any kind of string.
+        let string = String::from("Hello");
+        assert!(Text::from(&string).eq_exact("Hello"));
+        assert!(Text::from(Box::<str>::from("Hello")).eq_exact("Hello"));
+        assert!(Text::from(Cow::Borrowed("Hello")).eq_exact("Hello"));
+        assert!(Text::from(&Text::new("Hello")).eq_exact("Hello"));
+        assert!(Text::from(TextStr::new("Hello")).eq_exact("Hello"));
+        assert!(Text::from('H').eq_exact("H"));
+        assert!(Text::from('\u{e9}').eq_exact("\u{e9}"));
+        assert!("Hello".parse::<Text>().unwrap().eq_exact("Hello"));
+        assert!(TextStr::new("Hello").to_text().eq_exact("Hello"));
+
+        // Collected.
+        assert!("Hello".chars().collect::<Text>().eq_exact("Hello"));
+        assert!(['H', 'i'].iter().collect::<Text>().eq_exact("Hi"));
+        assert!(["Hel", "lo"].into_iter().collect::<Text>().eq_exact("Hello"));
+        assert!(vec![String::from("Hel"), String::from("lo")].into_iter().collect::<Text>().eq_exact("Hello"));
+        assert!([Text::new("Hel"), Text::new("lo")].iter().collect::<Text>().eq_exact("Hello"));
+        assert!(Text::new("a,b,c").split(',').collect::<Text>().eq_exact("abc"));
+
+        // Joined.
+        assert!(Text::join(["a", "b", "c"], ", ").eq_exact("a, b, c"));
+        assert!(Text::join(&[Text::new("a"), Text::new("b")], "-").eq_exact("a-b"));
+        assert!(Text::join(Text::new("a b  c").split_whitespace(), "+").eq_exact("a+b+c"));
+        assert!(Text::join(Vec::<String>::new(), ", ").is_empty());
+
+        // Formatted.
+        let name = "World";
+        assert!(format_text!("Hello, {name}!").eq_exact("Hello, World!"));
+    }
+
+    #[test]
+    fn test_add() {
+        let (hello, world) = (Text::new("Hello"), Text::new("World"));
+
+        assert!((&hello + &world).eq_exact("HelloWorld"));
+        assert!((&hello + ", ").eq_exact("Hello, "));
+        assert!((&hello + &String::from("!")).eq_exact("Hello!"));
+        assert!((&hello + &world[..1]).eq_exact("HelloW"));
+        assert!(("Oh, " + &hello).eq_exact("Oh, Hello"));
+        assert!(("Oh, " + &hello[..4]).eq_exact("Oh, Hell"));
+        assert!((&hello[..3] + "p").eq_exact("Help"));
+        assert!((hello.clone() + " " + &world + "!").eq_exact("Hello World!"));
+
+        let mut text = hello.clone();
+        text += ", ";
+        text += &world;
+        assert!(text.eq_exact("Hello, World"));
+        assert!(hello.eq_exact("Hello")); // the clone was not changed
+    }
+
+    #[test]
+    fn test_convert_from_text() {
+        let text = Text::new("Hello");
+
+        assert_eq!(String::from(&text), "Hello");
+        assert_eq!(String::from(&text[..4]), "Hell");
+        assert_eq!(&*Box::<str>::from(text.clone()), "Hello");
+        assert_eq!(&*Box::<str>::from(&text[1..]), "ello");
+        assert_eq!(&*Arc::<str>::from(&text[1..]), "ello");
+        assert!(matches!(Cow::<str>::from(&text), Cow::Borrowed("Hello")));
+        assert!(matches!(Cow::<str>::from(&text[..1]), Cow::Borrowed("H")));
+        assert!(matches!(Cow::<str>::from(text.clone()), Cow::Owned(_)));
+
+        // A Cow of TextStr borrows a TextStr or owns a Text.
+        let borrowed: Cow<TextStr> = Cow::from(&text);
+        let owned: Cow<TextStr> = Cow::from(text.clone());
+        assert!(matches!(borrowed, Cow::Borrowed(_)) && matches!(owned, Cow::Owned(_)));
+        assert!(*borrowed == "HELLO" && *owned == "HELLO");
+        assert!(borrowed.into_owned().eq_exact("Hello"));
+
+        // As a path or a file name.
+        assert_eq!(Path::new(&text), Path::new("Hello"));
+        assert_eq!(Path::new(&text[..4]).file_name(), Some(OsStr::new("Hell")));
+    }
+
+    #[test]
+    fn test_constants() {
+        const DEFAULT: &TextStr = TextStr::from_static("default");
+        static KEYWORDS: [&TextStr; 2] = [TextStr::from_static("me"), TextStr::from_static("A")];
+
+        assert!(Text::new("DEFAULT") == DEFAULT);
+        assert!(KEYWORDS.contains(&TextStr::new("ME")));
+        assert!(KEYWORDS.contains(&&*Text::new("a")));
+        assert!(<&TextStr>::default().is_empty());
+        assert!(Text::default().is_empty());
     }
 
     #[test]
