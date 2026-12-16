@@ -945,7 +945,7 @@ impl Session {
             return;
         }
 
-        if self.user().is_none_or(|user| !user.password().is_empty()) {
+        if self.user().is_none_or(|user| user.password().is_some_and(|password| !password.is_empty())) {
             // Warn if echo can't be turned off.
             if telnet.echo_option() == 0 {
                 telnet.output("\n\x07Sorry, password probably WILL echo.\n\n");
@@ -977,7 +977,7 @@ impl Session {
         }
 
         // Check against encrypted password.
-        if !self.user().is_some_and(|user| verify_password(line, &user.password())) {
+        if !self.user().is_some_and(|user| verify_password(line, &user.password().unwrap_or_default())) {
             telnet.output("Login incorrect.\n");
             let attempts = self.increment_attempts();
             if attempts >= Self::MAX_LOGIN_ATTEMPTS {
@@ -1074,7 +1074,7 @@ impl Session {
         trim(&mut line);
         if line.is_empty() {
             // blank line
-            let reserved = user.reserved().first().cloned();
+            let reserved = user.reserved().front().cloned();
             if let Some(reserved) = reserved {
                 self.set_name(reserved);
             } else {
@@ -1115,8 +1115,11 @@ impl Session {
         if !self.check_name_availability(&self.name_only(), true, false) {
             return;
         }
-        if line.is_empty() && !user.blurb().is_empty() {
-            line = user.blurb().to_string();
+        if line.is_empty()
+            && let Some(blurb) = user.blurb()
+            && !blurb.is_empty()
+        {
+            line = blurb.to_string();
         }
         self.do_blurb(&line, true);
 

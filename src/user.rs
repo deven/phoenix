@@ -7,6 +7,7 @@
 // SPDX-License-Identifier: MIT
 //
 
+use crate::atomic::{AtomicOrdSet, AtomicText, AtomicTextOption, AtomicVector};
 use crate::session::Session;
 use crate::string::{atoi, from_latin1, isspace, latin1};
 use crate::text::Text;
@@ -14,16 +15,16 @@ use crate::timestamp::Timestamp;
 use argon2::Argon2;
 use argon2::password_hash::rand_core::OsRng;
 use argon2::password_hash::{self, PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
-use crossbeam_utils::atomic::AtomicCell;
-use parking_lot::Mutex;
+use im::Vector;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
+use std::sync::atomic::{AtomicI32, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock};
 
 // The users in the system.
 pub static USER_MANAGER: LazyLock<UserManager> = LazyLock::new(UserManager::new);
 
-static USER_COUNTER: AtomicCell<usize> = AtomicCell::new(1); // Next user ID.
+static USER_COUNTER: AtomicUsize = AtomicUsize::new(1); // Next user ID.
 
 // User handle.  (This is cheap to clone; all clones refer to the same user.)
 #[derive(Clone, Debug)]
@@ -32,13 +33,13 @@ pub struct User(pub Arc<UserInner>);
 // Data about a particular user.
 #[derive(Debug)]
 pub struct UserInner {
-    pub id: usize,                     // user ID, unique while the server runs
-    pub sessions: Mutex<Vec<Session>>, // sessions for this user
-    pub user: Text,                    // account name
-    pub password: Mutex<String>,       // password for this account
-    pub reserved: Mutex<Vec<Text>>,    // reserved user names (pseudos)
-    pub blurb: Mutex<Text>,            // default blurb
-    pub priv_level: AtomicCell<i32>,   // privilege level
+    pub id: usize,                       // user ID, unique while the server runs
+    pub sessions: AtomicOrdSet<Session>, // sessions for this user
+    pub username: AtomicText,            // account name
+    pub password: AtomicTextOption,      // password for this account
+    pub reserved: AtomicVector<Text>,    // reserved user names (pseudos)
+    pub blurb: AtomicTextOption,         // default blurb
+    pub priv_level: AtomicI32,           // privilege level
 }
 
 // Users are compared, ordered and hashed by ID.
@@ -71,15 +72,15 @@ impl std::hash::Hash for User {
 impl User {
     // constructor
     pub fn new(login: &str, pass: Option<&str>, names: Option<&str>, bl: Option<&str>, p: i32) -> Self {
-        let id = USER_COUNTER.fetch_add(1);
+        let id = USER_COUNTER.fetch_add(1, Ordering::Relaxed);
         let user = User(Arc::new(UserInner {
             id,
-            sessions: Mutex::new(Vec::new()),
-            user: Text::new(login),
-            password: Mutex::new(pass.unwrap_or_default().to_string()),
-            reserved: Mutex::new(Vec::new()),
-            blurb: Mutex::new(Text::new(bl.unwrap_or_default())),
-            priv_level: AtomicCell::new(p),
+            sessions: AtomicOrdSet::empty(),
+            username: AtomicText::new(Text::new(login)),
+            password: AtomicTextOption::new(pass.map(Text::new)),
+            reserved: AtomicVector::empty(),
+            blurb: AtomicTextOption::new(bl.map(Text::new)),
+            priv_level: AtomicI32::new(p),
         }));
         user.set_reserved(names);
         user
@@ -90,73 +91,79 @@ impl User {
     }
 
     pub fn set_reserved(&self, names: Option<&str>) {
-        let mut reserved = self.0.reserved.lock();
-        reserved.clear();
+        let mut reserved = Vector::new();
         if let Some(names) = names {
             for name in names.split(',') {
                 // Add a reserved name (trimmed), unless it's empty.
                 let name = name.trim_matches(isspace);
                 if !name.is_empty() {
-                    reserved.push(Text::new(name));
+                    reserved.push_back(Text::new(name));
                 }
             }
         }
+        self.0.reserved.set(reserved);
     }
 
     pub fn add_session(&self, session: Session) {
-        self.0.sessions.lock().push(session);
+        let mut sessions = self.0.sessions.snapshot();
+        sessions.insert(session);
+        self.0.sessions.set(sessions);
     }
 
     pub fn remove_session(&self, session: &Session) {
-        self.0.sessions.lock().retain(|s| s != session);
+        let mut sessions = self.0.sessions.snapshot();
+        sessions.remove(session);
+        self.0.sessions.set(sessions);
     }
 
-    pub fn password(&self) -> String {
-        self.0.password.lock().clone()
+    // Get the password, which may be an empty one.
+    pub fn password(&self) -> Option<Text> {
+        self.0.password.snapshot()
     }
 
-    pub fn set_password(&self, value: impl Into<String>) {
-        *self.0.password.lock() = value.into();
+    pub fn set_password(&self, value: Option<Text>) {
+        self.0.password.set(value);
     }
 
-    pub fn sessions(&self) -> Vec<Session> {
-        self.0.sessions.lock().clone()
+    pub fn sessions(&self) -> im::OrdSet<Session> {
+        self.0.sessions.snapshot()
     }
 
     pub fn username(&self) -> Text {
-        self.0.user.clone()
+        self.0.username.snapshot()
     }
 
-    pub fn reserved(&self) -> Vec<Text> {
-        self.0.reserved.lock().clone()
+    pub fn reserved(&self) -> im::Vector<Text> {
+        self.0.reserved.snapshot()
     }
 
-    // Get the default blurb, which is empty if there is none.
-    pub fn blurb(&self) -> Text {
-        self.0.blurb.lock().clone()
+    // Get the default blurb, if there is one.
+    pub fn blurb(&self) -> Option<Text> {
+        self.0.blurb.snapshot()
     }
 
-    pub fn set_blurb(&self, value: impl Into<Text>) {
-        *self.0.blurb.lock() = value.into();
+    pub fn set_blurb(&self, value: Option<Text>) {
+        self.0.blurb.set(value);
     }
 
     pub fn priv_level(&self) -> i32 {
-        self.0.priv_level.load()
+        self.0.priv_level.load(Ordering::Relaxed)
     }
 
     pub fn set_priv_level(&self, value: i32) {
-        self.0.priv_level.store(value);
+        self.0.priv_level.store(value, Ordering::Relaxed);
     }
 
     // Check if the user has been removed from the password file.
     pub fn removed(&self) -> bool {
         USER_MANAGER.update_all(); // Update user accounts.
-        !USER_MANAGER.0.users.lock().contains(self)
+        !USER_MANAGER.0.users.snapshot().contains(self)
     }
 
     // Find the reserved name (if any) of this user which matches the given name.
     pub fn find_reserved(&self, name: &str) -> Option<Text> {
-        self.0.reserved.lock().iter().find(|reserved| **reserved == name).cloned()
+        let reserved = self.0.reserved.snapshot();
+        reserved.iter().find(|reserved| **reserved == name).cloned()
     }
 }
 
@@ -167,18 +174,19 @@ pub struct UserManager(pub Arc<UserManagerInner>);
 
 #[derive(Debug)]
 pub struct UserManagerInner {
-    pub users: Mutex<Vec<User>>,      // List of users in system.
-    pub removed: Mutex<Vec<User>>,    // Users removed from password file.
-    pub last_update: AtomicCell<i64>, // When the password file read last was modified.
+    pub users: AtomicVector<User>,   // List of users in system.
+    pub removed: AtomicVector<User>, // Users removed from password file.
+    pub last_update: AtomicI64,      // When the password file read last was modified.
 }
 
 impl UserManager {
     pub fn new() -> Self {
-        UserManager(Arc::new(UserManagerInner { users: Mutex::new(Vec::new()), removed: Mutex::new(Vec::new()), last_update: AtomicCell::new(0) }))
+        UserManager(Arc::new(UserManagerInner { users: AtomicVector::empty(), removed: AtomicVector::empty(), last_update: AtomicI64::new(0) }))
     }
 
     pub fn get_user(&self, login: &str) -> Option<User> {
-        self.0.users.lock().iter().find(|u| u.0.user == login).cloned()
+        let users = self.0.users.snapshot();
+        users.iter().find(|u| u.username() == login).cloned()
     }
 
     pub fn update(&self, login: &str, pass: Option<&str>, names: Option<&str>, defblurb: Option<&str>, p: i32) -> User {
@@ -186,17 +194,23 @@ impl UserManager {
             // Reuse the user object if the user was removed from the password
             // file and then restored, so existing sessions still refer to the
             // same user.
-            let mut removed = self.0.removed.lock();
-            let u = match removed.iter().position(|u| u.0.user == login) {
-                Some(pos) => removed.remove(pos),
+            let mut removed = self.0.removed.snapshot();
+            let u = match removed.iter().position(|u| u.username() == login) {
+                Some(pos) => {
+                    let u = removed.remove(pos);
+                    self.0.removed.set(removed);
+                    u
+                }
                 None => User::new(login, pass, names, defblurb, p),
             };
-            self.0.users.lock().push(u.clone());
+            let mut users = self.0.users.snapshot();
+            users.push_back(u.clone());
+            self.0.users.set(users);
             u
         });
-        u.set_password(pass.unwrap_or_default());
+        u.set_password(pass.map(Text::new));
         u.set_reserved(names);
-        u.set_blurb(defblurb.unwrap_or_default());
+        u.set_blurb(defblurb.map(Text::new));
         u.set_priv_level(p);
         u
     }
@@ -205,7 +219,7 @@ impl UserManager {
     pub fn update_all(&self) {
         // Skip update if password file is unchanged.
         let mtime = fs::metadata("passwd").map_or(0, |st| st.mtime());
-        if mtime != 0 && mtime == self.0.last_update.load() {
+        if mtime != 0 && mtime == self.0.last_update.load(Ordering::Relaxed) {
             return;
         }
 
@@ -231,21 +245,22 @@ impl UserManager {
             found.extend(self.get_user("guest"));
 
             // Remove any users no longer in the password file.
-            let gone: Vec<User> = self.0.users.lock().iter().filter(|u| !found.contains(u)).cloned().collect();
+            let (users, gone) = self.0.users.snapshot().into_iter().partition::<Vec<_>, _>(|u| found.contains(u));
+            let mut removed = self.0.removed.snapshot();
+            self.0.users.set(users.into_iter().collect());
             for g in gone {
-                self.0.users.lock().retain(|u| *u != g);
-
                 // Close any detached sessions, which could never be reattached.
                 // (Not immediately, since sessions may be in use by the caller.)
                 for s in g.sessions().iter().filter(|s| s.telnet().is_none()) {
                     s.removed_user_event();
                 }
-                self.0.removed.lock().push(g);
+                removed.push_back(g);
             }
+            self.0.removed.set(removed);
 
             // Save modification time, unless the file could still be modified
             // again within the same second.
-            self.0.last_update.store(if mtime < Timestamp::now().time() { mtime } else { 0 });
+            self.0.last_update.store(if mtime < Timestamp::now().time() { mtime } else { 0 }, Ordering::Relaxed);
         }
 
         // Create the "guest" account.
@@ -257,10 +272,10 @@ impl UserManager {
     pub fn find_reserved(&self, name: &str) -> Option<(Text, User)> {
         self.update_all(); // Update user accounts.
 
-        let users = self.0.users.lock().clone();
-        for u in users {
+        let users = self.0.users.snapshot();
+        for u in users.iter() {
             if let Some(reserved) = u.find_reserved(name) {
-                return Some((reserved, u));
+                return Some((reserved, u.clone()));
             }
         }
         None
