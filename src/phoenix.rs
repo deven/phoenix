@@ -11,6 +11,7 @@ use crate::VERSION;
 use crate::config::{Config, Options};
 use crate::error::PhoenixError;
 use crate::format_text;
+use crate::inherit::Inherited;
 use crate::logging::{close_log, open_log, report};
 use crate::server::{Server, is_port_busy};
 use crate::session::Session;
@@ -231,16 +232,19 @@ pub fn run(server: &Server) -> Result<(), PhoenixError> {
 
 // main program
 pub fn main() {
+    // SAFETY: Nothing has been opened yet.
+    let inherited = unsafe { Inherited::take() };
+
     let options = Options::parse();
     let cron = options.cron;
-    if let Err(e) = Config::load(options).map_err(PhoenixError::from).and_then(|config| start(config, cron)) {
+    if let Err(e) = Config::load(options).map_err(PhoenixError::from).and_then(|config| start(config, inherited, cron)) {
         error(&e);
     }
 }
 
 // Start the server, in the background unless debugging, and run it.  If started by cron, do nothing if there is a server
 // running already.
-pub fn start(config: Config, cron: bool) -> Result<(), PhoenixError> {
+pub fn start(config: Config, mut inherited: Inherited, cron: bool) -> Result<(), PhoenixError> {
     let port = config.telnet_port;
     let debug = config.debug;
 
@@ -257,7 +261,14 @@ pub fn start(config: Config, cron: bool) -> Result<(), PhoenixError> {
 
     // Only one server can run on a port.  Binding to the port isn't enough to make sure of that, since there are cases where
     // the system lets two servers do so, e.g. while neither is listening yet.
-    let Some(_lock) = lock_server(&format!("phoenixd-{port}.lock"), !cron)? else { return Ok(()) };
+    let lock_file = format!("phoenixd-{port}.lock");
+    let lock = match inherited.lock(&lock_file) {
+        Some(lock) => lock,
+        None => match lock_server(&lock_file, !cron)? {
+            Some(lock) => lock,
+            None => return Ok(()),
+        },
+    };
 
     // The port can also be used by something which doesn't have this lock.  Don't wait for it if started by cron, or there
     // would be one more server waiting each time.
@@ -273,7 +284,7 @@ pub fn start(config: Config, cron: bool) -> Result<(), PhoenixError> {
     Session::ensure_discussion_a();
 
     // Open listening port.
-    let server = Server::new(config)?;
+    let server = Server::with_files(config, &mut inherited, Some(lock))?;
 
     // Fork subprocess and exit parent.
     if debug {

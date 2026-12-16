@@ -39,6 +39,7 @@ pub mod constants;
 pub mod discussion;
 pub mod editor;
 pub mod error;
+pub mod inherit;
 pub mod logging;
 pub mod login;
 pub mod makepw;

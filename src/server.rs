@@ -11,6 +11,7 @@ use crate::atomic::AtomicAbortHandleOption;
 use crate::config::Config;
 use crate::connection::{Connection, ConnectionMsg};
 use crate::discussion::Discussion;
+use crate::inherit::{Inherited, pass_on};
 use crate::logging::close_log;
 use crate::login::Login;
 use crate::phoenix::{SERVER_PATH, crash, duration, quit, system_uptime};
@@ -25,6 +26,7 @@ use socket2::{Domain, Socket, Type};
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt;
+use std::fs::File;
 use std::io::{self, ErrorKind};
 use std::net::SocketAddr;
 use std::os::unix::process::CommandExt;
@@ -115,7 +117,9 @@ pub struct Creation {
 #[derive(Debug)]
 pub struct ServerInner {
     pub config: Config,                                        // configuration of the server
-    pub listener: Mutex<Option<std::net::TcpListener>>,        // Listening socket (until the server runs).
+    pub listener: std::net::TcpListener,                       // Listening socket.
+    pub lock: Option<File>,                                    // Lock file, which is locked while this server runs.
+    pub stopping: AtomicBool,                                  // No more connections to be accepted?
     pub connections: Mutex<BTreeMap<usize, Connection>>,       // Open connections, by number.
     pub ready: Notify,                                         // Notified after an event is handled.
     pub tx: mpsc::UnboundedSender<ServerMsg>,                  // mailbox of the server
@@ -178,6 +182,17 @@ impl Server {
 
     // Create the server, listening on its port.
     pub fn new(config: Config) -> Result<Self, ServerError> {
+        Self::with_files(config, &mut Inherited::default(), None)
+    }
+
+    // Create the server, with the listening socket it inherited, if any, and its lock file.
+    pub fn with_files(config: Config, inherited: &mut Inherited, lock: Option<File>) -> Result<Self, ServerError> {
+        let addr = config.telnet_addr();
+        let listener = match inherited.listener(addr) {
+            Some(listener) => listener,
+            None => Self::listen(addr)?,
+        };
+
         // Mark server start with current time and system uptime if available.
         let server_start_time = Timestamp::now().time();
         let server_start_uptime = system_uptime();
@@ -187,7 +202,9 @@ impl Server {
 
         let (tx, rx) = mpsc::unbounded_channel();
         Ok(Server(Arc::new(ServerInner {
-            listener: Mutex::new(Some(Self::listen(config.telnet_addr())?)),
+            listener,
+            lock,
+            stopping: AtomicBool::new(false),
             config,
             connections: Mutex::new(BTreeMap::new()),
             ready: Notify::new(),
@@ -263,10 +280,11 @@ impl Server {
         self.0.connections.lock().len()
     }
 
-    // Close all connections, and stop listening.
+    // Close all connections, and accept no more.  (Clients which connect now have to wait for the next server, if any.)
     #[instrument(level = "debug", skip_all)]
     pub async fn close_all(&self) {
-        drop(self.0.listener.lock().take());
+        self.0.stopping.store(true, Ordering::Relaxed);
+        self.notify(); // (The server may be waiting for a connection.)
 
         let connections: Vec<Connection> = self.0.connections.lock().values().cloned().collect();
 
@@ -400,11 +418,11 @@ impl Server {
             discussion.spawn(); // Start the task of discussion A, which already exists.
         }
 
-        let listener = self.0.listener.lock().take();
-        let Some(listener) = listener else { crash(format_args!("Server::run(): not listening")) };
-        let listener = listener.set_nonblocking(true).and_then(|()| TcpListener::from_std(listener)).map_err(ServerError::Nonblocking)?;
-
         let Some(mut rx) = self.0.rx.lock().take() else { crash(format_args!("Server::run(): already running")) };
+
+        // (The socket stays open in the server too, to be passed on if it is restarted.)
+        let listener = self.0.listener.try_clone().map_err(ServerError::Nonblocking)?;
+        let listener = listener.set_nonblocking(true).and_then(|()| TcpListener::from_std(listener)).map_err(ServerError::Nonblocking)?;
 
         // Setup signal handlers.  (Signals with a handler which is never checked are effectively ignored.)
         let _sighup = handle_signal(SignalKind::hangup())?;
@@ -421,7 +439,7 @@ impl Server {
         loop {
             self.check_shutdown().await?;
             tokio::select! {
-                result = listener.accept(), if accept_at.is_none() => match result {
+                result = listener.accept(), if accept_at.is_none() && !self.0.stopping.load(Ordering::Relaxed) => match result {
                     // Accept pending telnet connection.
                     Ok((stream, _)) => {
                         accept_error = None;
@@ -586,9 +604,13 @@ impl Server {
         info!("Restarting server.");
         self.close_all().await; // (The log file will be closed by exec().)
 
-        // Restart server with the same options.
-        let args = self.config().restart_args(std::env::args_os().skip(1));
-        ServerError::Restart(Command::new(SERVER_PATH).args(args).exec())
+        // Restart server with the same options, listening socket and lock file.
+        let mut command = Command::new(SERVER_PATH);
+        command.args(self.config().restart_args(std::env::args_os().skip(1)));
+        match pass_on(&mut command, Some(&self.0.listener), self.0.lock.as_ref()) {
+            Ok(()) => ServerError::Restart(command.exec()),
+            Err(e) => ServerError::Restart(e),
+        }
     }
 }
 
