@@ -186,6 +186,11 @@ impl Discussion {
         self.0.idle_since.store(value);
     }
 
+    // Reset the idle-since timestamp to now.
+    pub fn reset_idle_since(&self) {
+        self.set_idle_since(Timestamp::now());
+    }
+
     pub fn enqueue_others(&self, out: Arc<dyn OutputObj>, sender: &Session) {
         for session in self.members() {
             if session != *sender {
