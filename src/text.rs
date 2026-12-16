@@ -658,6 +658,33 @@ impl fmt::Display for TextStr {
     }
 }
 
+/// Borrows a string as a `TextStr`.
+///
+/// A plain string is never converted to a `TextStr` by itself, so this is the
+/// short way to ask for it: to look up a string in a map keyed by `Text`, or
+/// to compare or search a string without regard to case.
+///
+/// # Examples
+/// ```
+/// use phoenix_cmc::text::{AsText, Text};
+/// use std::collections::HashMap;
+///
+/// let mut map = HashMap::new();
+/// map.insert(Text::new("Alice"), 42);
+///
+/// assert_eq!(map.get("ALICE".as_text()), Some(&42));
+/// assert!("Hello World".as_text().contains("WORLD"));
+/// ```
+pub trait AsText {
+    fn as_text(&self) -> &TextStr;
+}
+
+impl AsText for str {
+    fn as_text(&self) -> &TextStr {
+        TextStr::new(self)
+    }
+}
+
 // A slice of a TextStr is a TextStr.
 impl<I: SliceIndex<str, Output = str>> Index<I> for TextStr {
     type Output = TextStr;
@@ -1096,6 +1123,21 @@ mod tests {
     fn test_debug_format() {
         assert_eq!(format!("{:?}", Text::new("Hello \"World\"")), r#""Hello \"World\"""#);
         assert_eq!(format!("{:?}", TextStr::new("Hello")), r#""Hello""#);
+    }
+
+    #[test]
+    fn test_as_text() {
+        let mut map = HashMap::new();
+        map.insert(Text::new("Alice"), 42);
+
+        // A string literal, a String and a Text all have as_text().
+        assert_eq!(map.get("ALICE".as_text()), Some(&42));
+        assert_eq!(map.get(String::from("alice").as_text()), Some(&42));
+        assert_eq!(map.get(Text::new("aLiCe").as_text()), Some(&42));
+        assert_eq!(map.get("bob".as_text()), None);
+
+        assert!("Hello World".as_text().starts_with("HELLO"));
+        assert!("Hello".as_text() == "HELLO".as_text());
     }
 
     #[test]
