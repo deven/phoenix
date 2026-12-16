@@ -51,26 +51,26 @@ pub struct Sendlist {
 }
 
 impl Sendlist {
-    pub fn new(session: &Session, sendlist: &str, multi: bool, do_sessions: bool, do_discussions: bool) -> Self {
-        let mut this = Sendlist::default();
-        this.set(session, sendlist, multi, do_sessions, do_discussions);
-        this
+    pub fn new(sender: &Session, typed: &str, multi: bool, do_sessions: bool, do_discussions: bool) -> Self {
+        let mut sendlist = Sendlist::default();
+        sendlist.set(sender, typed, multi, do_sessions, do_discussions);
+        sendlist
     }
 
-    pub fn set(&mut self, sender: &Session, sendlist: &str, multi: bool, do_sessions: bool, do_discussions: bool) -> &mut Self {
+    pub fn set(&mut self, sender: &Session, typed: &str, multi: bool, do_sessions: bool, do_discussions: bool) -> &mut Self {
         let mut nonmatches: Vec<Text> = Vec::new();
 
-        if self.typed == sendlist {
+        if self.typed == typed {
             return self; // Return if sendlist unchanged.
         }
 
         self.errors.clear(); // Otherwise, reinitialize.
-        self.typed = sendlist.to_string();
+        self.typed = typed.to_string();
         self.sessions.clear();
         self.discussions.clear();
 
         // Loop for each sendlist component.
-        for start in sendlist.split(SEPARATOR) {
+        for start in typed.split(SEPARATOR) {
             // Ignore whitespace around names, and skip empty names.
             let start = start.trim_matches(isspace);
             if start.is_empty() {
