@@ -8,6 +8,7 @@
 //
 
 use crate::atomic::{AtomicOrdSet, AtomicText, AtomicTextOption, AtomicVector};
+use crate::phoenix::warn;
 use crate::session::{Session, SessionMsg};
 use crate::string::{atoi, from_latin1, isspace, latin1};
 use crate::text::Text;
@@ -20,6 +21,7 @@ use parking_lot::Mutex;
 use std::error::Error;
 use std::fmt;
 use std::fs;
+use std::io::{self, ErrorKind};
 use std::os::unix::fs::MetadataExt;
 use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock};
@@ -196,6 +198,7 @@ pub struct UserManagerObj {
     manager: UserManager,                        // handle of the user manager
     rx: mpsc::UnboundedReceiver<UserManagerMsg>, // mailbox of the user manager
     last_update: i64,                            // when the password file read last was modified
+    error: Option<ErrorKind>,                    // error from reading the password file last, if any
 }
 
 impl UserManager {
@@ -208,7 +211,7 @@ impl UserManager {
     pub fn spawn(&self) {
         let rx = self.0.rx.lock().take();
         if let Some(rx) = rx {
-            tokio::spawn(UserManagerObj { manager: self.clone(), rx, last_update: 0 }.run());
+            tokio::spawn(UserManagerObj { manager: self.clone(), rx, last_update: 0, error: None }.run());
         }
     }
 
@@ -285,7 +288,23 @@ impl UserManagerObj {
             let mtime = fs::metadata("passwd").map_or(0, |st| st.mtime());
             if mtime != 0 && mtime == last_update { None } else { Some((mtime, fs::read("passwd"))) }
         });
-        let Ok(Some((mtime, pw))) = file.await else { return };
+        let (mtime, pw) = match file.await {
+            Ok(Some(file)) => file,
+            Ok(None) => {
+                self.error = None;
+                return;
+            }
+            Err(_) => return,
+        };
+
+        // Report an error, once until it is gone or changes.  (All accounts stay as they are.)
+        let error = pw.as_ref().err().map(io::Error::kind);
+        if let Err(e) = &pw
+            && error != self.error
+        {
+            warn(e, format_args!("UserManager::update_all(): passwd"));
+        }
+        self.error = error;
 
         if let Ok(pw) = pw {
             let mut found = Vec::new(); // Users found in password file.
