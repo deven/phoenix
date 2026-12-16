@@ -609,7 +609,7 @@ impl Session {
         log!("Transfer: {who} from fd {old_fd} to fd {new_fd}.");
         old.output("*** This session has been transferred to a new connection. ***\n");
         old.close(true);
-        self.enqueue_others(TransferNotify::new(self.name(), 0));
+        self.enqueue_others(TransferNotify::new(self.name()));
         self.0.pending.attach(Some(t));
         self.output("*** End of reviewed output. ***\n");
         self.enqueue_output();
@@ -623,7 +623,7 @@ impl Session {
         let who = self.name_user();
         let fd = t.fd();
         log!("Attach: {who} on fd {fd}.");
-        self.enqueue_others(AttachNotify::new(self.name(), 0));
+        self.enqueue_others(AttachNotify::new(self.name()));
         self.0.pending.attach(Some(t));
         self.output("*** End of reviewed output. ***\n");
         self.enqueue_output();
@@ -643,7 +643,7 @@ impl Session {
                 } else {
                     log!("Detach: {who} on fd {fd}. (accidental)");
                 }
-                self.enqueue_others(DetachNotify::new(self.name(), intentional, 0));
+                self.enqueue_others(DetachNotify::new(self.name(), intentional));
                 self.set_telnet(None);
             }
         } else {
@@ -761,14 +761,15 @@ impl Session {
     }
 
     // Enqueue output buffer and object.
-    pub fn enqueue(&self, out: impl Into<Output>) {
+    pub fn enqueue(&self, out: impl Into<Arc<Output>>) {
+        let out = out.into();
         self.enqueue_output();
-        self.0.pending.enqueue(self.telnet().as_ref(), out.into());
+        self.0.pending.enqueue(self.telnet().as_ref(), out);
     }
 
     // Enqueue output to others.
-    pub fn enqueue_others(&self, out: impl Into<Output>) {
-        let out: Output = out.into();
+    pub fn enqueue_others(&self, out: impl Into<Arc<Output>>) {
+        let out: Arc<Output> = out.into();
         for session in Self::sessions() {
             if session != *self {
                 session.enqueue(out.clone());
@@ -1318,7 +1319,7 @@ impl Session {
         } else {
             log!("Exit: {who}, detached.");
         }
-        self.enqueue_others(ExitNotify::new(self.name(), 0));
+        self.enqueue_others(ExitNotify::new(self.name()));
     }
 
     // Print time value, long format.
@@ -2557,7 +2558,7 @@ impl Session {
         }
         self.output("You are now \"here\".\n");
         self.set_away(AwayState::Here);
-        self.enqueue_others(HereNotify::new(self.name(), 0));
+        self.enqueue_others(HereNotify::new(self.name()));
     }
 
     // Do /away command.
@@ -2569,7 +2570,7 @@ impl Session {
         }
         self.output("You are now \"away\".\n");
         self.set_away(AwayState::Away);
-        self.enqueue_others(AwayNotify::new(self.name(), 0));
+        self.enqueue_others(AwayNotify::new(self.name()));
     }
 
     // Do /busy command.
@@ -2581,7 +2582,7 @@ impl Session {
         }
         self.output("You are now \"busy\".\n");
         self.set_away(AwayState::Busy);
-        self.enqueue_others(BusyNotify::new(self.name(), 0));
+        self.enqueue_others(BusyNotify::new(self.name()));
     }
 
     // Do /gone command.
@@ -2593,7 +2594,7 @@ impl Session {
         }
         self.output("You are now \"gone\".\n");
         self.set_away(AwayState::Gone);
-        self.enqueue_others(GoneNotify::new(self.name(), 0));
+        self.enqueue_others(GoneNotify::new(self.name()));
     }
 
     // Do /unidle idle time reset.
@@ -2653,7 +2654,7 @@ impl Session {
         let mut discussions = DISCUSSIONS.snapshot();
         discussions.push_back(discussion.clone());
         DISCUSSIONS.set(discussions);
-        self.enqueue_others(CreateNotify::new(discussion.clone(), 0));
+        self.enqueue_others(CreateNotify::new(discussion.clone()));
         let disc = &discussion.name();
         let title = &discussion.title();
         self.output(&format!("You have created discussion {disc}, \"{title}\".\n"));
@@ -2861,7 +2862,7 @@ impl Session {
             }
             _ => {}
         }
-        self.enqueue_others(RenameNotify::new(&self.name_only(), args, 0));
+        self.enqueue_others(RenameNotify::new(&self.name_only(), args));
         self.output(&format!("You have changed your name to \"{args}\".\n"));
         self.set_name_and_blurb(args, self.blurb());
     }
@@ -3542,10 +3543,11 @@ Type "/help <command>" for more information about a particular command.
             self.output(&departed);
         }
 
-        let last_message = Message::new(OutputType::PrivateMessage, self.name(), Arc::new(sendlist.clone()), msg);
+        let last_message = Message::new(MessageType::Private, self.name(), Arc::new(sendlist.clone()), msg);
         self.set_last_message(Some(last_message.clone()));
+        let out: Arc<Output> = last_message.into();
         for session in recipients {
-            session.enqueue(last_message.clone());
+            session.enqueue(out.clone());
         }
     }
 }

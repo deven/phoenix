@@ -292,8 +292,8 @@ impl Discussion {
         self.0.members.set(members);
     }
 
-    pub fn enqueue_others(&self, out: impl Into<Output>, sender: &Session) {
-        let out: Output = out.into();
+    pub fn enqueue_others(&self, out: impl Into<Arc<Output>>, sender: &Session) {
+        let out: Arc<Output> = out.into();
         for session in self.members() {
             if session != *sender {
                 session.enqueue(out.clone());
@@ -307,7 +307,7 @@ impl Discussion {
         if self.is_creator(session) || self.is_moderator(session) {
             Session::remove_discussion(self);
             self.set_destroyed(true);
-            session.enqueue_others(DestroyNotify::new(self, session, 0));
+            session.enqueue_others(DestroyNotify::new(self, session));
             session.output(&format!("You have destroyed discussion {disc}.\n"));
         } else {
             session.output(&format!("You are not a moderator of discussion {disc}.\n"));
@@ -320,7 +320,7 @@ impl Discussion {
         if self.is_member(session) {
             session.output(&format!("You are already a member of discussion {disc}.\n"));
         } else if self.is_permitted(session) {
-            self.enqueue_others(JoinNotify::new(self, session, 0), session);
+            self.enqueue_others(JoinNotify::new(self, session), session);
             self.add_member(session.clone());
             session.output(&format!("You are now a member of discussion {disc}.\n"));
         } else {
@@ -334,7 +334,7 @@ impl Discussion {
         if self.is_member(session) {
             self.remove_member(session);
             if session.signed_on() {
-                self.enqueue_others(QuitNotify::new(self, session, 0), session);
+                self.enqueue_others(QuitNotify::new(self, session), session);
                 session.output(&format!("You are no longer a member of discussion {disc}.\n"));
             }
         } else {
@@ -361,7 +361,7 @@ impl Discussion {
                         session.output(&format!("Discussion {disc} is already public.\n"));
                     } else {
                         self.set_public(true);
-                        session.enqueue_others(PublicNotify::new(self, session, 0));
+                        session.enqueue_others(PublicNotify::new(self, session));
                         session.output(&format!("You have made discussion {disc} public.\n"));
                     }
                 } else {
@@ -372,25 +372,25 @@ impl Discussion {
                         if self.is_public() {
                             if self.is_denied(&s) {
                                 self.remove_denied(&s);
-                                s.enqueue(PermitNotify::new(self, session, true, 0));
+                                s.enqueue(PermitNotify::new(self, session, true));
                                 session.output(&format!("You have repermitted {name} to discussion {disc}.\n"));
                             } else if self.is_allowed(&s) {
                                 session.output(&format!("{name} is already explicitly permitted to public discussion {disc}.\n"));
                             } else {
                                 self.add_allowed(s_name);
-                                s.enqueue(PermitNotify::new(self, session, false, 0));
+                                s.enqueue(PermitNotify::new(self, session, false));
                                 session.output(&format!("You have explicitly permitted {name} to public discussion {disc}.\n"));
                             }
                         } else if self.is_denied(&s) {
                             self.remove_denied(&s);
                             self.add_allowed(s_name);
-                            s.enqueue(PermitNotify::new(self, session, true, 0));
+                            s.enqueue(PermitNotify::new(self, session, true));
                             session.output(&format!("You have repermitted {name} to discussion {disc}.\n"));
                         } else if self.is_allowed(&s) {
                             session.output(&format!("{name} is already permitted to discussion {disc}.\n"));
                         } else {
                             self.add_allowed(s_name);
-                            s.enqueue(PermitNotify::new(self, session, false, 0));
+                            s.enqueue(PermitNotify::new(self, session, false));
                             session.output(&format!("You have permitted {name} to discussion {disc}.\n"));
                         }
                     } else {
@@ -410,7 +410,7 @@ impl Discussion {
     pub fn remove_depermitted_member(&self, session: &Session, s: &Session) {
         let disc = self.name();
         let name = s.name_only();
-        self.enqueue_others(DepermitNotify::new(self, session, false, Some(s), 0), session);
+        self.enqueue_others(DepermitNotify::new(self, session, false, Some(s)), session);
         self.remove_member(s);
         session.output(&format!("You have depermitted and removed {name} from discussion {disc}.\n"));
     }
@@ -437,7 +437,7 @@ impl Discussion {
                                 self.add_allowed(s.name());
                             }
                         }
-                        session.enqueue_others(PrivateNotify::new(self, session, 0));
+                        session.enqueue_others(PrivateNotify::new(self, session));
                         session.output(&format!("You have made discussion {disc} private.\n"));
                     } else {
                         session.output(&format!("Discussion {disc} is already private.\n"));
@@ -461,7 +461,7 @@ impl Discussion {
                                 if self.is_member(&s) {
                                     self.remove_depermitted_member(session, &s);
                                 } else {
-                                    s.enqueue(DepermitNotify::new(self, session, false, None, 0));
+                                    s.enqueue(DepermitNotify::new(self, session, false, None));
                                     session.output(&format!("You have depermitted {name} from discussion {disc}.\n"));
                                 }
                             }
@@ -470,7 +470,7 @@ impl Discussion {
                             if self.is_member(&s) {
                                 self.remove_depermitted_member(session, &s);
                             } else {
-                                s.enqueue(DepermitNotify::new(self, session, false, None, 0));
+                                s.enqueue(DepermitNotify::new(self, session, false, None));
                                 session.output(&format!("You have depermitted {name} from discussion {disc}.\n"));
                             }
                         } else if self.is_denied(&s) {
@@ -484,7 +484,7 @@ impl Discussion {
                             if self.is_member(&s) {
                                 self.remove_depermitted_member(session, &s);
                             } else {
-                                s.enqueue(DepermitNotify::new(self, session, true, None, 0));
+                                s.enqueue(DepermitNotify::new(self, session, true, None));
                                 session.output(&format!("You have explicitly depermitted {name} from private discussion {disc}.\n"));
                             }
                         }
@@ -523,7 +523,7 @@ impl Discussion {
                         session.output(&format!("{name} is already a moderator of discussion {disc}.\n"));
                     } else {
                         self.add_moderator(s_name);
-                        let out = AppointNotify::new(self, session, &s, 0);
+                        let out: Arc<Output> = AppointNotify::new(self, session, &s).into();
                         self.enqueue_others(out.clone(), session);
                         // Also notify the session if it isn't a member.
                         if s != *session && !self.is_member(&s) {
@@ -562,7 +562,7 @@ impl Discussion {
                     let name = s.name_only();
                     if self.is_moderator(&s) {
                         self.remove_moderator(&s);
-                        let out = UnappointNotify::new(self, session, &s, 0);
+                        let out: Arc<Output> = UnappointNotify::new(self, session, &s).into();
                         self.enqueue_others(out.clone(), session);
                         // Also notify the session if it isn't a member.
                         if s != *session && !self.is_member(&s) {

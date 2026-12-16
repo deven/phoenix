@@ -14,7 +14,7 @@ use crate::atomic::{AtomicNameOption, AtomicSessionOption, AtomicText, AtomicUsi
 use crate::constants::*;
 use crate::name::Name;
 use crate::outbuf::OutputBuffer;
-use crate::output::OutputType;
+use crate::output::MessageType;
 use crate::phoenix::{SERVER, log, warn};
 use crate::sendlist::Sendlist;
 use crate::server::Server;
@@ -414,17 +414,17 @@ impl Telnet {
     }
 
     // Print user message.
-    pub fn print_message(&self, output_type: OutputType, time: Timestamp, from: &Name, to: &Sendlist, start: &str) {
+    pub fn print_message(&self, message_type: MessageType, time: Timestamp, from: &Name, to: &Sendlist, start: &str) {
         let Some(session) = self.session() else { return };
-        match output_type {
-            OutputType::PublicMessage => {
+        match message_type {
+            MessageType::Public => {
                 // Print message header.
                 if session.signal_public() {
                     self.output_char(BELL);
                 }
                 self.output(&format!("\n -> From {from} to everyone:"));
             }
-            OutputType::PrivateMessage => {
+            MessageType::Private => {
                 // Save name to reply to.
                 self.0.reply_to.set(Some(from.clone()));
 
@@ -511,11 +511,6 @@ impl Telnet {
                     }
                 }
                 self.output_char(COLON);
-            }
-            _ => {
-                let file = file!();
-                let line = line!();
-                log!("Internal error! ({file}:{line})\n")
             }
         }
 

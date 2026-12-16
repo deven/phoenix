@@ -12,15 +12,16 @@ use crate::telnet::Telnet;
 use crossbeam_utils::atomic::AtomicCell;
 use parking_lot::Mutex;
 use std::collections::VecDeque;
+use std::sync::Arc;
 
 #[derive(Debug)]
 pub struct OutputStreamObject {
-    pub output: Option<Output>,
+    pub output: Option<Arc<Output>>,
 }
 
 impl OutputStreamObject {
     // constructor
-    pub fn new(out: Output) -> Self {
+    pub fn new(out: Arc<Output>) -> Self {
         OutputStreamObject { output: Some(out) }
     }
 }
@@ -62,7 +63,7 @@ impl OutputStream {
     }
 
     // Enqueue output.
-    pub fn enqueue(&self, telnet: Option<&Telnet>, out: Output) {
+    pub fn enqueue(&self, telnet: Option<&Telnet>, out: Arc<Output>) {
         self.queue.lock().push_back(OutputStreamObject::new(out));
         let Some(telnet) = telnet else { return };
         if telnet.acknowledge() {
@@ -72,9 +73,11 @@ impl OutputStream {
         }
     }
 
-    pub fn unenqueue(&self, out: &Output) {
+    // Remove an output object from the queue: that very object, as the C++
+    // compares pointers.
+    pub fn unenqueue(&self, out: &Arc<Output>) {
         for node in self.queue.lock().iter_mut() {
-            if node.output.as_ref() == Some(out) {
+            if node.output.as_ref().is_some_and(|output| Arc::ptr_eq(output, out)) {
                 node.output = None;
             }
         }
