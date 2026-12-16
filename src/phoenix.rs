@@ -261,7 +261,7 @@ pub fn start(config: Config, cron: bool) -> Result<(), PhoenixError> {
 
     // The port can also be used by something which doesn't have this lock.  Don't wait for it if started by cron, or there
     // would be one more server waiting each time.
-    if cron && is_port_busy(port) {
+    if cron && is_port_busy(config.telnet_addr()) {
         return Ok(());
     }
 

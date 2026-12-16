@@ -13,6 +13,13 @@ debug = false
 # What to log: "error", "warn", "info", "debug" or "trace", also for single modules, e.g. "info,phoenix_cmc::session=debug".
 log = "info"
 
+# Accept connections over IPv6 as well as IPv4?
+ipv6 = false
+
+# Address to listen on, for connections to this address only, e.g. "127.0.0.1" for connections from this machine.  The
+# default is all addresses.
+#bind_addr = "0.0.0.0"
+
 [telnet]
 # TCP port to listen on.  Ports below 1024, like the standard port 23, are normally reserved for root.  Don't run the server
 # as root for that; allow the program to use them instead (on Linux):

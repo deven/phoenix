@@ -92,7 +92,7 @@ impl Connection {
         // Log calling host and port.
         let peer = match stream.peer_addr() {
             Ok(saddr) => {
-                let ip = saddr.ip();
+                let ip = saddr.ip().to_canonical(); // (An IPv4 address, if it is one.)
                 let port = saddr.port();
                 info!(conn = id, "Accepted connection from {ip} port {port}.");
                 Some(saddr)

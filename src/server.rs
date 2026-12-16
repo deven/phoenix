@@ -21,12 +21,12 @@ use crate::text::Text;
 use crate::timestamp::Timestamp;
 use crate::user::USER_MANAGER;
 use parking_lot::Mutex;
-use socket2::{Domain, SockAddr, Socket, Type};
+use socket2::{Domain, Socket, Type};
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt;
 use std::io::{self, ErrorKind};
-use std::net::{Ipv4Addr, SocketAddrV4};
+use std::net::SocketAddr;
 use std::os::unix::process::CommandExt;
 use std::process::{Command, exit};
 use std::sync::Arc;
@@ -60,13 +60,14 @@ pub enum ServerMsg {
 // Error which stops the server.
 #[derive(Debug)]
 pub enum ServerError {
-    Socket(io::Error),       // no listening socket
-    ReuseAddress(io::Error), // the address can't be marked for reuse
-    Bind(u16, io::Error),    // the port can't be used, other than by being busy
-    Listen(io::Error),       // the socket can't listen
-    Nonblocking(io::Error),  // the socket can't be given to Tokio
-    Signal(i32, io::Error),  // a signal can't be handled
-    Restart(io::Error),      // the server executable can't be run
+    Socket(io::Error),           // no listening socket
+    ReuseAddress(io::Error),     // the address can't be marked for reuse
+    Bind(SocketAddr, io::Error), // the port can't be used, other than by being busy
+    OnlyV6(io::Error),           // the address can't be used for both IPv4 and IPv6
+    Listen(io::Error),           // the socket can't listen
+    Nonblocking(io::Error),      // the socket can't be given to Tokio
+    Signal(i32, io::Error),      // a signal can't be handled
+    Restart(io::Error),          // the server executable can't be run
 }
 
 impl Error for ServerError {
@@ -76,6 +77,7 @@ impl Error for ServerError {
             | Self::ReuseAddress(err)
             | Self::Bind(_, err)
             | Self::Listen(err)
+            | Self::OnlyV6(err)
             | Self::Nonblocking(err)
             | Self::Signal(_, err)
             | Self::Restart(err) => Some(err),
@@ -88,7 +90,8 @@ impl fmt::Display for ServerError {
         let (what, err) = match self {
             Self::Socket(err) => (String::from("Listen::Listen(): socket()"), err),
             Self::ReuseAddress(err) => (String::from("Listen::Listen(): setsockopt()"), err),
-            Self::Bind(port, err) => (format!("Listen::Listen(): bind(port = {port})"), err),
+            Self::Bind(addr, err) => (format!("Listen::Listen(): bind({addr})"), err),
+            Self::OnlyV6(err) => (String::from("Listen::Listen(): setsockopt(IPV6_V6ONLY)"), err),
             Self::Listen(err) => (String::from("Listen::Listen(): listen()"), err),
             Self::Nonblocking(err) => (String::from("Listen::Listen(): fcntl()"), err),
             Self::Signal(sig, err) => (format!("main(): signal({sig})"), err),
@@ -134,29 +137,37 @@ const FINAL_WARNING_TIME: Duration = Duration::from_secs(2);
 const COUNTDOWN: [u64; 11] = [300, 180, 120, 60, 30, 10, 5, 4, 3, 2, 1];
 
 impl Server {
-    // Listen on a port.  (This is done before the server runs, so that it can be done before the process forks to run
-    // in the background.)
-    pub fn listen(port: u16) -> Result<std::net::TcpListener, ServerError> {
+    // Make a socket for listening on an address.
+    fn socket(addr: SocketAddr) -> Result<Socket, ServerError> {
+        let socket = Socket::new(Domain::for_address(addr), Type::STREAM, None).map_err(ServerError::Socket)?;
+        if addr.is_ipv6() {
+            // The IPv6 address for all addresses is for IPv4 too, whatever the default of the system is.
+            socket.set_only_v6(false).map_err(ServerError::OnlyV6)?;
+        }
+        socket.set_reuse_address(true).map_err(ServerError::ReuseAddress)?;
+        Ok(socket)
+    }
+
+    // Listen on an address and port.  (This is done before the server runs, so that it can be done before the process forks to
+    // run in the background.)
+    pub fn listen(addr: SocketAddr) -> Result<std::net::TcpListener, ServerError> {
         // Backlog on socket (for listen()): the one Tokio and the standard library use.  (The C++ server used 8, which
         // a burst of connections overflows; the ones left out have to try again a second later.)
         const BACKLOG: i32 = 128;
         let mut tries = 0; // number of tries so far
 
-        // Initialize listening socket.
-        let saddr = SockAddr::from(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, port));
-        let socket = Socket::new(Domain::IPV4, Type::STREAM, None).map_err(ServerError::Socket)?;
-        socket.set_reuse_address(true).map_err(ServerError::ReuseAddress)?;
-
         // Try to bind to the port.  Try real hard.
-        while let Err(e) = socket.bind(&saddr) {
+        let socket = Self::socket(addr)?;
+        while let Err(e) = socket.bind(&addr.into()) {
             if e.kind() == ErrorKind::AddrInUse {
                 if tries == 0 {
+                    let port = addr.port();
                     eprintln!("Waiting for port {port}.");
                 }
                 tries += 1;
                 std::thread::sleep(Duration::from_secs(1));
             } else {
-                return Err(ServerError::Bind(port, e));
+                return Err(ServerError::Bind(addr, e));
             }
         }
 
@@ -173,7 +184,7 @@ impl Server {
 
         let (tx, rx) = mpsc::unbounded_channel();
         Ok(Server(Arc::new(ServerInner {
-            listener: Mutex::new(Some(Self::listen(config.telnet_port)?)),
+            listener: Mutex::new(Some(Self::listen(config.telnet_addr())?)),
             config,
             connections: Mutex::new(BTreeMap::new()),
             ready: Notify::new(),
@@ -610,18 +621,9 @@ pub fn shutdown_server() -> ! {
     exit(0);
 }
 
-// Check if the specified TCP port number is busy.
-pub fn is_port_busy(port: u16) -> bool {
-    // Initialize listening socket.
-    let saddr = SockAddr::from(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, port));
-    let Ok(socket) = Socket::new(Domain::IPV4, Type::STREAM, None) else { return false };
-    if socket.set_reuse_address(true).is_err() {
-        return false;
-    }
-    match socket.bind(&saddr) {
-        Ok(()) => false,
-        Err(e) => e.kind() == ErrorKind::AddrInUse,
-    }
+// Check if an address and port are busy.
+pub fn is_port_busy(addr: SocketAddr) -> bool {
+    Server::socket(addr).is_ok_and(|socket| socket.bind(&addr.into()).is_err_and(|e| e.kind() == ErrorKind::AddrInUse))
 }
 
 const fn assert_send_sync_static<T: Send + Sync + 'static>() {}

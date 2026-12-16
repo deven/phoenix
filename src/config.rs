@@ -21,6 +21,7 @@ use std::ffi::OsString;
 use std::fmt;
 use std::fs;
 use std::io::{self, ErrorKind};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf, absolute};
 use std::time::Duration;
 use tracing_subscriber::filter::{LevelFilter, ParseError, Targets};
@@ -35,6 +36,7 @@ pub struct Config {
     pub lib_dir: PathBuf,             // directory the server runs in
     pub debug: bool,                  // run in the foreground?
     pub log: String,                  // what to log
+    pub bind_addr: IpAddr,            // address to listen on
     pub telnet_port: u16,             // TCP port to listen on for TELNET
     pub terminal: TerminalConfig,     // sizes of terminals
     pub enable_guests: bool,          // is there a guest account?
@@ -63,6 +65,7 @@ impl Default for Config {
             lib_dir: PathBuf::from(LIBDIR),
             debug: false,
             log: String::from("info"),
+            bind_addr: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
             telnet_port: PORT,
             terminal: TerminalConfig::default(),
             enable_guests: true,
@@ -99,6 +102,14 @@ pub struct Options {
     /// "info,phoenix_cmc::session=debug" [default: info]
     #[arg(long, value_name = "LEVEL", env = "PHOENIX_LOG")]
     pub log: Option<String>,
+
+    /// Accept connections over IPv6 as well as IPv4
+    #[arg(long, value_name = "BOOL", env = "PHOENIX_IPV6", num_args = 0..=1, require_equals = true, default_missing_value = "true", value_parser = BoolishValueParser::new())]
+    pub ipv6: Option<bool>,
+
+    /// Address to listen on, for connections to this address only [default: all addresses]
+    #[arg(long, value_name = "ADDRESS", env = "PHOENIX_BIND_ADDR")]
+    pub bind_addr: Option<IpAddr>,
 
     #[command(flatten)]
     pub telnet: TelnetOptions,
@@ -207,6 +218,14 @@ impl Config {
             lib_dir: absolute_path(&options.lib_dir.or(file.lib_dir).unwrap_or(defaults.lib_dir))?,
             debug: options.debug.or(file.debug).unwrap_or(defaults.debug),
             log: options.log.or(file.log).unwrap_or(defaults.log),
+            bind_addr: match (options.bind_addr.or(file.bind_addr), options.ipv6.or(file.ipv6)) {
+                (Some(IpAddr::V4(addr)), Some(true)) => {
+                    return Err(ConfigError::Value("bind addr", format!("{addr} is an IPv4 address, but IPv6 is turned on")));
+                }
+                (Some(addr), _) => addr,
+                (None, Some(true)) => IpAddr::V6(Ipv6Addr::UNSPECIFIED), // (This is for IPv4 too.)
+                (None, _) => defaults.bind_addr,
+            },
             telnet_port: options.telnet.port.or(file.telnet.port).unwrap_or(defaults.telnet_port),
             terminal: TerminalConfig {
                 width: options.terminal.width.or(file.terminal.width).unwrap_or(defaults.terminal.width),
@@ -241,6 +260,11 @@ impl Config {
         }
         self.log_filter()?;
         Ok(())
+    }
+
+    // Get the address and port to listen on for TELNET.
+    pub fn telnet_addr(&self) -> SocketAddr {
+        SocketAddr::new(self.bind_addr, self.telnet_port)
     }
 
     // Get the filter for what to log.
@@ -371,6 +395,25 @@ mod tests {
             assert_eq!(config.enable_guests, expected, "{file:?} {args:?}");
             fs::remove_dir_all(&dir).unwrap();
         }
+    }
+
+    #[test]
+    fn test_addresses() {
+        let dir = directory("addresses", "");
+        let lib_dir = dir.to_str().unwrap();
+        for (args, expected) in [
+            (&[][..], Some("0.0.0.0:9999")),
+            (&["--ipv6"], Some("[::]:9999")),
+            (&["--ipv6=false"], Some("0.0.0.0:9999")),
+            (&["--bind-addr", "127.0.0.1"], Some("127.0.0.1:9999")),
+            (&["--bind-addr", "::1"], Some("[::1]:9999")),
+            (&["--bind-addr", "::1", "--ipv6"], Some("[::1]:9999")),
+            (&["--bind-addr", "127.0.0.1", "--ipv6"], None),
+        ] {
+            let config = load(&[&["--lib-dir", lib_dir, "--telnet-port", "9999"], args].concat());
+            assert_eq!(config.ok().map(|config| config.telnet_addr().to_string()).as_deref(), expected, "{args:?}");
+        }
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
