@@ -452,6 +452,19 @@ impl Editor {
         self.connection().map_or(EchoControl::None, |connection| connection.echo_control())
     }
 
+    // Prompt for a password, with echoing disabled.
+    pub fn prompt_for_password(&self, terminal: &mut Terminal, prompt: &str) {
+        // Warn if echo can't be turned off.
+        if self.echo_control() == EchoControl::None {
+            terminal.output("\n\x07Sorry, password probably WILL echo.\n\n");
+        } else if self.echo_control() != EchoControl::Full {
+            terminal.output("\nWarning: password may echo.\n\n");
+        }
+
+        terminal.set_echo(false); // Disable echoing.
+        terminal.set_prompt(prompt); // Password prompt.
+    }
+
     // Is the server echoing the user's input?
     pub fn get_echo(&self) -> bool {
         self.connection().is_some_and(|connection| connection.get_echo())
@@ -1108,16 +1121,19 @@ impl Editor {
 
             self.echo_codes(|t, out| t.erase_to_end(out));
 
-            let kill: String = self.data()[point..free].iter().collect();
-            let mut kill_ring = self.kill_ring();
+            // Don't keep kills not echoed!  (They could be yanked where they are.)
+            if self.do_echo() {
+                let kill: String = self.data()[point..free].iter().collect();
+                let mut kill_ring = self.kill_ring();
 
-            // Remove a previous kill if at maximum.
-            if kill_ring.len() >= Self::KILL_RING_MAX {
-                kill_ring.pop_front();
+                // Remove a previous kill if at maximum.
+                if kill_ring.len() >= Self::KILL_RING_MAX {
+                    kill_ring.pop_front();
+                }
+
+                // Add new kill.
+                kill_ring.push_back(kill);
             }
-
-            // Add new kill.
-            kill_ring.push_back(kill);
 
             self.set_free(point); // Truncate input buffer.
             if self.0.mark.load(Ordering::Relaxed).is_some_and(|mark| mark > point) {

@@ -28,13 +28,14 @@ use crate::string::{atoi, isalpha, isdigit, isspace, length};
 use crate::terminal::Terminal;
 use crate::text::Text;
 use crate::timestamp::Timestamp;
-use crate::user::{USER_MANAGER, User};
+use crate::user::{USER_MANAGER, User, UserError};
+use parking_lot::Mutex;
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock};
 use tokio::sync::mpsc;
-use tracing::{Instrument, Span, info, info_span, instrument};
+use tracing::{Instrument, Span, info, info_span, instrument, warn};
 use unicase::UniCase;
 
 // Degrees of "away" status.
@@ -139,7 +140,11 @@ impl SessionObj {
 
                     let line = terminal.take_line();
                     if self.session.signed_on() {
-                        self.session.process_input(&mut terminal, &line).await;
+                        let passwd = self.session.0.passwd.lock().take();
+                        match passwd {
+                            Some(state) => self.session.handle_passwd_input(&mut terminal, state, &line).await,
+                            None => self.session.process_input(&mut terminal, &line).await,
+                        }
                     }
                     let line = terminal.line_echoed().then_some(line);
                     self.respond(terminal, line);
@@ -203,6 +208,7 @@ impl SessionObj {
             login.release();
         }
         terminal.set_prompt(""); // A session has no prompt.
+        *self.session.0.passwd.lock() = None; // (Not even if it had one for a password on another connection.)
 
         let who = self.session.name_user();
         let conn = editor.conn();
@@ -325,6 +331,15 @@ pub struct SessionInner {
     pub last_explicit: AtomicText,                // last explicit sendlist typed
     pub reply_sendlist: AtomicText,               // last explicit sendlist typed
     pub oops_text: AtomicText,                    // /oops message text
+    pub passwd: Mutex<Option<PasswdState>>,       // what /passwd is waiting for, if anything
+}
+
+// Which password /passwd is waiting for.  (Passwords are only kept encrypted.)
+#[derive(Clone, Debug)]
+pub enum PasswdState {
+    Current,
+    New { old: Text },
+    Again { old: Text, new: String },
 }
 
 // Sessions are compared by identity, and ordered and hashed by ID.  (It comes to the same, since each has an ID of its own, but
@@ -385,6 +400,7 @@ impl Session {
             reply_sendlist: AtomicText::new(Text::default()),
             // Set default /oops text.
             oops_text: AtomicText::new(Text::from("Oops!  Sorry, that last message was intended for someone else...")),
+            passwd: Mutex::new(None),
         }));
 
         // Start the task of this session.  Its history begins with the output of the login which hasn't been acknowledged.
@@ -973,6 +989,8 @@ impl Session {
                 self.do_appoint(terminal, line).await;
             } else if match_(&mut line, "/unappoint", 10) {
                 self.do_unappoint(terminal, line).await;
+            } else if match_(&mut line, "/passwd", 5) {
+                self.do_passwd(terminal, line).await;
             } else if match_(&mut line, "/rename", 7) {
                 self.do_rename(terminal, line).await;
             } else if match_(&mut line, "/clear", 3) {
@@ -2581,6 +2599,78 @@ impl Session {
         }
     }
 
+    // Do /passwd command: ask for the current password, and for the new one twice.
+    #[instrument(level = "debug", skip_all)]
+    pub async fn do_passwd(&self, terminal: &mut Terminal, args: &str) {
+        let Some(editor) = self.editor() else { return };
+        if !args.is_empty() {
+            terminal.output("Usage: /passwd  (You will be asked for the passwords.)\n");
+            return;
+        }
+        USER_MANAGER.update_all().await; // Update user accounts.
+
+        // An account without a password can be used by anyone, so nobody can set one for all others.
+        if self.user().and_then(|user| user.password()).is_none_or(|password| password.is_empty()) {
+            terminal.output("Your account has no password.  Only an administrator can set one.\n");
+            return;
+        }
+        terminal.output("(Press Enter at any prompt to leave your password unchanged.)\n");
+        editor.prompt_for_password(terminal, "Current password: ");
+        *self.0.passwd.lock() = Some(PasswdState::Current);
+    }
+
+    // Process a password typed for /passwd.
+    #[instrument(level = "debug", skip_all)]
+    pub async fn handle_passwd_input(&self, terminal: &mut Terminal, state: PasswdState, line: &str) {
+        terminal.output_char(NEWLINE); // Send newline.
+
+        let next = if line.is_empty() { Err(String::from("Password not changed.")) } else { self.next_passwd_state(state, line).await };
+        match next {
+            Ok(Some(state)) => {
+                terminal.set_prompt(if matches!(state, PasswdState::New { .. }) { "New password: " } else { "New password again: " });
+                *self.0.passwd.lock() = Some(state);
+                return;
+            }
+            Ok(None) => {
+                let who = self.name_user();
+                info!("Password changed by {who}.");
+                terminal.output("Your password has been changed.\n");
+            }
+            Err(problem) => terminal.output(&format!("{problem}\n")),
+        }
+        terminal.set_echo(true); // Enable echoing.
+        terminal.set_prompt(""); // A session has no prompt.
+    }
+
+    // Find out what /passwd is waiting for after a password has been typed.  Returns None if the password has been changed, or
+    // what to tell the user if it won't be.
+    async fn next_passwd_state(&self, state: PasswdState, line: &str) -> Result<Option<PasswdState>, String> {
+        let not_changed = |err: UserError| format!("{err}.  (password not changed)");
+        let Some(user) = self.user() else { return Err(not_changed(UserError::AccountChanged)) };
+        match state {
+            PasswdState::Current => {
+                let old = user.password().unwrap_or_default();
+                if !USER_MANAGER.check_password(line, &old).await {
+                    let who = self.name_user();
+                    warn!("Wrong password for /passwd by {who}.");
+                    return Err(String::from("Password incorrect.  (password not changed)"));
+                }
+                Ok(Some(PasswdState::New { old }))
+            }
+            PasswdState::New { old } => {
+                let new = USER_MANAGER.hash_password(line).await.map_err(not_changed)?;
+                Ok(Some(PasswdState::Again { old, new }))
+            }
+            PasswdState::Again { old, new } => {
+                if !USER_MANAGER.check_password(line, &new).await {
+                    return Err(String::from("The new passwords aren't the same.  (password not changed)"));
+                }
+                USER_MANAGER.change_password(user.username(), old, new).await.map_err(not_changed)?;
+                Ok(None)
+            }
+        }
+    }
+
     // Do /rename command.
     #[instrument(level = "debug", skip_all)]
     pub async fn do_rename(&self, terminal: &mut Terminal, args: &str) {
@@ -2938,6 +3028,13 @@ discussion.
 discussion.
 "#,
             );
+        } else if match_(&mut args, "/passwd", 5) || match_(&mut args, "passwd", 4) {
+            terminal.output(
+                r#"The /passwd command is used to change the password of your account.  You are
+asked for your current password, and for the new one twice.  Press Enter at
+any of these prompts to leave your password unchanged.
+"#,
+            );
         } else if match_(&mut args, "/rename", 7) || match_(&mut args, "rename", 6) {
             terminal.output(
                 r#"The /rename command is used to change your name in the system.  There are
@@ -3140,7 +3237,7 @@ text of the "oops" message.
    /who     /blurb    /create    /permit     /clear     /howmany
    /what    /here     /destroy   /depermit   /unidle    /detach
    /why     /away     /join      /appoint    /date      /bye
-   /idle    /busy     /quit      /unappoint  /set
+   /idle    /busy     /quit      /unappoint  /set       /passwd
    /help    /gone     /send      /rename     /signal
 
 Type "/help <command>" for more information about a particular command.
@@ -3424,6 +3521,7 @@ const _: () = {
     assert_send_sync_static::<Sendable>();
     assert_send_sync_static::<AwayState>();
     assert_send_sync_static::<Nuke>();
+    assert_send_sync_static::<PasswdState>();
     assert_send_sync_static::<SessionMsg>();
     assert_send_sync_static::<SessionObj>();
     assert_send_sync_static::<Session>();

@@ -9,7 +9,7 @@
 
 use crate::atomic::{AtomicAbortHandleOption, AtomicEditorOption, AtomicLoginState, AtomicSessionOption, AtomicText, AtomicUserOption, AtomicVec};
 use crate::constants::*;
-use crate::editor::{EchoControl, Editor};
+use crate::editor::Editor;
 use crate::outbuf::OutputBuffer;
 use crate::output::*;
 use crate::outstr::OutputStream;
@@ -398,14 +398,7 @@ impl Login {
         }
 
         if self.user().is_none_or(|user| user.password().is_some_and(|password| !password.is_empty())) {
-            // Warn if echo can't be turned off.
-            if editor.echo_control() == EchoControl::None {
-                terminal.output("\n\x07Sorry, password probably WILL echo.\n\n");
-            } else if editor.echo_control() != EchoControl::Full {
-                terminal.output("\nWarning: password may echo.\n\n");
-            }
-
-            terminal.set_echo(false); // Disable echoing.
+            editor.prompt_for_password(terminal, "Password: ");
             self.switch_login_state(terminal, LoginState::AwaitingPassword, "Password: "); // Password prompt.
         } else {
             // No password required. (guest account)

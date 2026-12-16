@@ -224,6 +224,15 @@ impl Accounts {
 pub enum UserManagerMsg {
     Reload(oneshot::Sender<()>),                     // read the password file again if it has changed, and reply when that is done
     Restore(oneshot::Sender<Result<(), UserError>>), // write the password file again if it is damaged
+    ChangePassword(PasswordChange, oneshot::Sender<Result<(), UserError>>), // change a password in the password file
+}
+
+// Change of the password of an account.
+#[derive(Debug)]
+pub struct PasswordChange {
+    username: Text, // account name
+    old: Text,      // encrypted password before, which the user knew
+    new: String,    // encrypted password from now on
 }
 
 // User manager handle: the users in the system, which are read from the password file.  (These are static members of
@@ -376,6 +385,21 @@ impl UserManager {
         restored.await.unwrap_or(Err(UserError::Stopped))
     }
 
+    // Change the password of an account in the password file.  (Both are encrypted.  The old one must still be the same.)
+    #[instrument(level = "debug", skip_all)]
+    pub async fn change_password(&self, username: Text, old: Text, new: String) -> Result<(), UserError> {
+        let (reply, changed) = oneshot::channel();
+        let _ = self.0.tx.send(UserManagerMsg::ChangePassword(PasswordChange { username, old, new }, reply));
+        changed.await.unwrap_or(Err(UserError::Stopped))
+    }
+
+    // Encrypt a new password.  (This is slow on purpose, like checking one.)
+    #[instrument(level = "debug", skip_all)]
+    pub async fn hash_password(&self, password: &str) -> Result<String, UserError> {
+        let password = password.to_string();
+        tokio::task::spawn_blocking(move || hash_password(&password)).await.unwrap_or(Err(UserError::Stopped))
+    }
+
     // Check a password against an encrypted one.  (This is slow on purpose, so it is done on a thread of its own, and
     // not on one which other tasks are waiting for.)
     #[instrument(level = "debug", skip_all)]
@@ -410,6 +434,9 @@ impl UserManagerObj {
                     Some(UserManagerMsg::Restore(reply)) => {
                         let _ = reply.send(self.restore().await);
                     }
+                    Some(UserManagerMsg::ChangePassword(change, reply)) => {
+                        let _ = reply.send(self.change_password(change).await);
+                    }
                     None => return,
                 },
                 // (This way, the accounts are usually up to date already when someone signs on.)
@@ -424,15 +451,36 @@ impl UserManagerObj {
         if self.error.is_none() && self.complete {
             return Err(UserError::NotDamaged);
         }
-        self.write().await
-    }
-
-    // Write the password file from the accounts, and read it again.
-    async fn write(&mut self) -> Result<(), UserError> {
-        let contents = latin1(&self.manager.0.accounts.load().lines.concat());
-        if contents.is_empty() {
+        let lines = self.manager.0.accounts.load().lines.concat();
+        if lines.is_empty() {
             return Err(UserError::NotRead);
         }
+        self.write(&lines).await
+    }
+
+    // Change a password.  Only this field of the line for the account is changed.
+    async fn change_password(&mut self, change: PasswordChange) -> Result<(), UserError> {
+        let PasswordChange { username, old, new } = change;
+
+        // (Any other changes of the file are read first, so they aren't undone.)
+        self.update_all().await;
+        if self.error.is_some() || !self.complete {
+            return Err(UserError::Damaged);
+        }
+        let accounts = self.manager.0.accounts.load_full();
+        let account = accounts.logins.get(&username).filter(|account| account.user.password() == Some(old));
+        let Some(i) = account.and_then(|account| account.line) else { return Err(UserError::AccountChanged) };
+
+        let mut lines = accounts.lines.clone();
+        let mut fields = lines[i].splitn(3, ':');
+        let (Some(username), Some(_), Some(rest)) = (fields.next(), fields.next(), fields.next()) else { return Err(UserError::AccountChanged) };
+        lines[i] = format!("{username}:{new}:{rest}");
+        self.write(&lines.concat()).await
+    }
+
+    // Write the password file, and read it again.
+    async fn write(&mut self, lines: &str) -> Result<(), UserError> {
+        let contents = latin1(lines);
         self.last_size = contents.len() as u64;
         tokio::task::spawn_blocking(move || write_file(Path::new("."), "passwd", &contents))
             .await
@@ -564,6 +612,8 @@ pub enum UserError {
     Write(io::Error),                   // the password file can't be written
     NotDamaged,                         // the password file doesn't have to be restored
     NotRead,                            // no password file has been read, so it can't be restored
+    Damaged,                            // the password file is damaged or missing, so it can't be changed
+    AccountChanged,                     // the account was changed or removed by someone else meanwhile
     Stopped,                            // the user manager isn't running
 }
 
@@ -572,7 +622,7 @@ impl Error for UserError {
         match self {
             Self::PasswordHash(err) => Some(err),
             Self::Write(err) => Some(err),
-            Self::NotDamaged | Self::NotRead | Self::Stopped => None,
+            Self::NotDamaged | Self::NotRead | Self::Damaged | Self::AccountChanged | Self::Stopped => None,
         }
     }
 }
@@ -587,6 +637,8 @@ impl fmt::Display for UserError {
             }
             Self::NotDamaged => write!(f, "The password file isn't damaged"),
             Self::NotRead => write!(f, "No password file has been read since the server started"),
+            Self::Damaged => write!(f, "The password file is damaged or missing"),
+            Self::AccountChanged => write!(f, "The account has been changed meanwhile"),
             Self::Stopped => write!(f, "The server is shutting down"),
         }
     }
@@ -630,6 +682,7 @@ const _: () = {
     assert_send_sync_static::<Accounts>();
     assert_send_sync_static::<Account>();
     assert_send_sync_static::<FileStamp>();
+    assert_send_sync_static::<PasswordChange>();
     assert_send_sync_static::<User>();
     assert_send_sync_static::<UserError>();
     assert_send_sync_static::<UserInner>();
