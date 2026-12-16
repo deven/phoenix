@@ -42,6 +42,7 @@ pub mod session;
 pub mod set;
 pub mod string;
 pub mod telnet;
+pub mod text;
 pub mod timestamp;
 pub mod user;
 

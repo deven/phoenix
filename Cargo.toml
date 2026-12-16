@@ -48,3 +48,4 @@ pwhash = "1"
 rpassword = "7"
 socket2 = "0.6"
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+unicase = "2.8"
