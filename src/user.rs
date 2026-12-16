@@ -21,9 +21,9 @@ use std::collections::hash_map::Entry;
 use std::collections::{BTreeSet, HashMap};
 use std::error::Error;
 use std::fmt;
-use std::fs;
-use std::io::{self, ErrorKind};
-use std::os::unix::fs::MetadataExt;
+use std::fs::{self, File, OpenOptions, Permissions};
+use std::io::{self, ErrorKind, Write};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, fchown};
 use std::path::Path;
 use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock};
@@ -184,16 +184,27 @@ impl User {
 #[derive(Debug, Default)]
 pub struct Accounts {
     users: Vec<User>,
-    logins: HashMap<Text, User>,   // users by account name, in any case
-    reserved: HashMap<Text, User>, // users by reserved name, in any case; the first one, if several reserve the same name
+    logins: HashMap<Text, Account>, // accounts by name, in any case
+    reserved: HashMap<Text, User>,  // users by reserved name, in any case; the first one, if several reserve the same name
+    lines: Vec<String>,             // all lines of the file as they were read, to be able to write it again
+}
+
+// An account, and the line of the file it is from, if any.  (The last one, if there are several.)
+#[derive(Clone, Debug)]
+pub struct Account {
+    user: User,
+    line: Option<usize>,
 }
 
 impl Accounts {
-    // Add a user, unless there is one with the same account name.
-    fn add(&mut self, user: &User) {
-        if let Entry::Vacant(entry) = self.logins.entry(user.username()) {
-            entry.insert(user.clone());
-            self.users.push(user.clone());
+    // Add a user from a line of the file, if any.  If there is one with the same account name, only the line is remembered.
+    fn add(&mut self, user: &User, line: Option<usize>) {
+        match self.logins.entry(user.username()) {
+            Entry::Occupied(mut entry) => entry.get_mut().line = line.or(entry.get().line),
+            Entry::Vacant(entry) => {
+                entry.insert(Account { user: user.clone(), line });
+                self.users.push(user.clone());
+            }
         }
     }
 
@@ -211,7 +222,8 @@ impl Accounts {
 // Messages to the user manager.
 #[derive(Debug)]
 pub enum UserManagerMsg {
-    Reload(oneshot::Sender<()>), // read the password file again if it has changed, and reply when that is done
+    Reload(oneshot::Sender<()>),                     // read the password file again if it has changed, and reply when that is done
+    Restore(oneshot::Sender<Result<(), UserError>>), // write the password file again if it is damaged
 }
 
 // User manager handle: the users in the system, which are read from the password file.  (These are static members of
@@ -254,7 +266,7 @@ pub struct Wait {
 // after a while, and wasn't modified either.  (Both times, it could have been empty because it was just about to be written.)
 //
 // This takes longer if there may be more to come: if the file is smaller than the last one, if it doesn't end with a newline, or if
-// its size is a number of whole blocks.  If it keeps changing up to the time limit, it isn't used this time.
+// its size is a number of whole blocks.  If it keeps changing up to the time limit, that is an error.
 fn read_if_changed(path: &Path, loaded: Option<FileStamp>, last_size: u64, wait: Wait) -> io::Result<Option<(FileStamp, Vec<u8>)>> {
     let start = Instant::now();
     let stamp = FileStamp::of(path)?;
@@ -277,7 +289,47 @@ fn read_if_changed(path: &Path, loaded: Option<FileStamp>, last_size: u64, wait:
         before = now;
         since = Instant::now();
     }
-    Ok(None)
+    Err(io::Error::new(ErrorKind::ResourceBusy, "File is still changing"))
+}
+
+// Write a file so that it is never there in part: write another one first, and only replace it when that has worked.  The file
+// there was is kept as a backup.  (It belongs to the same user and has the same permissions, if possible.)
+fn write_file(dir: &Path, name: &str, contents: &[u8]) -> io::Result<()> {
+    let path = dir.join(name);
+    let new = dir.join(format!(".{name}"));
+    let backup = dir.join(format!("{name}.bak"));
+
+    let st = fs::metadata(&path).ok();
+    let write = || {
+        if let Err(e) = fs::remove_file(&new)
+            && e.kind() != ErrorKind::NotFound
+        {
+            return Err(e);
+        }
+        let mut file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&new)?;
+        file.write_all(contents)?;
+        if let Some(st) = st.as_ref().filter(|st| st.is_file()) {
+            let _ = fchown(&file, Some(st.uid()), Some(st.gid())); // (Only root can give files away.)
+            file.set_permissions(Permissions::from_mode(st.mode() & 0o777))?;
+        }
+        file.sync_all()
+    };
+    if let Err(e) = write() {
+        let _ = fs::remove_file(&new);
+        return Err(e);
+    }
+
+    if st.is_some() {
+        fs::rename(&path, &backup)?;
+    }
+    if let Err(e) = fs::rename(&new, &path) {
+        if st.is_some() {
+            let _ = fs::rename(&backup, &path);
+        }
+        return Err(e);
+    }
+    let _ = File::open(dir).and_then(|dir| dir.sync_all()); // (The new file is in place, even if this fails.)
+    Ok(())
 }
 
 // User manager actor: its task is the only one which changes the accounts.
@@ -288,6 +340,7 @@ pub struct UserManagerObj {
     removed: HashMap<Text, User>,                // users removed from the password file, by account name
     guests: bool,                                // is there a guest account?
     loaded: Option<FileStamp>,                   // the password file read last, unless it could change without showing it
+    complete: bool,                              // was that one complete?
     last_size: u64,                              // size of the password file read last
     error: Option<ErrorKind>,                    // error from reading the password file last, if any
 }
@@ -302,7 +355,9 @@ impl UserManager {
     pub fn spawn(&self, guests: bool) {
         let rx = self.0.rx.lock().take();
         if let Some(rx) = rx {
-            tokio::spawn(UserManagerObj { manager: self.clone(), rx, removed: HashMap::new(), guests, loaded: None, last_size: 0, error: None }.run());
+            tokio::spawn(
+                UserManagerObj { manager: self.clone(), rx, removed: HashMap::new(), guests, loaded: None, complete: false, last_size: 0, error: None }.run(),
+            );
         }
     }
 
@@ -311,6 +366,14 @@ impl UserManager {
         let (reply, updated) = oneshot::channel();
         let _ = self.0.tx.send(UserManagerMsg::Reload(reply));
         let _ = updated.await;
+    }
+
+    // Write the password file again, from the accounts as they were read last, if it is damaged or missing.
+    #[instrument(level = "debug", skip_all)]
+    pub async fn restore(&self) -> Result<(), UserError> {
+        let (reply, restored) = oneshot::channel();
+        let _ = self.0.tx.send(UserManagerMsg::Restore(reply));
+        restored.await.unwrap_or(Err(UserError::Stopped))
     }
 
     // Check a password against an encrypted one.  (This is slow on purpose, so it is done on a thread of its own, and
@@ -322,7 +385,7 @@ impl UserManager {
     }
 
     pub fn get_user(&self, login: &str) -> Option<User> {
-        self.0.accounts.load().logins.get(TextStr::new(login)).cloned()
+        self.0.accounts.load().logins.get(TextStr::new(login)).map(|account| account.user.clone())
     }
 
     // Find the user (if any) with a reserved name matching the given name.  (Update the user accounts first, if it
@@ -344,6 +407,9 @@ impl UserManagerObj {
                         self.update_all().await;
                         let _ = reply.send(());
                     }
+                    Some(UserManagerMsg::Restore(reply)) => {
+                        let _ = reply.send(self.restore().await);
+                    }
                     None => return,
                 },
                 // (This way, the accounts are usually up to date already when someone signs on.)
@@ -352,14 +418,39 @@ impl UserManagerObj {
         }
     }
 
+    // Write the password file again if it is damaged or missing.
+    async fn restore(&mut self) -> Result<(), UserError> {
+        self.update_all().await;
+        if self.error.is_none() && self.complete {
+            return Err(UserError::NotDamaged);
+        }
+        self.write().await
+    }
+
+    // Write the password file from the accounts, and read it again.
+    async fn write(&mut self) -> Result<(), UserError> {
+        let contents = latin1(&self.manager.0.accounts.load().lines.concat());
+        if contents.is_empty() {
+            return Err(UserError::NotRead);
+        }
+        self.last_size = contents.len() as u64;
+        tokio::task::spawn_blocking(move || write_file(Path::new("."), "passwd", &contents))
+            .await
+            .unwrap_or_else(|e| Err(io::Error::other(e)))
+            .map_err(UserError::Write)?;
+        self.update_all().await;
+        Ok(())
+    }
+
     // Update a user, or create one, and add it to the accounts being read.
-    fn update(&mut self, accounts: &mut Accounts, login: &str, pass: Option<&str>, names: Option<&str>, defblurb: Option<&str>, p: i32) {
+    #[expect(clippy::too_many_arguments)]
+    fn update(&mut self, accounts: &mut Accounts, line: Option<usize>, login: &str, pass: Option<&str>, names: Option<&str>, defblurb: Option<&str>, p: i32) {
         // Reuse the user object if the user was removed from the password file and then restored, so existing sessions
         // still refer to the same user.
         let u = accounts
             .logins
             .get(TextStr::new(login))
-            .cloned()
+            .map(|account| account.user.clone())
             .or_else(|| self.manager.get_user(login))
             .or_else(|| self.removed.remove(TextStr::new(login)))
             .unwrap_or_else(|| User::new(login, pass, names, defblurb, p));
@@ -367,7 +458,7 @@ impl UserManagerObj {
         u.set_reserved(names);
         u.set_blurb(defblurb.map(Text::new));
         u.set_priv_level(p);
-        accounts.add(&u);
+        accounts.add(&u, line);
     }
 
     // Update all user entries from password file.
@@ -403,6 +494,7 @@ impl UserManagerObj {
                 let problem = if pw.is_empty() { "File is empty." } else { "Newline missing at end of file." };
                 warn!("UserManager::update_all(): passwd: {problem}  (accounts not changed)");
                 self.loaded = Some(*stamp);
+                self.complete = false;
             }
             complete
         });
@@ -416,30 +508,30 @@ impl UserManagerObj {
 
         if let Some((stamp, pw)) = file {
             // (Each line is read whole, however long it is.)
-            for line in pw.split_inclusive(|&byte| byte == b'\n') {
+            for (i, line) in pw.split_inclusive(|&byte| byte == b'\n').enumerate() {
                 let line = from_latin1(line);
 
-                if line.starts_with('#') {
-                    continue;
-                }
                 let mut fields = line.splitn(4, ':');
-                let (Some(username), Some(password), Some(names), Some(privilege)) = (fields.next(), fields.next(), fields.next(), fields.next()) else {
-                    continue;
-                };
-                self.update(&mut accounts, username, Some(password), Some(names), None, atoi(privilege));
+                if !line.starts_with('#')
+                    && let (Some(username), Some(password), Some(names), Some(privilege)) = (fields.next(), fields.next(), fields.next(), fields.next())
+                {
+                    self.update(&mut accounts, Some(i), username, Some(password), Some(names), None, atoi(privilege));
+                }
+                accounts.lines.push(line);
             }
 
             // Remember the file, unless it could still be modified again within the same second.  (Not all file systems keep
             // more precise times.)
+            self.complete = true;
             self.last_size = stamp.size;
             self.loaded = Some(stamp).filter(|stamp| stamp.mtime.0 < Timestamp::now().time());
         } else {
-            before.users.iter().for_each(|u| accounts.add(u));
+            accounts = Accounts { users: before.users.clone(), logins: before.logins.clone(), lines: before.lines.clone(), ..accounts };
         }
 
         // Create the "guest" account.
         if self.guests {
-            self.update(&mut accounts, "guest", None, None, None, 0);
+            self.update(&mut accounts, None, "guest", None, None, None, 0);
         }
 
         accounts.index_reserved();
@@ -469,12 +561,18 @@ impl Default for UserManager {
 #[derive(Debug)]
 pub enum UserError {
     PasswordHash(password_hash::Error), // a new password can't be hashed
+    Write(io::Error),                   // the password file can't be written
+    NotDamaged,                         // the password file doesn't have to be restored
+    NotRead,                            // no password file has been read, so it can't be restored
+    Stopped,                            // the user manager isn't running
 }
 
 impl Error for UserError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::PasswordHash(err) => Some(err),
+            Self::Write(err) => Some(err),
+            Self::NotDamaged | Self::NotRead | Self::Stopped => None,
         }
     }
 }
@@ -483,6 +581,13 @@ impl fmt::Display for UserError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::PasswordHash(err) => write!(f, "Password hashing failed: {err}"),
+            Self::Write(err) => {
+                let strerror = strerror(err);
+                write!(f, "The password file can't be written: {strerror}")
+            }
+            Self::NotDamaged => write!(f, "The password file isn't damaged"),
+            Self::NotRead => write!(f, "No password file has been read since the server started"),
+            Self::Stopped => write!(f, "The server is shutting down"),
         }
     }
 }
@@ -523,6 +628,7 @@ pub fn hash_password(password: &str) -> Result<String, UserError> {
 const fn assert_send_sync_static<T: Send + Sync + 'static>() {}
 const _: () = {
     assert_send_sync_static::<Accounts>();
+    assert_send_sync_static::<Account>();
     assert_send_sync_static::<FileStamp>();
     assert_send_sync_static::<User>();
     assert_send_sync_static::<UserError>();
@@ -612,12 +718,40 @@ mod tests {
                     thread::sleep(Duration::from_millis(20));
                 }
             });
-            assert!(read(None, Wait { limit: USUAL * 2, ..WAIT }).is_none());
+            assert!(read_if_changed(&path, None, 0, Wait { limit: USUAL * 2, ..WAIT }).is_err());
             assert!(!writer.is_finished());
         });
 
         fs::remove_file(&path).unwrap();
         assert!(read_if_changed(&path, None, 0, WAIT).is_err());
+    }
+
+    // A file is replaced as a whole, or not at all.
+    #[test]
+    fn test_write_file() {
+        let dir = std::env::temp_dir().join(format!("phoenix-write-test-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let read = |name: &str| fs::read_to_string(dir.join(name)).ok();
+        let mode = |name: &str| fs::metadata(dir.join(name)).unwrap().mode() & 0o777;
+
+        // A new file can only be read by the server.  There is nothing to back up.
+        write_file(&dir, "file", b"one\n").unwrap();
+        assert_eq!((read("file").as_deref(), read("file.bak"), mode("file")), (Some("one\n"), None, 0o600));
+
+        // The file there was is kept, and its permissions.  (A file left over from an attempt which failed doesn't matter.)
+        fs::set_permissions(dir.join("file"), Permissions::from_mode(0o640)).unwrap();
+        fs::write(dir.join(".file"), "left over").unwrap();
+        write_file(&dir, "file", b"two\n").unwrap();
+        assert_eq!((read("file").as_deref(), read("file.bak").as_deref(), mode("file")), (Some("two\n"), Some("one\n"), 0o640));
+        assert_eq!(read(".file"), None);
+
+        // If it can't be written, nothing is changed.
+        fs::create_dir(dir.join(".file")).unwrap();
+        assert!(write_file(&dir, "file", b"three\n").is_err());
+        fs::remove_dir(dir.join(".file")).unwrap();
+        assert_eq!((read("file").as_deref(), read("file.bak").as_deref()), (Some("two\n"), Some("one\n")));
+
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     // If there may be more to come, it takes longer until a file is used, unless the rest comes earlier.

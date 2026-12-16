@@ -928,6 +928,8 @@ impl Session {
                 self.do_down(terminal, line).await;
             } else if match_(&mut line, "!nuke", 5) {
                 self.do_nuke(terminal, line).await;
+            } else if match_(&mut line, "!passwd", 7) {
+                self.do_restore_passwd(terminal, line).await;
             } else {
                 terminal.output("Unknown !command.\n");
             }
@@ -1287,6 +1289,24 @@ impl Session {
             };
             Self::announce(&format!("*** {name} has shut down Phoenix! ***\n"));
             self.server().schedule_shutdown(who, Some(seconds));
+        }
+    }
+
+    // Do !passwd command.
+    #[instrument(level = "debug", skip_all)]
+    pub async fn do_restore_passwd(&self, terminal: &mut Terminal, args: &str) {
+        let mut args = args;
+        if !match_(&mut args, "restore", 0) || !args.is_empty() {
+            terminal.output("Usage: !passwd restore\n");
+            return;
+        }
+        match USER_MANAGER.restore().await {
+            Ok(()) => {
+                let who = self.name_user();
+                info!("Password file restored by {who}.");
+                terminal.output("The password file has been restored.  (Any damaged one is \"passwd.bak\" now.)\n");
+            }
+            Err(err) => terminal.output(&format!("{err}.  (not restored)\n")),
         }
     }
 

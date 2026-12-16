@@ -8,7 +8,7 @@
 //
 
 use phoenix_cmc::logging::open_log;
-use phoenix_cmc::user::UserManager;
+use phoenix_cmc::user::{UserError, UserManager};
 use std::fs;
 
 // Errors reported in the log so far.
@@ -34,6 +34,9 @@ async fn unreadable_password_file() {
     manager.update_all().await;
     manager.update_all().await;
     assert_eq!(errors(), [MISSING]);
+
+    // Nothing is known yet to write one.
+    assert!(matches!(manager.restore().await, Err(UserError::NotRead)));
 
     // Once there is one, it is used.  (It is an old one, so it isn't read again unless it changes.)
     fs::write("passwd", "alice:x:Alice:0\n").unwrap();
@@ -89,11 +92,39 @@ async fn unreadable_password_file() {
     assert!(manager.get_user("bob").is_some());
     assert_eq!(manager.get_user("carol").unwrap().priv_level(), 50);
 
+    // It can be written again from the accounts if it is damaged or missing, but not otherwise.
+    assert!(matches!(manager.restore().await, Err(UserError::NotDamaged)));
+    let restored = "bob:x:Bob:0\ncarol:x:Carol:50\n";
+    fs::write("passwd", "bob:x:B").unwrap();
+    manager.restore().await.unwrap();
+    assert_eq!(fs::read_to_string("passwd").unwrap(), restored);
+    assert_eq!(fs::read_to_string("passwd.bak").unwrap(), "bob:x:B");
+    fs::remove_file("passwd").unwrap();
+    manager.restore().await.unwrap();
+    assert_eq!(fs::read_to_string("passwd").unwrap(), restored);
+    assert_eq!(manager.get_user("carol").unwrap().priv_level(), 50);
+    assert!(matches!(manager.restore().await, Err(UserError::NotDamaged)));
+
+    // Every line is written as it was read: also comments, lines which aren't accounts, and further fields.
+    let contents =
+        b"# Comm\xe9nt: a:b:c\n\nren\xe9:$argon2id$v=19$m=8,t=1$c2FsdA$aGFzaA:Ren\xe9 D., R. :-5:rene@example.com:Ren\xe9\n  broken:x\nBOB:::0\nbob:::1\n";
+    fs::write("passwd", contents).unwrap();
+    manager.update_all().await;
+    fs::remove_file("passwd").unwrap();
+    manager.restore().await.unwrap();
+    assert_eq!(fs::read("passwd").unwrap(), contents);
+    assert_eq!(manager.get_user("ren\u{e9}").unwrap().priv_level(), -5);
+    let logged = errors();
+
     // All accounts can still be removed.
     fs::write("passwd", "# No accounts.\n").unwrap();
     manager.update_all().await;
     assert!(manager.get_user("bob").is_none());
-    assert_eq!(errors(), [MISSING, MISSING, MISSING, DIRECTORY, EMPTY, INCOMPLETE]);
+    assert!(matches!(manager.restore().await, Err(UserError::NotDamaged)));
+    fs::remove_file("passwd").unwrap();
+    manager.restore().await.unwrap();
+    assert_eq!(fs::read_to_string("passwd").unwrap(), "# No accounts.\n");
+    assert_eq!(errors().len(), logged.len() + 1);
 
     fs::remove_dir_all(&dir).unwrap();
 }
