@@ -23,6 +23,8 @@ use std::sync::{Arc, LazyLock};
 // The users in the system.
 pub static USER_MANAGER: LazyLock<UserManager> = LazyLock::new(UserManager::new);
 
+static USER_COUNTER: AtomicCell<usize> = AtomicCell::new(1); // Next user ID.
+
 // User handle.  (This is cheap to clone; all clones refer to the same user.)
 #[derive(Clone, Debug)]
 pub struct User(pub Arc<UserInner>);
@@ -30,6 +32,7 @@ pub struct User(pub Arc<UserInner>);
 // Data about a particular user.
 #[derive(Debug)]
 pub struct UserInner {
+    pub id: usize,                     // user ID, unique while the server runs
     pub sessions: Mutex<Vec<Session>>, // sessions for this user
     pub user: Text,                    // account name
     pub password: Mutex<String>,       // password for this account
@@ -38,19 +41,39 @@ pub struct UserInner {
     pub priv_level: AtomicCell<i32>,   // privilege level
 }
 
-// Users are compared by identity.
+// Users are compared, ordered and hashed by ID.
 impl PartialEq for User {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
+        self.id() == other.id()
     }
 }
 
 impl Eq for User {}
 
+impl PartialOrd for User {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for User {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.id().cmp(&other.id())
+    }
+}
+
+impl std::hash::Hash for User {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.id().hash(state);
+    }
+}
+
 impl User {
     // constructor
     pub fn new(login: &str, pass: Option<&str>, names: Option<&str>, bl: Option<&str>, p: i32) -> Self {
+        let id = USER_COUNTER.fetch_add(1);
         let user = User(Arc::new(UserInner {
+            id,
             sessions: Mutex::new(Vec::new()),
             user: Text::new(login),
             password: Mutex::new(pass.unwrap_or_default().to_string()),
@@ -60,6 +83,10 @@ impl User {
         }));
         user.set_reserved(names);
         user
+    }
+
+    pub fn id(&self) -> usize {
+        self.0.id
     }
 
     pub fn set_reserved(&self, names: Option<&str>) {
