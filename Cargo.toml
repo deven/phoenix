@@ -40,7 +40,7 @@ path = "src/bin/makepw.rs"
 
 [dependencies]
 arc-swap        = "1.9.5"
-argon2          = "0.5.3"
+argon2          = { version = "0.5.3", features = ["std"] }
 bytes           = "1.12.2"
 bytestring      = "1.6.1"
 chrono          = { version = "0.4.45", default-features = false, features = ["clock"] }

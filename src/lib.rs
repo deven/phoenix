@@ -35,6 +35,7 @@ pub mod block;
 pub mod constants;
 pub mod discussion;
 pub mod editor;
+pub mod error;
 pub mod login;
 pub mod makepw;
 pub mod name;
@@ -53,6 +54,7 @@ pub mod text;
 pub mod timestamp;
 pub mod user;
 
+pub use error::PhoenixError;
 pub use phoenix::{main, run};
 
 /// Phoenix server version.

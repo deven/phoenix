@@ -17,6 +17,8 @@ use argon2::password_hash::rand_core::OsRng;
 use argon2::password_hash::{self, PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
 use imbl::Vector;
 use parking_lot::Mutex;
+use std::error::Error;
+use std::fmt;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
@@ -334,6 +336,34 @@ impl Default for UserManager {
     }
 }
 
+// Error from this module.
+#[derive(Debug)]
+pub enum UserError {
+    PasswordHash(password_hash::Error), // a new password can't be hashed
+}
+
+impl Error for UserError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::PasswordHash(err) => Some(err),
+        }
+    }
+}
+
+impl fmt::Display for UserError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::PasswordHash(err) => write!(f, "Password hashing failed: {err}"),
+        }
+    }
+}
+
+impl From<password_hash::Error> for UserError {
+    fn from(err: password_hash::Error) -> Self {
+        Self::PasswordHash(err)
+    }
+}
+
 // Password verification
 pub fn verify_password(input: &str, encrypted: &str) -> bool {
     // First try modern Argon2 verification
@@ -354,7 +384,7 @@ fn verify_crypt_password(input: &str, encrypted: &str) -> bool {
 }
 
 // Password hashing for new passwords
-pub fn hash_password(password: &str) -> password_hash::Result<String> {
+pub fn hash_password(password: &str) -> Result<String, UserError> {
     let salt = SaltString::generate(&mut OsRng);
     let argon2 = Argon2::default();
     let password_hash = argon2.hash_password(password.as_bytes(), &salt)?;
@@ -364,6 +394,7 @@ pub fn hash_password(password: &str) -> password_hash::Result<String> {
 const fn assert_send_sync_static<T: Send + Sync + 'static>() {}
 const _: () = {
     assert_send_sync_static::<User>();
+    assert_send_sync_static::<UserError>();
     assert_send_sync_static::<UserInner>();
     assert_send_sync_static::<UserManager>();
     assert_send_sync_static::<UserManagerInner>();
