@@ -190,6 +190,11 @@ impl Session {
         *self.0.telnet.lock() = value;
     }
 
+    // Return a single-character detached indicator.
+    pub fn detached_indicator(&self) -> &str {
+        if self.telnet().is_some() { " " } else { "~" }
+    }
+
     pub fn login_state(&self) -> LoginState {
         self.0.login_state.load()
     }
@@ -1942,11 +1947,11 @@ impl Session {
 
         for session in &who {
             let telnet = session.telnet().is_some();
-            if telnet {
-                self.output_char(Space);
-            } else {
-                self.output_char(Tilde);
-            }
+
+            // Detached indicator.
+            let detached = session.detached_indicator();
+            self.output(detached);
+
             let tmp = session.name_blurb();
             if length(&tmp) > 33 {
                 self.output(&format!("{tmp:<32.32}+ "));
@@ -2050,11 +2055,11 @@ impl Session {
 
         for session in &who {
             let telnet = session.telnet();
-            if telnet.is_some() {
-                self.output_char(Space);
-            } else {
-                self.output_char(Tilde);
-            }
+
+            // Detached indicator.
+            let detached = session.detached_indicator();
+            self.output(detached);
+
             let tmp = session.name_blurb();
             let plus = if length(&tmp) > 32 { '+' } else { ' ' };
             self.output(&format!("{tmp:<32.32}{plus} "));
@@ -2141,11 +2146,10 @@ impl Session {
 
         // Output data about each user.
         for session in &who {
-            if session.telnet().is_some() {
-                self.output_char(Space);
-            } else {
-                self.output_char(Tilde);
-            }
+            // Detached indicator.
+            let detached = session.detached_indicator();
+            self.output(detached);
+
             let tmp = session.name_blurb();
             let plus = if length(&tmp) > 32 { '+' } else { ' ' };
             self.output(&format!("{tmp:<32.32}{plus}"));
