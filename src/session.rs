@@ -23,7 +23,7 @@ use crate::outstr::OutputStream;
 use crate::phoenix::{getword, match_, system_uptime, trim};
 use crate::sendlist::{Sendlist, parse_sendlist};
 use crate::server::Server;
-use crate::set::Set;
+use crate::set::{OrderedSet, Set};
 use crate::string::{atoi, isalpha, isdigit, isspace, length};
 use crate::terminal::Terminal;
 use crate::text::Text;
@@ -329,10 +329,11 @@ pub struct SessionInner {
     pub oops_text: AtomicText,                    // /oops message text
 }
 
-// Sessions are compared, ordered and hashed by ID.
+// Sessions are compared by identity, and ordered and hashed by ID.  (It comes to the same, since each has an ID of its own, but
+// a long list can be searched without looking at any of the sessions in it.)
 impl PartialEq for Session {
     fn eq(&self, other: &Self) -> bool {
-        self.id() == other.id()
+        Arc::ptr_eq(&self.0, &other.0)
     }
 }
 
@@ -800,7 +801,7 @@ impl Session {
             if let Some(me) = me
                 && sendlist.eq_ignore_ascii_case("me")
             {
-                sessionmatches.add(me.clone());
+                sessionmatches.push(me.clone());
                 return (Some(me.clone()), sessionmatches, None, discussionmatches);
             }
 
@@ -808,7 +809,7 @@ impl Session {
                 let name = s.name_only();
                 if name == sendlist {
                     session = Some(s.clone());
-                    sessionmatches.add(s.clone());
+                    sessionmatches.push(s.clone());
                 } else if !exact {
                     let pos = match_name(&name, sendlist);
                     if pos != 0 {
@@ -816,7 +817,7 @@ impl Session {
                             count += 1;
                             sessionlead = Some(s.clone());
                         }
-                        sessionmatches.add(s.clone());
+                        sessionmatches.push(s.clone());
                     }
                 }
             }
@@ -829,7 +830,7 @@ impl Session {
                 }
                 if d.name() == sendlist {
                     discussion = Some(d.clone());
-                    discussionmatches.add(d.clone());
+                    discussionmatches.push(d.clone());
                 } else if !exact {
                     let pos = match_name(&d.name(), sendlist);
                     if pos != 0 {
@@ -837,7 +838,7 @@ impl Session {
                             count += 1;
                             discussionlead = Some(d.clone());
                         }
-                        discussionmatches.add(d.clone());
+                        discussionmatches.push(d.clone());
                     }
                 }
             }
@@ -1621,7 +1622,7 @@ impl Session {
     }
 
     // Get sessions for /who arguments.
-    pub fn get_who_set(&self, terminal: &mut Terminal, args: &str, who: &mut Vec<Session>, errors: &mut String, msg: &mut String) -> bool {
+    pub fn get_who_set(&self, terminal: &mut Terminal, args: &str, who: &mut OrderedSet<Session>, errors: &mut String, msg: &mut String) -> bool {
         let mut args = args;
         let mut send = String::new();
         let now = Timestamp::now();
@@ -1798,7 +1799,7 @@ impl Session {
     // Do /who command.
     #[instrument(level = "debug", skip_all)]
     pub async fn do_who(&self, terminal: &mut Terminal, args: &str) {
-        let mut who = Vec::new();
+        let mut who = OrderedSet::new();
         let (mut errors, mut msg) = (String::new(), String::new());
         let now = Timestamp::now();
         let mut extend = 0;
@@ -1809,7 +1810,7 @@ impl Session {
         }
 
         // Scan users for long idle times.
-        for session in &who {
+        for session in who.iter() {
             let days = (now - session.idle_since()) / 86400;
             if days == 0 {
                 continue;
@@ -1829,7 +1830,7 @@ impl Session {
             "\n Name                              On Since{pad:extend$}  Idle  Away\n ----                              --------{pad:extend$}  ----  ----\n"
         ));
 
-        for session in &who {
+        for session in who.iter() {
             let editor = session.editor().is_some();
 
             // Detached indicator.
@@ -1893,7 +1894,7 @@ impl Session {
     // Do /why command.
     #[instrument(level = "debug", skip_all)]
     pub async fn do_why(&self, terminal: &mut Terminal, args: &str) {
-        let mut who = Vec::new();
+        let mut who = OrderedSet::new();
         let (mut errors, mut msg) = (String::new(), String::new());
         let now = Timestamp::now();
         let mut extend = 0;
@@ -1909,7 +1910,7 @@ impl Session {
         }
 
         // Scan users for long idle times.
-        for session in &who {
+        for session in who.iter() {
             let days = (now - session.idle_since()) / 86400;
             if days == 0 {
                 continue;
@@ -1934,7 +1935,7 @@ impl Session {
             extend = extend
         ));
 
-        for session in &who {
+        for session in who.iter() {
             let editor = session.editor();
 
             // Detached indicator.
@@ -2002,7 +2003,7 @@ impl Session {
     // Do /idle command.
     #[instrument(level = "debug", skip_all)]
     pub async fn do_idle(&self, terminal: &mut Terminal, args: &str) {
-        let mut who = Vec::new();
+        let mut who = OrderedSet::new();
         let (mut errors, mut msg) = (String::new(), String::new());
         let now = Timestamp::now();
         let mut col = false;
@@ -2026,7 +2027,7 @@ impl Session {
         }
 
         // Output data about each user.
-        for session in &who {
+        for session in who.iter() {
             // Detached indicator.
             let detached = session.detached_indicator();
             terminal.output(detached);
@@ -2696,7 +2697,7 @@ impl Session {
 
             let sendlist = Sendlist::new(self, &slist, false, true, true);
             let oops_text = self.oops_text();
-            let mut recipients = Vec::new();
+            let mut recipients = OrderedSet::new();
 
             // Don't send the /oops text unless the message can be resent.
             if sendlist.expand(&mut recipients, Some(self)) == 0 {
@@ -3210,7 +3211,7 @@ Type "/help <command>" for more information about a particular command.
 
     // Send message to sendlist.
     pub fn send_message(&self, terminal: &mut Terminal, sendlist: &Sendlist, msg: &str) {
-        let mut recipients = Vec::new();
+        let mut recipients = OrderedSet::new();
         let now = Timestamp::now();
         let mut departed = String::new();
 

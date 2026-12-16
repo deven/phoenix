@@ -716,7 +716,7 @@ impl Editor {
                     flag = true;
                 } else {
                     for discussion in to.discussions().iter() {
-                        if discussion.is_member(&session) && !discussion.is_public() {
+                        if !discussion.is_public() && discussion.is_member(&session) {
                             flag = true;
                             break;
                         }

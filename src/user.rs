@@ -54,10 +54,11 @@ pub struct UserInner {
     pub priv_level: AtomicI32,             // privilege level
 }
 
-// Users are compared, ordered and hashed by ID.
+// Users are compared by identity, and ordered and hashed by ID.  (It comes to the same, since each has an ID of its own, but
+// a long list can be searched without looking at any of the users in it.)
 impl PartialEq for User {
     fn eq(&self, other: &Self) -> bool {
-        self.id() == other.id()
+        Arc::ptr_eq(&self.0, &other.0)
     }
 }
 

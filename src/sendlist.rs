@@ -11,7 +11,7 @@ use crate::atomic::{AtomicText, AtomicVec};
 use crate::constants::*;
 use crate::discussion::Discussion;
 use crate::session::Session;
-use crate::set::Set;
+use crate::set::{OrderedSet, Set};
 use crate::string::isspace;
 use crate::text::Text;
 use std::fmt::Write;
@@ -127,8 +127,8 @@ impl Sendlist {
 
         // Otherwise, reinitialize.
         let mut errors = String::new();
-        let mut session_set = Vec::new();
-        let mut discussion_set = Vec::new();
+        let mut session_set = OrderedSet::new();
+        let mut discussion_set = OrderedSet::new();
 
         // Loop for each sendlist component.
         for start in typed.split(SEPARATOR) {
@@ -221,8 +221,8 @@ impl Sendlist {
         // Update all atomic fields.
         self.0.errors.set(Text::new(&errors));
         self.0.typed.set(Text::new(typed));
-        self.0.sessions.set(session_set);
-        self.0.discussions.set(discussion_set);
+        self.0.sessions.set(session_set.into_vec());
+        self.0.discussions.set(discussion_set.into_vec());
 
         self
     }
@@ -282,7 +282,7 @@ impl Sendlist {
     }
 
     // Enqueues message to sendlist, returns count of recipients.
-    pub fn expand(&self, who: &mut Vec<Session>, sender: Option<&Session>) -> usize {
+    pub fn expand(&self, who: &mut OrderedSet<Session>, sender: Option<&Session>) -> usize {
         who.clear();
 
         for session in self.sessions().iter() {

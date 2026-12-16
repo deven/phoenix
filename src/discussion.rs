@@ -87,10 +87,11 @@ pub struct DiscussionInner {
     pub idle_since: AtomicTimestamp,                               // when discussion was last active
 }
 
-// Discussions are compared, ordered and hashed by ID.
+// Discussions are compared by identity, and ordered and hashed by ID.  (It comes to the same, since each has an ID of its own, but
+// a long list can be searched without looking at any of the discussions in it.)
 impl PartialEq for Discussion {
     fn eq(&self, other: &Self) -> bool {
-        self.id() == other.id()
+        Arc::ptr_eq(&self.0, &other.0)
     }
 }
 
