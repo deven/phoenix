@@ -25,7 +25,7 @@ use std::process::{Command, exit};
 use std::time::Duration;
 use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio::task::AbortHandle;
-use tokio::time::sleep;
+use tokio::time::{Instant, sleep, sleep_until};
 
 // Version of the server.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -163,7 +163,35 @@ pub fn crash(args: fmt::Arguments) -> ! {
 }
 
 // Time between the final warning and the shutdown or restart.
-const FINAL_WARNING_TIME: Duration = Duration::from_secs(3);
+const FINAL_WARNING_TIME: Duration = Duration::from_secs(2);
+
+// Times remaining (in seconds) at which a scheduled shutdown or restart is
+// announced again: 5, 3, 2 and 1 minutes, then 30, 10 and 5 to 1 seconds.
+const COUNTDOWN: [u64; 11] = [300, 180, 120, 60, 30, 10, 5, 4, 3, 2, 1];
+
+// Format a duration in words, e.g. "1 minute and 30 seconds".
+pub fn duration(seconds: u64) -> String {
+    let minutes = seconds / 60;
+    let hours = minutes / 60;
+    let days = hours / 24;
+    let mut parts = Vec::new();
+
+    for (count, unit) in [(days, "day"), (hours % 24, "hour"), (minutes % 60, "minute"), (seconds % 60, "second")] {
+        if count != 0 {
+            let s = if count == 1 { "" } else { "s" };
+            parts.push(format!("{count} {unit}{s}"));
+        }
+    }
+
+    match parts.split_last() {
+        None => String::from("0 seconds"),
+        Some((last, [])) => last.clone(),
+        Some((last, rest)) => {
+            let rest = rest.join(", ");
+            format!("{rest} and {last}")
+        }
+    }
+}
 
 // Schedule a server restart, immediately if no time is given.
 pub fn schedule_restart(who: &str, seconds: Option<i64>) {
@@ -191,8 +219,18 @@ pub fn schedule_shutdown_or_restart(who: &str, seconds: Option<i64>, restart: bo
 
     RESTARTING.store(restart);
 
+    // Always announce the shutdown or restart when it is requested.
+    let seconds = seconds.map(|seconds| u64::try_from(seconds).unwrap_or(0));
     match seconds {
-        Some(seconds) => shutdown_warning(who, seconds, restart),
+        Some(seconds) => {
+            let when = duration(seconds);
+            if restart {
+                log!("Restart requested by {who} in {when}.");
+            } else {
+                log!("Shutdown requested by {who} in {when}.");
+            }
+            shutdown_warning(seconds, restart);
+        }
         None => {
             if restart {
                 log!("Immediate restart requested by {who}.");
@@ -205,7 +243,23 @@ pub fn schedule_shutdown_or_restart(who: &str, seconds: Option<i64>, restart: bo
 
     let handle = tokio::spawn(async move {
         if let Some(seconds) = seconds {
-            sleep(Duration::from_secs(u64::try_from(seconds).unwrap_or(0))).await;
+            let deadline = Instant::now() + Duration::from_secs(seconds);
+
+            // Count down.  (The time of the request was just announced, so
+            // it isn't announced again if it is also a countdown mark.)
+            for remaining in COUNTDOWN {
+                if remaining < seconds {
+                    sleep_until(deadline - Duration::from_secs(remaining)).await;
+
+                    let _server = SERVER.lock();
+                    if !shutdown_scheduled() {
+                        return;
+                    }
+                    shutdown_warning(remaining, restart);
+                }
+            }
+
+            sleep_until(deadline).await;
 
             let _server = SERVER.lock();
             if !shutdown_scheduled() {
@@ -232,14 +286,13 @@ fn shutdown_scheduled() -> bool {
     SHUTDOWN_HANDLE.lock().as_ref().is_some_and(|handle| handle.id() == id)
 }
 
-// Warn of a scheduled shutdown or restart.
-fn shutdown_warning(by: &str, when: i64, restart: bool) {
+// Warn of a scheduled shutdown or restart, with the time remaining.
+fn shutdown_warning(remaining: u64, restart: bool) {
+    let when = duration(remaining);
     if restart {
-        log!("Restart requested by {by} in {when} seconds.");
-        Session::announce(format_args!("\x07>>> This server will restart in {when} seconds... <<<\n\x07"));
+        Session::announce(format_args!("\x07>>> This server will restart in {when}... <<<\n\x07"));
     } else {
-        log!("Shutdown requested by {by} in {when} seconds.");
-        Session::announce(format_args!("\x07>>> This server will shutdown in {when} seconds... <<<\n\x07"));
+        Session::announce(format_args!("\x07>>> This server will shutdown in {when}... <<<\n\x07"));
     }
 }
 
@@ -520,6 +573,20 @@ pub fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_duration() {
+        assert_eq!(duration(0), "0 seconds");
+        assert_eq!(duration(1), "1 second");
+        assert_eq!(duration(30), "30 seconds");
+        assert_eq!(duration(60), "1 minute");
+        assert_eq!(duration(90), "1 minute and 30 seconds");
+        assert_eq!(duration(300), "5 minutes");
+        assert_eq!(duration(3600), "1 hour");
+        assert_eq!(duration(3661), "1 hour, 1 minute and 1 second");
+        assert_eq!(duration(86400 * 2 + 3600 * 3), "2 days and 3 hours");
+        assert_eq!(duration(93784), "1 day, 2 hours, 3 minutes and 4 seconds");
+    }
 
     #[test]
     fn test_trim() {
