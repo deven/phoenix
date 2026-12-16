@@ -10,7 +10,7 @@
 #![recursion_limit = "256"]
 
 use phoenix_cmc::Config;
-use phoenix_cmc::config::TerminalConfig;
+use phoenix_cmc::config::{TerminalConfig, TimeFormat};
 use phoenix_cmc::server::Server;
 use phoenix_cmc::user::hash_password;
 use std::fs;
@@ -49,6 +49,7 @@ fn settings_are_used() {
         telnet_port: port,
         debug: true,
         terminal: TerminalConfig { width: 50, height: 30, min_width: 20 },
+        time_format: TimeFormat::Terse,
         enable_guests: false,
         login_attempts: 2,
         login_timeout: Duration::from_secs(3),
@@ -67,7 +68,7 @@ fn settings_are_used() {
     let output = send(&mut guest, "x");
     assert!(output.contains("Login incorrect.") && !output.contains("login: "), "{output}");
 
-    // The terminal has the configured size.
+    // The terminal has the configured size, and system variables have the configured defaults.
     let mut alice = connect(port);
     for line in ["alice", "secret", ""] {
         send(&mut alice, line);
@@ -77,6 +78,9 @@ fn settings_are_used() {
     for (line, expected) in [
         ("/display width", "Terminal width is currently set to 50."),
         ("/display height", "Terminal height is currently set to 30."),
+        ("/display time_format", "Your time format is the default: terse."),
+        ("/set time_format both\n/display time_format", "Your time format is both verbose and terse."),
+        ("/set time_format default\n/display time_format", "Your time format is the default: terse."),
         ("/set width 5", "Terminal width is now set to 20."),
         ("/set width 60", "Terminal width is now set to 60."),
     ] {

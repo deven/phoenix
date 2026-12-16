@@ -34,6 +34,10 @@ height = 24
 # Smallest width used, whatever the client says.
 min_width = 10
 
+[session]
+# How times are displayed, unless the user says otherwise with "/set time_format": "verbose", "terse" or "both".
+time_format = "verbose"
+
 [users]
 # Have a guest account, which needs no password?
 enable_guests = true

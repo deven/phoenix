@@ -14,7 +14,7 @@ use crate::discussion::Discussion;
 use crate::logging::close_log;
 use crate::login::Login;
 use crate::phoenix::{SERVER_PATH, crash, duration, quit, system_uptime};
-use crate::session::Session;
+use crate::session::{DEFAULTS, Session};
 use crate::string::strerror;
 use crate::telnet::Telnet;
 use crate::text::Text;
@@ -181,6 +181,9 @@ impl Server {
         // Mark server start with current time and system uptime if available.
         let server_start_time = Timestamp::now().time();
         let server_start_uptime = system_uptime();
+
+        // Set the defaults for system variables.
+        DEFAULTS.insert(String::from("time_format"), String::from(config.time_format.as_str()));
 
         let (tx, rx) = mpsc::unbounded_channel();
         Ok(Server(Arc::new(ServerInner {

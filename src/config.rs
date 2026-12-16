@@ -14,7 +14,7 @@
 use crate::phoenix::{LIBDIR, PORT};
 use crate::string::strerror;
 use clap::builder::BoolishValueParser;
-use clap::{Args, Parser};
+use clap::{Args, Parser, ValueEnum};
 use serde::Deserialize;
 use std::error::Error;
 use std::ffi::OsString;
@@ -39,9 +39,31 @@ pub struct Config {
     pub bind_addr: IpAddr,            // address to listen on
     pub telnet_port: u16,             // TCP port to listen on for TELNET
     pub terminal: TerminalConfig,     // sizes of terminals
+    pub time_format: TimeFormat,      // how times are displayed, unless the user says otherwise
     pub enable_guests: bool,          // is there a guest account?
     pub login_attempts: u32,          // login attempts allowed on a connection
     pub login_timeout: Duration,      // time allowed for signing on
+}
+
+// How times are displayed.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum TimeFormat {
+    #[default]
+    Verbose,
+    Terse,
+    Both,
+}
+
+impl TimeFormat {
+    // Get the value for the "time_format" system variable.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Verbose => "verbose",
+            Self::Terse => "terse",
+            Self::Both => "both",
+        }
+    }
 }
 
 // Sizes of terminals.
@@ -68,6 +90,7 @@ impl Default for Config {
             bind_addr: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
             telnet_port: PORT,
             terminal: TerminalConfig::default(),
+            time_format: TimeFormat::default(),
             enable_guests: true,
             login_attempts: 3,
             login_timeout: Duration::from_secs(60),
@@ -118,6 +141,9 @@ pub struct Options {
     pub terminal: TerminalOptions,
 
     #[command(flatten)]
+    pub session: SessionOptions,
+
+    #[command(flatten)]
     pub users: UserOptions,
 }
 
@@ -143,6 +169,15 @@ pub struct TerminalOptions {
     /// Smallest terminal width used, whatever the client says [default: 10]
     #[arg(long = "terminal-min-width", value_name = "COLUMNS", env = "PHOENIX_TERMINAL_MIN_WIDTH")]
     pub min_width: Option<u16>,
+}
+
+// Defaults for the system variables of a session, which its user can set.
+#[derive(Args, Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SessionOptions {
+    /// How times are displayed, unless the user says otherwise [default: verbose]
+    #[arg(long, value_name = "FORMAT", env = "PHOENIX_TIME_FORMAT")]
+    pub time_format: Option<TimeFormat>,
 }
 
 #[derive(Args, Debug, Default, Deserialize)]
@@ -232,6 +267,7 @@ impl Config {
                 height: options.terminal.height.or(file.terminal.height).unwrap_or(defaults.terminal.height),
                 min_width: options.terminal.min_width.or(file.terminal.min_width).unwrap_or(defaults.terminal.min_width),
             },
+            time_format: options.session.time_format.or(file.session.time_format).unwrap_or(defaults.time_format),
             enable_guests: !options.users.disable_guests && options.users.enable_guests.or(file.users.enable_guests).unwrap_or(defaults.enable_guests),
             login_attempts: options.users.login_attempts.or(file.users.login_attempts).unwrap_or(defaults.login_attempts),
             login_timeout: options.users.login_timeout.or(file.users.login_timeout).map_or(defaults.login_timeout, Duration::from_secs),
@@ -317,9 +353,11 @@ const _: () = {
     assert_send_sync_static::<Config>();
     assert_send_sync_static::<ConfigError>();
     assert_send_sync_static::<Options>();
+    assert_send_sync_static::<SessionOptions>();
     assert_send_sync_static::<TelnetOptions>();
     assert_send_sync_static::<TerminalConfig>();
     assert_send_sync_static::<TerminalOptions>();
+    assert_send_sync_static::<TimeFormat>();
     assert_send_sync_static::<UserOptions>();
 };
 
@@ -428,6 +466,7 @@ mod tests {
             ("[telnet]\nport = 70000\n", "invalid value: integer `70000`"),
             ("debug = \"maybe\"\n", "invalid type: string \"maybe\""),
             ("debug\n", "TOML parse error at line 1"),
+            ("[session]\ntime_format = \"short\"\n", "unknown variant `short`, expected one of `verbose`, `terse`, `both`"),
         ] {
             fs::write(&file, text).unwrap();
             let error = load(&["--lib-dir", lib_dir]).unwrap_err().to_string();
