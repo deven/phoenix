@@ -109,6 +109,7 @@ impl Sendlist {
                                     let s = if sessions == 1 { "" } else { "s" };
                                     let _ = write!(self.errors, "\"{tmp}\" matches {sessions} name{s}: ");
                                 }
+                                _ if i == sessions - 1 => self.errors += " and ",
                                 _ => self.errors += ", ",
                             }
 
@@ -127,6 +128,7 @@ impl Sendlist {
                                     let s = if discussions == 1 { "" } else { "s" };
                                     let _ = write!(self.errors, "{discussions} discussion{s}: ");
                                 }
+                                _ if i == discussions - 1 => self.errors += " and ",
                                 _ => self.errors += ", ",
                             }
 
