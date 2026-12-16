@@ -8,40 +8,26 @@
 //
 
 use crate::phoenix::VERSION;
-use rand::Rng;
+use crate::string::from_latin1;
+use crate::user::hash_password;
 use std::ffi::OsString;
 use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::process::exit;
 
-const KEY: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789./";
+// Longest password accepted at the prompt.  (The C code reads the password
+// into a buffer of this size.)
+const PASSWORD_SIZE: usize = 256;
 
 // Print usage message.
 fn usage(mut out: impl Write, program: &str) {
     let _ = writeln!(out, "Usage: {} [<password>]", program);
 }
 
-// Encrypt a password like crypt(), in the traditional format.
-#[allow(deprecated)]
-fn crypt(password: &[u8], salt: &str) -> String {
-    match pwhash::unix_crypt::hash_with(salt, password) {
-        Ok(hash) => hash,
-        Err(e) => {
-            eprintln!("crypt(): {}", e);
-            exit(1);
-        }
-    }
-}
-
-// Prompt for a password without echoing it.
-fn getpass(prompt: &str) -> String {
-    match rpassword::prompt_password(prompt) {
-        Ok(password) => password,
-        Err(e) => {
-            eprintln!("getpass(): {}", e);
-            exit(1);
-        }
-    }
+// Prompt for a password without echoing it.  (Returns None if the password
+// can't be read, like getpass().)
+fn getpass(prompt: &str) -> Option<Vec<u8>> {
+    rpassword::prompt_password(prompt).ok().map(String::into_bytes)
 }
 
 pub fn main() {
@@ -70,24 +56,37 @@ pub fn main() {
         }
     }
 
-    // (The C code seeds the random number generator with the current time,
-    // after sleeping for a second to make sure the seed is unique.  Neither
-    // is necessary here.)
-    let mut rng = rand::thread_rng();
-    let salt: String = (0..2).map(|_| char::from(KEY[rng.gen_range(0..KEY.len())])).collect();
-
-    if let Some(password) = password {
-        println!("{}", crypt(password.as_bytes(), &salt));
-    } else {
-        let pw = loop {
-            let pw = getpass("Enter password: ");
+    // Use the server's preferred hashing method with a random salt.  (The C
+    // code uses the system's preferred method for crypt(), where it can.  This
+    // server checks passwords against Argon2 hashes, and still accepts those
+    // made by crypt().)
+    let interactive = password.is_none();
+    let password = match password {
+        Some(password) => password.as_bytes().to_vec(),
+        None => loop {
+            let Some(pw) = getpass("Enter password: ") else { exit(0) };
             if pw.is_empty() {
                 exit(0);
             }
-            if pw == getpass("Re-enter password to verify: ") {
+            if pw.len() >= PASSWORD_SIZE {
+                eprintln!("Password too long.");
+                continue;
+            }
+            if getpass("Re-enter password to verify: ").is_some_and(|p| p == pw) {
                 break pw;
             }
-        };
-        println!("Encrypted password: {}", crypt(pw.as_bytes(), &salt));
+        },
+    };
+
+    // (The password is hashed as the server sees it: one ISO Latin-1
+    // character for each byte.)
+    let Ok(hash) = hash_password(&from_latin1(&password)) else {
+        eprintln!("Unable to encrypt password.");
+        exit(1);
+    };
+    if interactive {
+        println!("Encrypted password: {}", hash);
+    } else {
+        println!("{}", hash);
     }
 }

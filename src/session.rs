@@ -17,10 +17,10 @@ use crate::outstr::OutputStream;
 use crate::phoenix::{EVENTS, SERVER_START_TIME, SERVER_START_UPTIME, SHUTDOWN, VERSION, getword, log, match_, system_uptime, trim};
 use crate::sendlist::{Sendlist, parse_sendlist};
 use crate::set::Set;
-use crate::string::{atoi, isalpha, isdigit, isspace, latin1, length};
+use crate::string::{atoi, isalpha, isdigit, isspace, length};
 use crate::telnet::{TELNET_ENABLED, Telnet};
 use crate::timestamp::Timestamp;
-use crate::user::User;
+use crate::user::{User, verify_password};
 use crossbeam_utils::atomic::AtomicCell;
 use parking_lot::Mutex;
 use std::collections::{HashMap, VecDeque};
@@ -603,7 +603,7 @@ impl Session {
         }
 
         // Check against encrypted password.
-        if !self.user().is_some_and(|user| pwhash::unix::verify(latin1(line), &user.password.lock())) {
+        if !self.user().is_some_and(|user| verify_password(line, &user.password.lock())) {
             telnet.output("Login incorrect.\n");
             self.attempts.store(self.attempts.load() + 1);
             if self.attempts.load() >= Self::MAX_LOGIN_ATTEMPTS {

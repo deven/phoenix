@@ -39,12 +39,12 @@ name = "makepw"
 path = "src/bin/makepw.rs"
 
 [dependencies]
+argon2 = "0.5"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 crossbeam-utils = "0.8"
 nix = { version = "0.32", features = ["fs", "process"] }
 parking_lot = "0.12"
 pwhash = "1"
-rand = "0.8"
 rpassword = "7"
 socket2 = "0.6"
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
