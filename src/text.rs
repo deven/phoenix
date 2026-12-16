@@ -1726,6 +1726,12 @@ impl Hash for TextStr {
     }
 }
 
+const fn assert_send_sync_static<T: Send + Sync + ?Sized + 'static>() {}
+const _: () = {
+    assert_send_sync_static::<Text>();
+    assert_send_sync_static::<TextStr>();
+};
+
 #[cfg(test)]
 mod tests {
     use super::*;

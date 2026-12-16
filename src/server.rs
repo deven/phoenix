@@ -405,3 +405,9 @@ pub fn shutdown_server() -> ! {
     close_log();
     exit(0);
 }
+
+const fn assert_send_sync_static<T: Send + Sync + 'static>() {}
+const _: () = {
+    assert_send_sync_static::<Server>();
+    assert_send_sync_static::<ServerInner>();
+};

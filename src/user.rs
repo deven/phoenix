@@ -300,6 +300,14 @@ pub fn hash_password(password: &str) -> password_hash::Result<String> {
     Ok(password_hash.to_string())
 }
 
+const fn assert_send_sync_static<T: Send + Sync + 'static>() {}
+const _: () = {
+    assert_send_sync_static::<User>();
+    assert_send_sync_static::<UserInner>();
+    assert_send_sync_static::<UserManager>();
+    assert_send_sync_static::<UserManagerInner>();
+};
+
 #[cfg(test)]
 mod tests {
     use super::*;

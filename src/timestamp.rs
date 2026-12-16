@@ -88,6 +88,11 @@ impl Sub for Timestamp {
     }
 }
 
+const fn assert_send_sync_static<T: Send + Sync + 'static>() {}
+const _: () = {
+    assert_send_sync_static::<Timestamp>();
+};
+
 #[cfg(test)]
 mod tests {
     use super::*;

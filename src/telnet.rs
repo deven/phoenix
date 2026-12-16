@@ -2598,3 +2598,11 @@ impl Telnet {
 fn is_welcome(callback: &AtomicCell<Option<CallbackFuncPtr>>) -> bool {
     callback.load().is_some_and(|callback| std::ptr::fn_addr_eq(callback, Telnet::welcome as CallbackFuncPtr))
 }
+
+const fn assert_send_sync_static<T: Send + Sync + 'static>() {}
+const _: () = {
+    assert_send_sync_static::<TelnetSubnegotiationState>();
+    assert_send_sync_static::<Select>();
+    assert_send_sync_static::<Telnet>();
+    assert_send_sync_static::<TelnetInner>();
+};

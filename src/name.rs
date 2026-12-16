@@ -241,6 +241,12 @@ impl AsRef<Text> for Name {
     }
 }
 
+const fn assert_send_sync_static<T: Send + Sync + 'static>() {}
+const _: () = {
+    assert_send_sync_static::<Name>();
+    assert_send_sync_static::<NameInner>();
+};
+
 #[cfg(test)]
 mod tests {
     use super::*;

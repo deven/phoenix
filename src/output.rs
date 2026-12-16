@@ -716,3 +716,32 @@ impl OutputObj for RenameNotify {
         telnet.output(&format!("*** {oldname} has renamed to {newname}. [{stamp}] ***\n"));
     }
 }
+
+const fn assert_send_sync_static<T: Send + Sync + 'static>() {}
+const _: () = {
+    assert_send_sync_static::<OutputType>();
+    assert_send_sync_static::<OutputClass>();
+    assert_send_sync_static::<OutputBase>();
+    assert_send_sync_static::<TextOutput>();
+    assert_send_sync_static::<Message>();
+    assert_send_sync_static::<EntryNotify>();
+    assert_send_sync_static::<ExitNotify>();
+    assert_send_sync_static::<TransferNotify>();
+    assert_send_sync_static::<AttachNotify>();
+    assert_send_sync_static::<DetachNotify>();
+    assert_send_sync_static::<HereNotify>();
+    assert_send_sync_static::<AwayNotify>();
+    assert_send_sync_static::<BusyNotify>();
+    assert_send_sync_static::<GoneNotify>();
+    assert_send_sync_static::<CreateNotify>();
+    assert_send_sync_static::<DestroyNotify>();
+    assert_send_sync_static::<JoinNotify>();
+    assert_send_sync_static::<QuitNotify>();
+    assert_send_sync_static::<PublicNotify>();
+    assert_send_sync_static::<PrivateNotify>();
+    assert_send_sync_static::<PermitNotify>();
+    assert_send_sync_static::<DepermitNotify>();
+    assert_send_sync_static::<AppointNotify>();
+    assert_send_sync_static::<UnappointNotify>();
+    assert_send_sync_static::<RenameNotify>();
+};

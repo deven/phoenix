@@ -474,3 +474,9 @@ impl Discussion {
         }
     }
 }
+
+const fn assert_send_sync_static<T: Send + Sync + 'static>() {}
+const _: () = {
+    assert_send_sync_static::<Discussion>();
+    assert_send_sync_static::<DiscussionInner>();
+};
