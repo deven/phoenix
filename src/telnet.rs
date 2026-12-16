@@ -342,10 +342,10 @@ impl Telnet {
 
                 // Decide if "private".
                 let mut flag = false;
-                if to.sessions.contains(&session) {
+                if to.sessions().contains(&session) {
                     flag = true;
                 } else {
-                    for discussion in &to.discussions {
+                    for discussion in &to.discussions() {
                         if discussion.is_member(&session) && !discussion.is_public() {
                             flag = true;
                             break;
@@ -377,7 +377,7 @@ impl Telnet {
                     if session.signal_private() {
                         self.output_char(BELL);
                     }
-                    if to.sessions.contains(&session) {
+                    if to.sessions().contains(&session) {
                         self.output("\n >> Private message from ");
                     } else {
                         if !session.signal_private() && session.signal_public() {
@@ -392,11 +392,11 @@ impl Telnet {
                     self.output("\n -> From ");
                 }
                 self.output(from);
-                if to.sessions.len() > 1 || !to.discussions.is_empty() {
+                if to.sessions().len() > 1 || !to.discussions().is_empty() {
                     self.output(" to ");
                     let mut first = true;
 
-                    for s in &to.sessions {
+                    for s in &to.sessions() {
                         if first {
                             first = false;
                         } else {
@@ -405,15 +405,15 @@ impl Telnet {
                         self.output(&s.name_only());
                     }
 
-                    if !to.discussions.is_empty() {
+                    if !to.discussions().is_empty() {
                         if !first {
                             self.output("; ");
                         }
-                        let s = if to.discussions.len() == 1 { "" } else { "s" };
+                        let s = if to.discussions().len() == 1 { "" } else { "s" };
                         self.output(&format!("discussion{s} "));
                         first = true;
 
-                        for discussion in &to.discussions {
+                        for discussion in &to.discussions() {
                             if first {
                                 first = false;
                             } else {

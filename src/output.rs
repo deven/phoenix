@@ -387,7 +387,7 @@ impl Message {
         &self.0.text
     }
 
-    pub fn to(&self) -> &Arc<Sendlist> {
+    pub fn to(&self) -> &Sendlist {
         &self.0.to
     }
 

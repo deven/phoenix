@@ -7,13 +7,28 @@
 // SPDX-License-Identifier: MIT
 //
 
+use crate::atomic::{AtomicText, AtomicVector};
 use crate::constants::*;
 use crate::discussion::Discussion;
 use crate::session::Session;
 use crate::set::Set;
 use crate::string::isspace;
 use crate::text::Text;
+use im::Vector;
 use std::fmt::Write;
+use std::sync::Arc;
+
+// Sendlist handle.  (This is cheap to clone; all clones refer to the same sendlist.)
+#[derive(Debug, Clone, PartialEq)]
+pub struct Sendlist(pub Arc<SendlistInner>);
+
+#[derive(Debug, PartialEq)]
+pub struct SendlistInner {
+    pub errors: AtomicText,
+    pub typed: AtomicText,
+    pub sessions: AtomicVector<Session>,       // in the order they were named
+    pub discussions: AtomicVector<Discussion>, // in the order they were named
+}
 
 // Convert a typed sendlist to internal form, handling backslashes, quotes,
 // underscores and commas.
@@ -42,32 +57,88 @@ pub fn parse_sendlist(args: &str, slist: &mut String) {
     }
 }
 
-#[derive(Debug, Default, PartialEq)]
-pub struct Sendlist {
-    pub errors: String,
-    pub typed: String,
-    pub sessions: Vec<Session>,
-    pub discussions: Vec<Discussion>,
-}
-
 impl Sendlist {
+    pub fn errors(&self) -> Text {
+        self.0.errors.snapshot()
+    }
+
+    pub fn typed(&self) -> Text {
+        self.0.typed.snapshot()
+    }
+
+    pub fn sessions(&self) -> Vector<Session> {
+        self.0.sessions.snapshot()
+    }
+
+    pub fn discussions(&self) -> Vector<Discussion> {
+        self.0.discussions.snapshot()
+    }
+
+    pub fn set_errors(&self, value: Text) {
+        self.0.errors.set(value);
+    }
+
+    pub fn set_typed(&self, value: Text) {
+        self.0.typed.set(value);
+    }
+
+    pub fn set_sessions(&self, value: Vector<Session>) {
+        self.0.sessions.set(value);
+    }
+
+    // Add a session, after the others, unless already there.
+    pub fn add_session(&self, session: Session) {
+        let mut sessions = self.0.sessions.snapshot();
+        sessions.add(session);
+        self.0.sessions.set(sessions);
+    }
+
+    pub fn remove_session(&self, session: &Session) {
+        let mut sessions = self.0.sessions.snapshot();
+        sessions.retain(|s| s != session);
+        self.0.sessions.set(sessions);
+    }
+
+    pub fn set_discussions(&self, value: Vector<Discussion>) {
+        self.0.discussions.set(value);
+    }
+
+    // Add a discussion, after the others, unless already there.
+    pub fn add_discussion(&self, discussion: Discussion) {
+        let mut discussions = self.0.discussions.snapshot();
+        discussions.add(discussion);
+        self.0.discussions.set(discussions);
+    }
+
+    pub fn remove_discussion(&self, discussion: &Discussion) {
+        let mut discussions = self.0.discussions.snapshot();
+        discussions.retain(|d| d != discussion);
+        self.0.discussions.set(discussions);
+    }
+
     pub fn new(sender: &Session, typed: &str, multi: bool, do_sessions: bool, do_discussions: bool) -> Self {
-        let mut sendlist = Sendlist::default();
+        let inner = SendlistInner {
+            errors: AtomicText::new(Text::new("")),
+            typed: AtomicText::new(Text::new("")),
+            sessions: AtomicVector::empty(),
+            discussions: AtomicVector::empty(),
+        };
+        let sendlist = Sendlist(Arc::new(inner));
         sendlist.set(sender, typed, multi, do_sessions, do_discussions);
         sendlist
     }
 
-    pub fn set(&mut self, sender: &Session, typed: &str, multi: bool, do_sessions: bool, do_discussions: bool) -> &mut Self {
+    pub fn set(&self, sender: &Session, typed: &str, multi: bool, do_sessions: bool, do_discussions: bool) -> &Self {
         let mut nonmatches: Vec<Text> = Vec::new();
 
-        if self.typed == typed {
+        if self.0.typed.snapshot().as_str() == typed {
             return self; // Return if sendlist unchanged.
         }
 
-        self.errors.clear(); // Otherwise, reinitialize.
-        self.typed = typed.to_string();
-        self.sessions.clear();
-        self.discussions.clear();
+        // Otherwise, reinitialize.
+        let mut errors = String::new();
+        let mut session_set = Vector::new();
+        let mut discussion_set = Vector::new();
 
         // Loop for each sendlist component.
         for start in typed.split(SEPARATOR) {
@@ -81,10 +152,10 @@ impl Sendlist {
 
             if session.is_some() || discussion.is_some() {
                 if let Some(session) = session {
-                    self.sessions.add(session);
+                    session_set.add(session);
                 }
                 if let Some(discussion) = discussion {
-                    self.discussions.add(discussion);
+                    discussion_set.add(discussion);
                 }
             } else {
                 let tmp = start.replace(UNQUOTED_UNDERSCORE, "_");
@@ -93,11 +164,11 @@ impl Sendlist {
 
                 if multi {
                     for session in &sessionmatches {
-                        self.sessions.add(session.clone());
+                        session_set.add(session.clone());
                     }
 
                     for discussion in &discussionmatches {
-                        self.discussions.add(discussion.clone());
+                        discussion_set.add(discussion.clone());
                     }
                 } else {
                     if sessions > 0 {
@@ -105,18 +176,18 @@ impl Sendlist {
                             match i {
                                 0 => {
                                     let s = if sessions == 1 { "" } else { "s" };
-                                    let _ = write!(self.errors, "\"{tmp}\" matches {sessions} name{s}: ");
+                                    let _ = write!(errors, "\"{tmp}\" matches {sessions} name{s}: ");
                                 }
-                                _ if i == sessions - 1 => self.errors += " and ",
-                                _ => self.errors += ", ",
+                                _ if i == sessions - 1 => errors += " and ",
+                                _ => errors += ", ",
                             }
 
-                            self.errors += &session.name_only();
+                            errors += &session.name_only();
                         }
 
-                        self.errors += if discussions > 0 { "; " } else { ".\n" };
+                        errors += if discussions > 0 { "; " } else { ".\n" };
                     } else if discussions > 0 {
-                        let _ = write!(self.errors, "\"{tmp}\" matches ");
+                        let _ = write!(errors, "\"{tmp}\" matches ");
                     }
 
                     if discussions > 0 {
@@ -124,16 +195,16 @@ impl Sendlist {
                             match i {
                                 0 => {
                                     let s = if discussions == 1 { "" } else { "s" };
-                                    let _ = write!(self.errors, "{discussions} discussion{s}: ");
+                                    let _ = write!(errors, "{discussions} discussion{s}: ");
                                 }
-                                _ if i == discussions - 1 => self.errors += " and ",
-                                _ => self.errors += ", ",
+                                _ if i == discussions - 1 => errors += " and ",
+                                _ => errors += ", ",
                             }
 
-                            self.errors += &discussion.name();
+                            errors += &discussion.name();
                         }
 
-                        self.errors += ".\n";
+                        errors += ".\n";
                     }
                 }
 
@@ -145,65 +216,83 @@ impl Sendlist {
 
         if !nonmatches.is_empty() {
             for (i, name) in nonmatches.iter().enumerate() {
-                self.errors += match i {
+                errors += match i {
                     0 => "No names matched \"",
                     _ if i == nonmatches.len() - 1 => "\" or \"",
                     _ => "\", \"",
                 };
 
-                self.errors += name;
+                errors += name;
             }
 
-            self.errors += "\".\n";
+            errors += "\".\n";
         }
+
+        // Update all atomic fields.
+        self.0.errors.set(Text::new(&errors));
+        self.0.typed.set(Text::new(typed));
+        self.0.sessions.set(session_set);
+        self.0.discussions.set(discussion_set);
 
         self
     }
 
-    // Return a copy of the sendlist without any sessions that have signed off,
-    // discussions that have been destroyed, or discussions that the sender is
-    // no longer a member of, since the sendlist was created, which are
-    // described in "departed", or None if there are none.  (The sendlist itself
-    // is not modified, since it may be shared with queued messages.)
+    // Is this the same Sendlist object?
+    pub fn same(&self, other: &Sendlist) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
+    // Return a copy of the sendlist without any sessions that have signed off, discussions that have been destroyed, or
+    // discussions that the sender is no longer a member of, since the sendlist was created, which are described in
+    // "departed", or None if there are none.  (The sendlist itself is not modified, since it may be shared with queued
+    // messages.)
     pub fn without_departed(&self, sender: &Session, departed: &mut String) -> Option<Sendlist> {
-        let mut copy = Sendlist { errors: self.errors.clone(), typed: self.typed.clone(), ..Sendlist::default() };
+        let mut sessions = Vector::new();
+        let mut discussions = Vector::new();
         let mut changed = false;
 
-        for session in &self.sessions {
+        for session in self.sessions().iter() {
             if session.signed_on() {
-                copy.sessions.push(session.clone());
+                sessions.push_back(session.clone());
             } else {
                 let name = session.name_only();
-                departed.push_str(&format!("{name} is no longer signed on.\n"));
+                let _ = writeln!(departed, "{name} is no longer signed on.");
                 changed = true;
             }
         }
 
-        for discussion in &self.discussions {
+        for discussion in self.discussions().iter() {
             let name = discussion.name();
             if discussion.destroyed() {
-                departed.push_str(&format!("Discussion {name} no longer exists.\n"));
+                let _ = writeln!(departed, "Discussion {name} no longer exists.");
                 changed = true;
             } else if !discussion.is_member(sender) {
-                departed.push_str(&format!("You are not a member of discussion {name}.\n"));
+                let _ = writeln!(departed, "You are not a member of discussion {name}.");
                 changed = true;
             } else {
-                copy.discussions.push(discussion.clone());
+                discussions.push_back(discussion.clone());
             }
         }
 
-        changed.then_some(copy)
+        changed.then(|| {
+            Sendlist(Arc::new(SendlistInner {
+                errors: AtomicText::new(self.errors()),
+                typed: AtomicText::new(self.typed()),
+                sessions: AtomicVector::new(sessions),
+                discussions: AtomicVector::new(discussions),
+            }))
+        })
     }
 
     // Enqueues message to sendlist, returns count of recipients.
     pub fn expand(&self, who: &mut Vec<Session>, sender: Option<&Session>) -> usize {
         who.clear();
 
-        for session in &self.sessions {
+        for session in self.sessions().iter() {
             who.add(session.clone());
         }
 
-        for discussion in &self.discussions {
+        for discussion in self.discussions().iter() {
             for session in discussion.members() {
                 if Some(&session) != sender {
                     who.add(session);
@@ -218,4 +307,5 @@ impl Sendlist {
 const fn assert_send_sync_static<T: Send + Sync + 'static>() {}
 const _: () = {
     assert_send_sync_static::<Sendlist>();
+    assert_send_sync_static::<SendlistInner>();
 };

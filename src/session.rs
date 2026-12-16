@@ -9,8 +9,8 @@
 
 use crate::VERSION;
 use crate::atomic::{
-    AtomicAwayState, AtomicHashMap, AtomicLoginState, AtomicMessageOption, AtomicName, AtomicTelnetOption, AtomicText, AtomicTimestamp, AtomicUserOption,
-    AtomicVector,
+    AtomicAwayState, AtomicHashMap, AtomicLoginState, AtomicMessageOption, AtomicName, AtomicSendlistOption, AtomicTelnetOption, AtomicText, AtomicTimestamp,
+    AtomicUserOption, AtomicVector,
 };
 use crate::constants::*;
 use crate::discussion::Discussion;
@@ -139,32 +139,32 @@ pub struct Session(pub Arc<SessionInner>);
 // Data about a particular session.
 #[derive(Debug)]
 pub struct SessionInner {
-    pub id: usize,                                      // session ID, unique while the server runs
-    pub server: Server,                                 // server this session belongs to
-    pub user: AtomicUserOption,                         // user this session belongs to
-    pub telnet: AtomicTelnetOption,                     // telnet connection for this session
-    pub login_state: AtomicLoginState,                  // login state, for input processor
-    pub lines: Mutex<VecDeque<String>>,                 // unprocessed input lines
-    pub output_buffer: Mutex<OutputBuffer>,             // temporary output buffer
-    pub pending: OutputStream,                          // pending output stream
-    pub user_vars: ArcSwap<HashMap<String, String>>,    // session-level user variables
-    pub sys_vars: ArcSwap<HashMap<String, String>>,     // session-level system variables
-    pub login_time: AtomicTimestamp,                    // time logged in
-    pub idle_since: AtomicTimestamp,                    // time session has been idle since
-    pub away: AtomicAwayState,                          // here/away/busy/gone state
-    pub signal_public: AtomicBool,                      // Signal for public messages?
-    pub signal_private: AtomicBool,                     // Signal for private messages?
-    pub signed_on: AtomicBool,                          // Session signed on?
-    pub closing: AtomicBool,                            // Session closing?
-    pub attempts: AtomicI32,                            // login attempts
-    pub priv_level: AtomicI32,                          // current privilege level
-    pub name: AtomicName,                               // current user name (pseudo) and blurb
-    pub last_message: AtomicMessageOption,              // last message sent
-    pub default_sendlist: Mutex<Option<Arc<Sendlist>>>, // current default sendlist
-    pub last_sendlist: Mutex<Option<Arc<Sendlist>>>,    // last explicit sendlist
-    pub last_explicit: AtomicText,                      // last explicit sendlist typed
-    pub reply_sendlist: AtomicText,                     // last explicit sendlist typed
-    pub oops_text: AtomicText,                          // /oops message text
+    pub id: usize,                                   // session ID, unique while the server runs
+    pub server: Server,                              // server this session belongs to
+    pub user: AtomicUserOption,                      // user this session belongs to
+    pub telnet: AtomicTelnetOption,                  // telnet connection for this session
+    pub login_state: AtomicLoginState,               // login state, for input processor
+    pub lines: Mutex<VecDeque<String>>,              // unprocessed input lines
+    pub output_buffer: Mutex<OutputBuffer>,          // temporary output buffer
+    pub pending: OutputStream,                       // pending output stream
+    pub user_vars: ArcSwap<HashMap<String, String>>, // session-level user variables
+    pub sys_vars: ArcSwap<HashMap<String, String>>,  // session-level system variables
+    pub login_time: AtomicTimestamp,                 // time logged in
+    pub idle_since: AtomicTimestamp,                 // time session has been idle since
+    pub away: AtomicAwayState,                       // here/away/busy/gone state
+    pub signal_public: AtomicBool,                   // Signal for public messages?
+    pub signal_private: AtomicBool,                  // Signal for private messages?
+    pub signed_on: AtomicBool,                       // Session signed on?
+    pub closing: AtomicBool,                         // Session closing?
+    pub attempts: AtomicI32,                         // login attempts
+    pub priv_level: AtomicI32,                       // current privilege level
+    pub name: AtomicName,                            // current user name (pseudo) and blurb
+    pub last_message: AtomicMessageOption,           // last message sent
+    pub default_sendlist: AtomicSendlistOption,      // current default sendlist
+    pub last_sendlist: AtomicSendlistOption,         // last explicit sendlist
+    pub last_explicit: AtomicText,                   // last explicit sendlist typed
+    pub reply_sendlist: AtomicText,                  // last explicit sendlist typed
+    pub oops_text: AtomicText,                       // /oops message text
 }
 
 // Sessions are compared by identity.
@@ -223,8 +223,8 @@ impl Session {
             priv_level: AtomicI32::new(0), // No privileges yet.
             name: AtomicName::new(Name::new("", None)),
             last_message: AtomicMessageOption::new(None),
-            default_sendlist: Mutex::new(None),
-            last_sendlist: Mutex::new(None),
+            default_sendlist: AtomicSendlistOption::new(None),
+            last_sendlist: AtomicSendlistOption::new(None),
             last_explicit: AtomicText::new(Text::default()),
             reply_sendlist: AtomicText::new(Text::default()),
             // Set default /oops text.
@@ -475,20 +475,20 @@ impl Session {
         self.0.last_message.set(value);
     }
 
-    pub fn default_sendlist(&self) -> Option<Arc<Sendlist>> {
-        self.0.default_sendlist.lock().clone()
+    pub fn default_sendlist(&self) -> Option<Sendlist> {
+        self.0.default_sendlist.snapshot()
     }
 
-    pub fn set_default_sendlist(&self, value: Option<Arc<Sendlist>>) {
-        *self.0.default_sendlist.lock() = value;
+    pub fn set_default_sendlist(&self, value: Option<Sendlist>) {
+        self.0.default_sendlist.set(value);
     }
 
-    pub fn last_sendlist(&self) -> Option<Arc<Sendlist>> {
-        self.0.last_sendlist.lock().clone()
+    pub fn last_sendlist(&self) -> Option<Sendlist> {
+        self.0.last_sendlist.snapshot()
     }
 
-    pub fn set_last_sendlist(&self, value: Option<Arc<Sendlist>>) {
-        *self.0.last_sendlist.lock() = value;
+    pub fn set_last_sendlist(&self, value: Option<Sendlist>) {
+        self.0.last_sendlist.set(value);
     }
 
     pub fn last_explicit(&self) -> Text {
@@ -863,8 +863,8 @@ impl Session {
     }
 
     // Print a set of sessions.
-    pub fn print_sessions(&self, sessions: &[Session]) {
-        for (i, session) in sessions.iter().enumerate() {
+    pub fn print_sessions<'a>(&self, sessions: impl IntoIterator<Item = &'a Session>) {
+        for (i, session) in sessions.into_iter().enumerate() {
             if i > 0 {
                 self.output(", ");
             }
@@ -873,8 +873,8 @@ impl Session {
     }
 
     // Print a set of discussions.
-    pub fn print_discussions(&self, discussions: &[Discussion]) {
-        for (i, discussion) in discussions.iter().enumerate() {
+    pub fn print_discussions<'a>(&self, discussions: impl IntoIterator<Item = &'a Discussion>) {
+        for (i, discussion) in discussions.into_iter().enumerate() {
             if i > 0 {
                 self.output(", ");
             }
@@ -2017,14 +2017,14 @@ impl Session {
                 }
                 self.output(".\n");
             }
-            if !sendlist.errors.is_empty() {
+            if !sendlist.errors().is_empty() {
                 self.output("\x07\x07");
-                self.output(&sendlist.errors);
+                self.output(&sendlist.errors());
             }
             return true;
         }
 
-        *errors = sendlist.errors.clone();
+        *errors = sendlist.errors().to_string();
 
         if count != 0 {
             let sessions = SESSIONS.len();
@@ -2311,7 +2311,7 @@ impl Session {
         let mut slist = String::new();
         parse_sendlist(args, &mut slist); // Parse names the same way as /send.
 
-        let mut sendlist = Sendlist::new(self, &slist, true, false, true);
+        let sendlist = Sendlist::new(self, &slist, true, false, true);
         let now = Timestamp::now();
         let mut extend = 0;
 
@@ -2321,20 +2321,20 @@ impl Session {
             return;
         }
 
-        if !args.is_empty() && sendlist.discussions.is_empty() {
-            self.output(&sendlist.errors);
+        if !args.is_empty() && sendlist.discussions().is_empty() {
+            self.output(&sendlist.errors());
             return;
         }
 
         // Handle arguments.
         if args.is_empty() {
             for disc in Self::discussions() {
-                sendlist.discussions.add(disc);
+                sendlist.add_discussion(disc);
             }
         }
 
         // Scan users for long idle times.
-        for discussion in &sendlist.discussions {
+        for discussion in &sendlist.discussions() {
             let days = ((now - discussion.idle_since()) / 86400) as i32;
             if days == 0 {
                 continue;
@@ -2349,7 +2349,7 @@ impl Session {
         let pad = "";
         self.output(&format!("\n Name            Users{pad:extend$}  Idle  Title\n ----            -----{pad:extend$}  ----  -----\n"));
 
-        for discussion in &sendlist.discussions {
+        for discussion in &sendlist.discussions() {
             self.output_char(SPACE);
             let (members, member) = {
                 let members = discussion.members();
@@ -2389,9 +2389,9 @@ impl Session {
                 self.output("<Private>\n");
             }
         }
-        if !sendlist.errors.is_empty() {
+        if !sendlist.errors().is_empty() {
             self.output("\x07\x07");
-            self.output(&sendlist.errors);
+            self.output(&sendlist.errors());
         }
     }
 
@@ -2473,12 +2473,12 @@ impl Session {
         } else {
             // Set new sendlist.
             parse_sendlist(args, &mut slist);
-            let sendlist = Arc::new(Sendlist::new(self, &slist, false, true, true));
-            if !sendlist.errors.is_empty() {
+            let sendlist = Sendlist::new(self, &slist, false, true, true);
+            if !sendlist.errors().is_empty() {
                 self.output("\x07\x07");
-                self.output(&sendlist.errors);
+                self.output(&sendlist.errors());
             }
-            if (sendlist.sessions.is_empty() && sendlist.discussions.is_empty()) || !sendlist.errors.is_empty() {
+            if (sendlist.sessions().is_empty() && sendlist.discussions().is_empty()) || !sendlist.errors().is_empty() {
                 self.output("Your default sendlist is unchanged.\n");
                 return;
             }
@@ -2494,15 +2494,15 @@ impl Session {
 
     // Print the sessions and discussions of a sendlist.
     pub fn print_sendlist(&self, sendlist: &Sendlist) {
-        if !sendlist.sessions.is_empty() {
-            self.print_sessions(&sendlist.sessions);
-            if !sendlist.discussions.is_empty() {
-                let s = if sendlist.discussions.len() == 1 { "" } else { "s" };
+        if !sendlist.sessions().is_empty() {
+            self.print_sessions(&sendlist.sessions());
+            if !sendlist.discussions().is_empty() {
+                let s = if sendlist.discussions().len() == 1 { "" } else { "s" };
                 self.output(&format!(" and discussion{s} "));
-                self.print_discussions(&sendlist.discussions);
+                self.print_discussions(&sendlist.discussions());
             }
         } else {
-            self.print_discussions(&sendlist.discussions);
+            self.print_discussions(&sendlist.discussions());
         }
     }
 
@@ -2873,7 +2873,7 @@ impl Session {
 
         let mut slist = String::new();
         parse_sendlist(args, &mut slist);
-        let sendlist = Arc::new(Sendlist::new(self, &slist, false, true, true));
+        let sendlist = Sendlist::new(self, &slist, false, true, true);
 
         self.send_message(&sendlist, last_message.text());
     }
@@ -2903,15 +2903,15 @@ impl Session {
             let mut slist = String::new();
             parse_sendlist(args, &mut slist);
 
-            let sendlist = Arc::new(Sendlist::new(self, &slist, false, true, true));
+            let sendlist = Sendlist::new(self, &slist, false, true, true);
             let oops_text = self.oops_text();
             let mut recipients = Vec::new();
 
             // Don't send the /oops text unless the message can be resent.
             if sendlist.expand(&mut recipients, Some(self)) == 0 {
-                if !sendlist.errors.is_empty() {
+                if !sendlist.errors().is_empty() {
                     self.output("\x07\x07");
-                    self.output(&sendlist.errors);
+                    self.output(&sendlist.errors());
                 }
                 self.output("(message not sent)\n");
                 return;
@@ -3335,7 +3335,7 @@ impl Session {
             }
         }
 
-        let sendlist = sendlist.unwrap_or_else(|| Arc::new(Sendlist::new(self, &send, false, true, true)));
+        let sendlist = sendlist.unwrap_or_else(|| Sendlist::new(self, &send, false, true, true));
 
         // Save last sendlist if explicit.
         if is_explicit {
@@ -3346,7 +3346,7 @@ impl Session {
     }
 
     // Send message to sendlist.
-    pub fn send_message(&self, sendlist: &Arc<Sendlist>, msg: &str) {
+    pub fn send_message(&self, sendlist: &Sendlist, msg: &str) {
         let mut recipients = Vec::new();
         let now = Timestamp::now();
         let mut departed = String::new();
@@ -3356,23 +3356,24 @@ impl Session {
         // was created, also updating the default and last sendlists, so the
         // same departures aren't reported again.  (If no recipients remain, turn
         // off the default or last sendlist instead.)
-        let remaining = sendlist.without_departed(self, &mut departed).map(Arc::new);
+        let remaining = sendlist.without_departed(self, &mut departed);
         if let Some(remaining) = &remaining {
-            let empty = remaining.sessions.is_empty() && remaining.discussions.is_empty();
-            for saved in [&self.0.default_sendlist, &self.0.last_sendlist] {
-                let mut saved = saved.lock();
-                if saved.as_ref().is_some_and(|saved| Arc::ptr_eq(saved, sendlist)) {
-                    *saved = (!empty).then(|| remaining.clone());
-                }
+            let empty = remaining.sessions().is_empty() && remaining.discussions().is_empty();
+            let updated = (!empty).then(|| remaining.clone());
+            if self.default_sendlist().is_some_and(|default_sendlist| default_sendlist.same(sendlist)) {
+                self.set_default_sendlist(updated.clone());
+            }
+            if self.last_sendlist().is_some_and(|last_sendlist| last_sendlist.same(sendlist)) {
+                self.set_last_sendlist(updated);
             }
         }
         let sendlist = remaining.as_ref().unwrap_or(sendlist);
         let count = sendlist.expand(&mut recipients, Some(self));
 
         if count == 0 {
-            if !sendlist.errors.is_empty() || !departed.is_empty() {
+            if !sendlist.errors().is_empty() || !departed.is_empty() {
                 self.output("\x07\x07");
-                self.output(&sendlist.errors);
+                self.output(&sendlist.errors());
                 self.output(&departed);
             }
             self.output("(message not sent)\n");
@@ -3390,7 +3391,7 @@ impl Session {
 
         self.output("(message sent to ");
         let mut first = true;
-        for session in &sendlist.sessions {
+        for session in &sendlist.sessions() {
             if first {
                 first = false;
             } else {
@@ -3436,34 +3437,34 @@ impl Session {
             }
         }
 
-        if !sendlist.discussions.is_empty() {
+        if !sendlist.discussions().is_empty() {
             if !first {
                 self.output("; ");
             }
-            let s = if sendlist.discussions.len() == 1 { "" } else { "s" };
+            let s = if sendlist.discussions().len() == 1 { "" } else { "s" };
             self.output(&format!("discussion{s} "));
-            self.print_discussions(&sendlist.discussions);
+            self.print_discussions(&sendlist.discussions());
 
-            for discussion in &sendlist.discussions {
+            for discussion in &sendlist.discussions() {
                 discussion.set_idle_since(now);
             }
         }
 
         if count > 1 {
             self.output(&format!(".) [{count} people]\n"));
-        } else if count == 1 && !sendlist.discussions.is_empty() {
+        } else if count == 1 && !sendlist.discussions().is_empty() {
             self.output(".) [1 person]\n");
         } else {
             self.output(".)\n");
         }
 
-        if !sendlist.errors.is_empty() || !departed.is_empty() {
+        if !sendlist.errors().is_empty() || !departed.is_empty() {
             self.output("\x07\x07");
-            self.output(&sendlist.errors);
+            self.output(&sendlist.errors());
             self.output(&departed);
         }
 
-        let last_message = Message::new(OutputType::PrivateMessage, self.name(), sendlist.clone(), msg);
+        let last_message = Message::new(OutputType::PrivateMessage, self.name(), Arc::new(sendlist.clone()), msg);
         self.set_last_message(Some(last_message.clone()));
         for session in recipients {
             session.enqueue(last_message.clone());

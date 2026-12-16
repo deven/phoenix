@@ -10,6 +10,7 @@
 use crate::discussion::{Discussion, DiscussionInner};
 use crate::name::{Name, NameInner};
 use crate::output::{Message, MessageInner};
+use crate::sendlist::{Sendlist, SendlistInner};
 use crate::session::{AwayState, LoginState, Session, SessionInner};
 use crate::telnet::{Telnet, TelnetInner};
 use crate::text::Text;
@@ -516,6 +517,12 @@ impl<T: Clone> From<Vector<T>> for AtomicVector<T> {
     }
 }
 
+impl<T: Clone + PartialEq> PartialEq for AtomicVector<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.snapshot() == other.snapshot()
+    }
+}
+
 /// Lock-free atomic OrdMap storage using arc_swap.
 #[derive(Debug)]
 pub struct AtomicOrdMap<K: Ord + Clone, V: Clone>(ArcSwap<OrdMap<K, V>>);
@@ -1014,6 +1021,112 @@ impl From<Option<Message>> for AtomicMessageOption {
 impl From<Message> for AtomicMessageOption {
     fn from(message: Message) -> Self {
         Self::new(Some(message))
+    }
+}
+
+/// Lock-free atomic required Sendlist storage using arc_swap.
+#[derive(Debug)]
+pub struct AtomicSendlist(ArcSwap<SendlistInner>);
+
+/// Borrow that pins the current value (no Arc clone).
+pub struct SendlistBorrow(Guard<Arc<SendlistInner>>);
+
+impl AsRef<SendlistInner> for SendlistBorrow {
+    fn as_ref(&self) -> &SendlistInner {
+        &self.0
+    }
+}
+
+impl AtomicSendlist {
+    pub fn new(sendlist: Sendlist) -> Self {
+        Self(ArcSwap::new(sendlist.0))
+    }
+
+    /// Zero-clone, guard-backed borrow valid for this scope.
+    pub fn borrow(&self) -> SendlistBorrow {
+        SendlistBorrow(self.0.load())
+    }
+
+    /// Snapshot: clones the Arc (no guard to hold).
+    pub fn snapshot(&self) -> Sendlist {
+        Sendlist(self.0.load_full())
+    }
+
+    pub fn set(&self, sendlist: Sendlist) {
+        self.0.store(sendlist.0)
+    }
+}
+
+impl From<Sendlist> for AtomicSendlist {
+    fn from(sendlist: Sendlist) -> Self {
+        Self::new(sendlist)
+    }
+}
+
+/// Lock-free atomic optional Sendlist storage using arc_swap.
+#[derive(Debug)]
+pub struct AtomicSendlistOption(ArcSwapOption<SendlistInner>);
+
+/// Borrow that pins the current value (no Arc clone).
+pub struct OptionSendlistBorrow(Guard<Option<Arc<SendlistInner>>>);
+
+impl OptionSendlistBorrow {
+    pub fn as_ref(&self) -> Option<&SendlistInner> {
+        self.0.as_ref().map(|arc| &**arc)
+    }
+
+    pub fn is_some(&self) -> bool {
+        self.0.is_some()
+    }
+
+    pub fn is_none(&self) -> bool {
+        self.0.is_none()
+    }
+}
+
+impl AtomicSendlistOption {
+    pub fn new(sendlist: Option<Sendlist>) -> Self {
+        Self(ArcSwapOption::new(sendlist.map(|s| s.0)))
+    }
+
+    /// Zero-clone, guard-backed borrow valid for this scope.
+    pub fn borrow(&self) -> OptionSendlistBorrow {
+        OptionSendlistBorrow(self.0.load())
+    }
+
+    /// Snapshot: clones the Arc (no guard to hold).
+    pub fn snapshot(&self) -> Option<Sendlist> {
+        self.0.load_full().map(Sendlist)
+    }
+
+    pub fn set(&self, sendlist: Option<Sendlist>) {
+        self.0.store(sendlist.map(|s| s.0))
+    }
+
+    pub fn is_some(&self) -> bool {
+        self.0.load().is_some()
+    }
+
+    pub fn is_none(&self) -> bool {
+        self.0.load().is_none()
+    }
+}
+
+impl Default for AtomicSendlistOption {
+    fn default() -> Self {
+        Self::new(None)
+    }
+}
+
+impl From<Option<Sendlist>> for AtomicSendlistOption {
+    fn from(sendlist: Option<Sendlist>) -> Self {
+        Self::new(sendlist)
+    }
+}
+
+impl From<Sendlist> for AtomicSendlistOption {
+    fn from(sendlist: Sendlist) -> Self {
+        Self::new(Some(sendlist))
     }
 }
 
@@ -1565,6 +1678,8 @@ const _: () = {
     assert_send_sync_static::<AtomicNameOption>();
     assert_send_sync_static::<AtomicOrdMap<u8, u16>>();
     assert_send_sync_static::<AtomicOrdSet<u8>>();
+    assert_send_sync_static::<AtomicSendlist>();
+    assert_send_sync_static::<AtomicSendlistOption>();
     assert_send_sync_static::<AtomicSession>();
     assert_send_sync_static::<AtomicSessionOption>();
     assert_send_sync_static::<AtomicTelnet>();
@@ -1588,12 +1703,14 @@ const _: () = {
     assert_send_sync_static::<OptionDiscussionBorrow>();
     assert_send_sync_static::<OptionMessageBorrow>();
     assert_send_sync_static::<OptionNameBorrow>();
+    assert_send_sync_static::<OptionSendlistBorrow>();
     assert_send_sync_static::<OptionSessionBorrow>();
     assert_send_sync_static::<OptionTelnetBorrow>();
     assert_send_sync_static::<OptionTextBorrow>();
     assert_send_sync_static::<OptionUserBorrow>();
     assert_send_sync_static::<OrdMapBorrow<u8, u16>>();
     assert_send_sync_static::<OrdSetBorrow<u8>>();
+    assert_send_sync_static::<SendlistBorrow>();
     assert_send_sync_static::<SessionBorrow>();
     assert_send_sync_static::<TelnetBorrow>();
     assert_send_sync_static::<TextBorrow>();
