@@ -33,6 +33,7 @@
 //!    the provided operations instead.
 
 use crate::discussion::{Discussion, DiscussionInner};
+use crate::editor::{Editor, EditorInner};
 use crate::login::{Login, LoginInner, LoginState};
 use crate::name::{Name, NameInner};
 use crate::output::{Message, MessageInner};
@@ -752,6 +753,7 @@ atomic_handle!(Discussion, DiscussionInner, AtomicDiscussion, DiscussionBorrow, 
 atomic_handle!(Message, MessageInner, AtomicMessage, MessageBorrow, AtomicMessageOption, OptionMessageBorrow);
 atomic_handle!(Name, NameInner, AtomicName, NameBorrow, AtomicNameOption, OptionNameBorrow);
 atomic_handle!(Sendlist, SendlistInner, AtomicSendlist, SendlistBorrow, AtomicSendlistOption, OptionSendlistBorrow);
+atomic_handle!(Editor, EditorInner, AtomicEditor, EditorBorrow, AtomicEditorOption, OptionEditorBorrow);
 atomic_handle!(Login, LoginInner, AtomicLogin, LoginBorrow, AtomicLoginOption, OptionLoginBorrow);
 atomic_handle!(Session, SessionInner, AtomicSession, SessionBorrow, AtomicSessionOption, OptionSessionBorrow);
 atomic_handle!(Telnet, TelnetInner, AtomicTelnet, TelnetBorrow, AtomicTelnetOption, OptionTelnetBorrow);
@@ -771,23 +773,23 @@ impl NameBorrow {
     }
 }
 
-impl AtomicTelnetOption {
-    /// Get the prompt if telnet exists.
+impl AtomicEditorOption {
+    /// Get the prompt if there is an editor.
     pub fn prompt(&self) -> Option<Text> {
-        self.snapshot().map(|telnet| telnet.editor().prompt())
+        self.snapshot().map(|editor| editor.prompt())
     }
 
-    /// Set do echo flag if telnet exists.
+    /// Set do echo flag if there is an editor.
     pub fn set_do_echo(&self, value: bool) {
-        if let Some(telnet) = self.snapshot() {
-            telnet.editor().set_do_echo(value);
+        if let Some(editor) = self.snapshot() {
+            editor.set_do_echo(value);
         }
     }
 
-    /// Output to telnet if it exists.
+    /// Output to the editor if there is one.
     pub fn output(&self, text: &str) {
-        if let Some(telnet) = self.snapshot() {
-            telnet.output(text);
+        if let Some(editor) = self.snapshot() {
+            editor.output(text);
         }
     }
 }
@@ -821,6 +823,8 @@ const _: () = {
     assert_send_sync_static::<AtomicI64Option>();
     assert_send_sync_static::<AtomicI8Option>();
     assert_send_sync_static::<AtomicIsizeOption>();
+    assert_send_sync_static::<AtomicEditor>();
+    assert_send_sync_static::<AtomicEditorOption>();
     assert_send_sync_static::<AtomicLogin>();
     assert_send_sync_static::<AtomicLoginOption>();
     assert_send_sync_static::<AtomicLoginState>();

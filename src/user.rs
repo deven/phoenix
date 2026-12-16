@@ -251,7 +251,7 @@ impl UserManager {
 
                 // Close any detached sessions, which could never be reattached.  (Not immediately, since sessions may
                 // be in use by the caller.)
-                for s in g.sessions().iter().filter(|s| s.telnet().is_none()) {
+                for s in g.sessions().iter().filter(|s| s.editor().is_none()) {
                     s.removed_user_event();
                 }
             }

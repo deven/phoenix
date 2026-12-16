@@ -8,10 +8,10 @@
 //
 
 use crate::discussion::Discussion;
+use crate::editor::Editor;
 use crate::name::Name;
 use crate::sendlist::Sendlist;
 use crate::session::Session;
-use crate::telnet::Telnet;
 use crate::text::Text;
 use crate::timestamp::Timestamp;
 use std::sync::Arc;
@@ -76,32 +76,32 @@ impl Output {
         }
     }
 
-    // Output this object to a telnet connection.  (The C++ virtual output() function.)  The time is passed on because
+    // Output this object to the editor of a connection.  (The C++ virtual output() function.)  The time is passed on because
     // the C++ subclasses read it from the base class.
-    pub fn output(&self, telnet: &Telnet) {
+    pub fn output(&self, editor: &Editor) {
         match &self.kind {
-            OutputKind::Text(obj) => obj.output(&self.time, telnet),
-            OutputKind::Message(obj) => obj.output(&self.time, telnet),
-            OutputKind::EntryNotify(obj) => obj.output(&self.time, telnet),
-            OutputKind::ExitNotify(obj) => obj.output(&self.time, telnet),
-            OutputKind::TransferNotify(obj) => obj.output(&self.time, telnet),
-            OutputKind::AttachNotify(obj) => obj.output(&self.time, telnet),
-            OutputKind::DetachNotify(obj) => obj.output(&self.time, telnet),
-            OutputKind::HereNotify(obj) => obj.output(&self.time, telnet),
-            OutputKind::AwayNotify(obj) => obj.output(&self.time, telnet),
-            OutputKind::BusyNotify(obj) => obj.output(&self.time, telnet),
-            OutputKind::GoneNotify(obj) => obj.output(&self.time, telnet),
-            OutputKind::CreateNotify(obj) => obj.output(&self.time, telnet),
-            OutputKind::DestroyNotify(obj) => obj.output(&self.time, telnet),
-            OutputKind::JoinNotify(obj) => obj.output(&self.time, telnet),
-            OutputKind::QuitNotify(obj) => obj.output(&self.time, telnet),
-            OutputKind::PublicNotify(obj) => obj.output(&self.time, telnet),
-            OutputKind::PrivateNotify(obj) => obj.output(&self.time, telnet),
-            OutputKind::PermitNotify(obj) => obj.output(&self.time, telnet),
-            OutputKind::DepermitNotify(obj) => obj.output(&self.time, telnet),
-            OutputKind::AppointNotify(obj) => obj.output(&self.time, telnet),
-            OutputKind::UnappointNotify(obj) => obj.output(&self.time, telnet),
-            OutputKind::RenameNotify(obj) => obj.output(&self.time, telnet),
+            OutputKind::Text(obj) => obj.output(&self.time, editor),
+            OutputKind::Message(obj) => obj.output(&self.time, editor),
+            OutputKind::EntryNotify(obj) => obj.output(&self.time, editor),
+            OutputKind::ExitNotify(obj) => obj.output(&self.time, editor),
+            OutputKind::TransferNotify(obj) => obj.output(&self.time, editor),
+            OutputKind::AttachNotify(obj) => obj.output(&self.time, editor),
+            OutputKind::DetachNotify(obj) => obj.output(&self.time, editor),
+            OutputKind::HereNotify(obj) => obj.output(&self.time, editor),
+            OutputKind::AwayNotify(obj) => obj.output(&self.time, editor),
+            OutputKind::BusyNotify(obj) => obj.output(&self.time, editor),
+            OutputKind::GoneNotify(obj) => obj.output(&self.time, editor),
+            OutputKind::CreateNotify(obj) => obj.output(&self.time, editor),
+            OutputKind::DestroyNotify(obj) => obj.output(&self.time, editor),
+            OutputKind::JoinNotify(obj) => obj.output(&self.time, editor),
+            OutputKind::QuitNotify(obj) => obj.output(&self.time, editor),
+            OutputKind::PublicNotify(obj) => obj.output(&self.time, editor),
+            OutputKind::PrivateNotify(obj) => obj.output(&self.time, editor),
+            OutputKind::PermitNotify(obj) => obj.output(&self.time, editor),
+            OutputKind::DepermitNotify(obj) => obj.output(&self.time, editor),
+            OutputKind::AppointNotify(obj) => obj.output(&self.time, editor),
+            OutputKind::UnappointNotify(obj) => obj.output(&self.time, editor),
+            OutputKind::RenameNotify(obj) => obj.output(&self.time, editor),
         }
     }
 }
@@ -184,8 +184,8 @@ impl TextOutput {
         TextOutput { text: text.into() }
     }
 
-    pub fn output(&self, _time: &Timestamp, telnet: &Telnet) {
-        telnet.output(&self.text);
+    pub fn output(&self, _time: &Timestamp, editor: &Editor) {
+        editor.output(&self.text);
     }
 }
 
@@ -224,8 +224,8 @@ impl Message {
         &self.0.to
     }
 
-    pub fn output(&self, time: &Timestamp, telnet: &Telnet) {
-        telnet.print_message(self.0.message_type, *time, &self.0.from, &self.0.to, &self.0.text);
+    pub fn output(&self, time: &Timestamp, editor: &Editor) {
+        editor.print_message(self.0.message_type, *time, &self.0.from, &self.0.to, &self.0.text);
     }
 }
 
@@ -240,10 +240,10 @@ impl EntryNotify {
         EntryNotify { name: who, time: Timestamp::new(when) }
     }
 
-    pub fn output(&self, time: &Timestamp, telnet: &Telnet) {
+    pub fn output(&self, time: &Timestamp, editor: &Editor) {
         let name = &self.name;
         let stamp = time.stamp();
-        telnet.output(&format!("*** {name} has entered Phoenix! [{stamp}] ***\n"));
+        editor.output(&format!("*** {name} has entered Phoenix! [{stamp}] ***\n"));
     }
 }
 
@@ -257,10 +257,10 @@ impl ExitNotify {
         ExitNotify { name: who }
     }
 
-    pub fn output(&self, time: &Timestamp, telnet: &Telnet) {
+    pub fn output(&self, time: &Timestamp, editor: &Editor) {
         let name = &self.name;
         let stamp = time.stamp();
-        telnet.output(&format!("*** {name} has left Phoenix! [{stamp}] ***\n"));
+        editor.output(&format!("*** {name} has left Phoenix! [{stamp}] ***\n"));
     }
 }
 
@@ -274,10 +274,10 @@ impl TransferNotify {
         TransferNotify { name: who }
     }
 
-    pub fn output(&self, time: &Timestamp, telnet: &Telnet) {
+    pub fn output(&self, time: &Timestamp, editor: &Editor) {
         let name = &self.name;
         let stamp = time.stamp();
-        telnet.output(&format!("*** {name} has transferred to new connection. [{stamp}] ***\n"));
+        editor.output(&format!("*** {name} has transferred to new connection. [{stamp}] ***\n"));
     }
 }
 
@@ -291,10 +291,10 @@ impl AttachNotify {
         AttachNotify { name: who }
     }
 
-    pub fn output(&self, time: &Timestamp, telnet: &Telnet) {
+    pub fn output(&self, time: &Timestamp, editor: &Editor) {
         let name = &self.name;
         let stamp = time.stamp();
-        telnet.output(&format!("*** {name} is now attached. [{stamp}] ***\n"));
+        editor.output(&format!("*** {name} is now attached. [{stamp}] ***\n"));
     }
 }
 
@@ -309,11 +309,11 @@ impl DetachNotify {
         DetachNotify { name: who, intentional: i }
     }
 
-    pub fn output(&self, time: &Timestamp, telnet: &Telnet) {
+    pub fn output(&self, time: &Timestamp, editor: &Editor) {
         let name = &self.name;
         let stamp = time.stamp();
         let intentionally = if self.intentional { "intentionally" } else { "accidentally" };
-        telnet.output(&format!("*** {name} has {intentionally} detached. [{stamp}] ***\n"));
+        editor.output(&format!("*** {name} has {intentionally} detached. [{stamp}] ***\n"));
     }
 }
 
@@ -327,10 +327,10 @@ impl HereNotify {
         HereNotify { name: who }
     }
 
-    pub fn output(&self, time: &Timestamp, telnet: &Telnet) {
+    pub fn output(&self, time: &Timestamp, editor: &Editor) {
         let name = &self.name;
         let stamp = time.stamp();
-        telnet.output(&format!("*** {name} is now here. [{stamp}] ***\n"));
+        editor.output(&format!("*** {name} is now here. [{stamp}] ***\n"));
     }
 }
 
@@ -344,10 +344,10 @@ impl AwayNotify {
         AwayNotify { name: who }
     }
 
-    pub fn output(&self, time: &Timestamp, telnet: &Telnet) {
+    pub fn output(&self, time: &Timestamp, editor: &Editor) {
         let name = &self.name;
         let stamp = time.stamp();
-        telnet.output(&format!("*** {name} is now away. [{stamp}] ***\n"));
+        editor.output(&format!("*** {name} is now away. [{stamp}] ***\n"));
     }
 }
 
@@ -361,10 +361,10 @@ impl BusyNotify {
         BusyNotify { name: who }
     }
 
-    pub fn output(&self, time: &Timestamp, telnet: &Telnet) {
+    pub fn output(&self, time: &Timestamp, editor: &Editor) {
         let name = &self.name;
         let stamp = time.stamp();
-        telnet.output(&format!("*** {name} is now busy. [{stamp}] ***\n"));
+        editor.output(&format!("*** {name} is now busy. [{stamp}] ***\n"));
     }
 }
 
@@ -378,10 +378,10 @@ impl GoneNotify {
         GoneNotify { name: who }
     }
 
-    pub fn output(&self, time: &Timestamp, telnet: &Telnet) {
+    pub fn output(&self, time: &Timestamp, editor: &Editor) {
         let name = &self.name;
         let stamp = time.stamp();
-        telnet.output(&format!("*** {name} is now gone. [{stamp}] ***\n"));
+        editor.output(&format!("*** {name} is now gone. [{stamp}] ***\n"));
     }
 }
 
@@ -397,16 +397,16 @@ impl CreateNotify {
         CreateNotify { discussion: d, public }
     }
 
-    pub fn output(&self, time: &Timestamp, telnet: &Telnet) {
+    pub fn output(&self, time: &Timestamp, editor: &Editor) {
         let discussion = &self.discussion;
         let Some(creator) = &discussion.creator() else { return };
         let disc = &discussion.name();
         let title = &discussion.title();
         let stamp = time.stamp();
         if self.public {
-            telnet.output(&format!("*** {creator} has created discussion {disc}, \"{title}\". [{stamp}] ***\n"));
+            editor.output(&format!("*** {creator} has created discussion {disc}, \"{title}\". [{stamp}] ***\n"));
         } else {
-            telnet.output(&format!("*** {creator} has created private discussion {disc}. [{stamp}] ***\n"));
+            editor.output(&format!("*** {creator} has created private discussion {disc}. [{stamp}] ***\n"));
         }
     }
 }
@@ -422,11 +422,11 @@ impl DestroyNotify {
         DestroyNotify { discussion: d.clone(), name: s.name() }
     }
 
-    pub fn output(&self, time: &Timestamp, telnet: &Telnet) {
+    pub fn output(&self, time: &Timestamp, editor: &Editor) {
         let name = &self.name;
         let disc = &self.discussion.name();
         let stamp = time.stamp();
-        telnet.output(&format!("*** {name} has destroyed discussion {disc}. [{stamp}] ***\n"));
+        editor.output(&format!("*** {name} has destroyed discussion {disc}. [{stamp}] ***\n"));
     }
 }
 
@@ -441,11 +441,11 @@ impl JoinNotify {
         JoinNotify { discussion: d.clone(), name: s.name() }
     }
 
-    pub fn output(&self, time: &Timestamp, telnet: &Telnet) {
+    pub fn output(&self, time: &Timestamp, editor: &Editor) {
         let name = &self.name;
         let disc = &self.discussion.name();
         let stamp = time.stamp();
-        telnet.output(&format!("*** {name} has joined discussion {disc}. [{stamp}] ***\n"));
+        editor.output(&format!("*** {name} has joined discussion {disc}. [{stamp}] ***\n"));
     }
 }
 
@@ -460,11 +460,11 @@ impl QuitNotify {
         QuitNotify { discussion: d.clone(), name: s.name() }
     }
 
-    pub fn output(&self, time: &Timestamp, telnet: &Telnet) {
+    pub fn output(&self, time: &Timestamp, editor: &Editor) {
         let name = &self.name;
         let disc = &self.discussion.name();
         let stamp = time.stamp();
-        telnet.output(&format!("*** {name} has quit discussion {disc}. [{stamp}] ***\n"));
+        editor.output(&format!("*** {name} has quit discussion {disc}. [{stamp}] ***\n"));
     }
 }
 
@@ -479,11 +479,11 @@ impl PublicNotify {
         PublicNotify { discussion: d.clone(), name: s.name() }
     }
 
-    pub fn output(&self, time: &Timestamp, telnet: &Telnet) {
+    pub fn output(&self, time: &Timestamp, editor: &Editor) {
         let name = &self.name;
         let disc = &self.discussion.name();
         let stamp = time.stamp();
-        telnet.output(&format!("*** {name} has made discussion {disc} public. [{stamp}] ***\n"));
+        editor.output(&format!("*** {name} has made discussion {disc} public. [{stamp}] ***\n"));
     }
 }
 
@@ -498,11 +498,11 @@ impl PrivateNotify {
         PrivateNotify { discussion: d.clone(), name: s.name() }
     }
 
-    pub fn output(&self, time: &Timestamp, telnet: &Telnet) {
+    pub fn output(&self, time: &Timestamp, editor: &Editor) {
         let name = &self.name;
         let disc = &self.discussion.name();
         let stamp = time.stamp();
-        telnet.output(&format!("*** {name} has made discussion {disc} private. [{stamp}] ***\n"));
+        editor.output(&format!("*** {name} has made discussion {disc} private. [{stamp}] ***\n"));
     }
 }
 
@@ -519,21 +519,21 @@ impl PermitNotify {
         PermitNotify { discussion: d.clone(), name: s.name(), is_explicit: flag, public: d.is_public() }
     }
 
-    pub fn output(&self, time: &Timestamp, telnet: &Telnet) {
+    pub fn output(&self, time: &Timestamp, editor: &Editor) {
         let discussion = &self.discussion;
         let name = &self.name;
         let disc = &discussion.name();
         let stamp = time.stamp();
         if self.public {
             if self.is_explicit {
-                telnet.output(&format!("*** {name} has repermitted you to discussion {disc}. [{stamp}] ***\n"));
+                editor.output(&format!("*** {name} has repermitted you to discussion {disc}. [{stamp}] ***\n"));
             } else {
-                telnet.output(&format!("*** {name} has explicitly permitted you to public discussion {disc}. [{stamp}] ***\n"));
+                editor.output(&format!("*** {name} has explicitly permitted you to public discussion {disc}. [{stamp}] ***\n"));
             }
         } else if self.is_explicit {
-            telnet.output(&format!("*** {name} has repermitted you to private discussion {disc}. [{stamp}] ***\n"));
+            editor.output(&format!("*** {name} has repermitted you to private discussion {disc}. [{stamp}] ***\n"));
         } else {
-            telnet.output(&format!("*** {name} has permitted you to private discussion {disc}. [{stamp}] ***\n"));
+            editor.output(&format!("*** {name} has permitted you to private discussion {disc}. [{stamp}] ***\n"));
         }
     }
 }
@@ -560,31 +560,31 @@ impl DepermitNotify {
         }
     }
 
-    pub fn output(&self, time: &Timestamp, telnet: &Telnet) {
+    pub fn output(&self, time: &Timestamp, editor: &Editor) {
         let discussion = &self.discussion;
         let name = &self.name;
         let disc = &discussion.name();
         let stamp = time.stamp();
         if self.public {
             if let Some(removed) = &self.removed {
-                if self.removed_session == telnet.session() {
-                    telnet.output(&format!("*** {name} has depermitted and removed you from discussion {disc}. [{stamp}] ***\n"));
+                if self.removed_session == editor.session() {
+                    editor.output(&format!("*** {name} has depermitted and removed you from discussion {disc}. [{stamp}] ***\n"));
                 } else {
-                    telnet.output(&format!("*** {removed} has been removed from discussion {disc}. [{stamp}] ***\n"));
+                    editor.output(&format!("*** {removed} has been removed from discussion {disc}. [{stamp}] ***\n"));
                 }
             } else {
-                telnet.output(&format!("*** {name} has depermitted you from discussion {disc}. [{stamp}] ***\n"));
+                editor.output(&format!("*** {name} has depermitted you from discussion {disc}. [{stamp}] ***\n"));
             }
         } else if self.is_explicit {
-            telnet.output(&format!("*** {name} has explicitly depermitted you from private discussion {disc}. [{stamp}] ***\n"));
+            editor.output(&format!("*** {name} has explicitly depermitted you from private discussion {disc}. [{stamp}] ***\n"));
         } else if let Some(removed) = &self.removed {
-            if self.removed_session == telnet.session() {
-                telnet.output(&format!("*** {name} has depermitted and removed you from private discussion {disc}. [{stamp}] ***\n"));
+            if self.removed_session == editor.session() {
+                editor.output(&format!("*** {name} has depermitted and removed you from private discussion {disc}. [{stamp}] ***\n"));
             } else {
-                telnet.output(&format!("*** {removed} has been removed from discussion {disc}. [{stamp}] ***\n"));
+                editor.output(&format!("*** {removed} has been removed from discussion {disc}. [{stamp}] ***\n"));
             }
         } else {
-            telnet.output(&format!("*** {name} has depermitted you from private discussion {disc}. [{stamp}] ***\n"));
+            editor.output(&format!("*** {name} has depermitted you from private discussion {disc}. [{stamp}] ***\n"));
         }
     }
 }
@@ -602,12 +602,12 @@ impl AppointNotify {
         AppointNotify { discussion: d.clone(), appointer: s1.name(), appointee: s2.name(), appointee_session: s2.clone() }
     }
 
-    pub fn output(&self, time: &Timestamp, telnet: &Telnet) {
+    pub fn output(&self, time: &Timestamp, editor: &Editor) {
         let appointer = &self.appointer;
-        let appointee = self.appointee.you(telnet.session().as_ref() == Some(&self.appointee_session));
+        let appointee = self.appointee.you(editor.session().as_ref() == Some(&self.appointee_session));
         let disc = &self.discussion.name();
         let stamp = time.stamp();
-        telnet.output(&format!("*** {appointer} has appointed {appointee} as a moderator of discussion {disc}. [{stamp}] ***\n"));
+        editor.output(&format!("*** {appointer} has appointed {appointee} as a moderator of discussion {disc}. [{stamp}] ***\n"));
     }
 }
 
@@ -624,12 +624,12 @@ impl UnappointNotify {
         UnappointNotify { discussion: d.clone(), unappointer: s1.name(), unappointee: s2.name(), unappointee_session: s2.clone() }
     }
 
-    pub fn output(&self, time: &Timestamp, telnet: &Telnet) {
+    pub fn output(&self, time: &Timestamp, editor: &Editor) {
         let unappointer = &self.unappointer;
-        let unappointee = self.unappointee.you(telnet.session().as_ref() == Some(&self.unappointee_session));
+        let unappointee = self.unappointee.you(editor.session().as_ref() == Some(&self.unappointee_session));
         let disc = &self.discussion.name();
         let stamp = time.stamp();
-        telnet.output(&format!("*** {unappointer} has unappointed {unappointee} as a moderator of discussion {disc}. [{stamp}] ***\n"));
+        editor.output(&format!("*** {unappointer} has unappointed {unappointee} as a moderator of discussion {disc}. [{stamp}] ***\n"));
     }
 }
 
@@ -644,11 +644,11 @@ impl RenameNotify {
         RenameNotify { oldname: Text::new(oldstr), newname: Text::new(newstr) }
     }
 
-    pub fn output(&self, time: &Timestamp, telnet: &Telnet) {
+    pub fn output(&self, time: &Timestamp, editor: &Editor) {
         let oldname = &self.oldname;
         let newname = &self.newname;
         let stamp = time.stamp();
-        telnet.output(&format!("*** {oldname} has renamed to {newname}. [{stamp}] ***\n"));
+        editor.output(&format!("*** {oldname} has renamed to {newname}. [{stamp}] ***\n"));
     }
 }
 

@@ -9,11 +9,12 @@
 
 use crate::VERSION;
 use crate::atomic::{
-    AtomicAwayState, AtomicHashMap, AtomicMessageOption, AtomicName, AtomicSendlistOption, AtomicTelnetOption, AtomicText, AtomicTimestamp, AtomicUserOption,
+    AtomicAwayState, AtomicEditorOption, AtomicHashMap, AtomicMessageOption, AtomicName, AtomicSendlistOption, AtomicText, AtomicTimestamp, AtomicUserOption,
     AtomicVector,
 };
 use crate::constants::*;
 use crate::discussion::Discussion;
+use crate::editor::Editor;
 use crate::format_text;
 use crate::login::Login;
 use crate::name::Name;
@@ -25,7 +26,6 @@ use crate::sendlist::{Sendlist, parse_sendlist};
 use crate::server::Server;
 use crate::set::Set;
 use crate::string::{atoi, isalpha, isdigit, isspace, length};
-use crate::telnet::Telnet;
 use crate::text::Text;
 use crate::timestamp::Timestamp;
 use crate::user::{USER_MANAGER, User};
@@ -86,7 +86,7 @@ pub struct SessionInner {
     pub id: usize,                                // session ID, unique while the server runs
     pub server: Server,                           // server this session belongs to
     pub user: AtomicUserOption,                   // user this session belongs to
-    pub telnet: AtomicTelnetOption,               // telnet connection for this session
+    pub editor: AtomicEditorOption,               // editor of the connection for this session
     pub output_buffer: Mutex<OutputBuffer>,       // temporary output buffer
     pub pending: OutputStream,                    // pending output stream
     pub user_vars: AtomicHashMap<String, String>, // session-level user variables
@@ -137,14 +137,14 @@ impl std::hash::Hash for Session {
 
 impl Session {
     // constructor: a session is created when a login is completed, and takes over from it.
-    pub fn new(login: &Login, user: &User, t: &Telnet) -> Self {
+    pub fn new(login: &Login, user: &User, t: &Editor) -> Self {
         let id = SESSION_COUNTER.fetch_add(1, Ordering::Relaxed);
         let created = login.created();
         let session = Session(Arc::new(SessionInner {
             id,
             server: login.server(),
             user: AtomicUserOption::new(Some(user.clone())),
-            telnet: AtomicTelnetOption::new(Some(t.clone())), // Save Telnet pointer.
+            editor: AtomicEditorOption::new(Some(t.clone())), // Save Editor handle.
             output_buffer: Mutex::new(OutputBuffer::new()),
             pending: OutputStream::new(),
             user_vars: AtomicHashMap::empty(),
@@ -207,18 +207,18 @@ impl Session {
         self.0.user.set(value);
     }
 
-    // Get the telnet connection for this session, if attached.
-    pub fn telnet(&self) -> Option<Telnet> {
-        self.0.telnet.snapshot()
+    // Get the editor of the connection for this session, if attached.
+    pub fn editor(&self) -> Option<Editor> {
+        self.0.editor.snapshot()
     }
 
-    pub fn set_telnet(&self, value: Option<Telnet>) {
-        self.0.telnet.set(value);
+    pub fn set_editor(&self, value: Option<Editor>) {
+        self.0.editor.set(value);
     }
 
     // Return a single-character detached indicator.
     pub fn detached_indicator(&self) -> &str {
-        if self.telnet().is_some() { " " } else { "~" }
+        if self.editor().is_some() { " " } else { "~" }
     }
 
     // Get the temporary output buffer.
@@ -439,7 +439,7 @@ impl Session {
         let session = self.clone();
         runtime.spawn(async move {
             let _server = SERVER.lock().await;
-            if session.signed_on() && session.telnet().is_none() && session.user().is_some_and(|user| user.removed()) {
+            if session.signed_on() && session.editor().is_none() && session.user().is_some_and(|user| user.removed()) {
                 let who = session.name_user();
                 log!("Closing detached session {who}; account removed.");
                 session.close(true);
@@ -450,7 +450,7 @@ impl Session {
 
     // Sign on: enter the system, with the blurb given.  (lines holds any input lines typed ahead of the login sequence.)
     pub async fn sign_on(&self, blurb: &str, mut lines: VecDeque<String>) {
-        let (Some(user), Some(telnet)) = (self.user(), self.telnet()) else { return };
+        let (Some(user), Some(editor)) = (self.user(), self.editor()) else { return };
 
         self.do_blurb(blurb, true).await;
 
@@ -473,10 +473,10 @@ impl Session {
         self.do_who("").await;
         self.do_howmany("").await;
 
-        telnet.editor().reset_history(); // Reset input history.
+        editor.reset_history(); // Reset input history.
 
         // Process any pending lines, as long as the session is still connected.
-        while self.telnet().is_some() {
+        while self.editor().is_some() {
             let Some(line) = lines.pop_front() else { break };
             self.dispatch_input(&line).await;
         }
@@ -500,9 +500,9 @@ impl Session {
         }
 
         // Close connection if attached.
-        let telnet = self.telnet();
-        self.set_telnet(None);
-        if let Some(t) = telnet {
+        let editor = self.editor();
+        self.set_editor(None);
+        if let Some(t) = editor {
             t.close(drain);
         }
 
@@ -521,10 +521,10 @@ impl Session {
         self.0.pending.reset();
     }
 
-    // Transfer session to telnet connection.
-    pub fn transfer(&self, t: &Telnet) {
-        let old = self.telnet();
-        self.set_telnet(Some(t.clone()));
+    // Transfer session to the editor of a connection.
+    pub fn transfer(&self, t: &Editor) {
+        let old = self.editor();
+        self.set_editor(Some(t.clone()));
         let Some(old) = old else { return };
         t.set_session(Some(self.clone()));
         old.set_session(None);
@@ -540,9 +540,9 @@ impl Session {
         self.enqueue_output();
     }
 
-    // Attach session to telnet connection.
-    pub fn attach(&self, t: &Telnet) {
-        self.set_telnet(Some(t.clone()));
+    // Attach session to the editor of a connection.
+    pub fn attach(&self, t: &Editor) {
+        self.set_editor(Some(t.clone()));
         t.set_session(Some(self.clone()));
         let who = self.name_user();
         let fd = t.fd();
@@ -553,13 +553,13 @@ impl Session {
         self.enqueue_output();
     }
 
-    // Detach session from specified telnet connection.
-    pub fn detach(&self, t: &Telnet, intentional: bool) {
+    // Detach session from the editor of a connection.
+    pub fn detach(&self, t: &Editor, intentional: bool) {
         if self.signed_on() && self.priv_level() > 0 {
-            if self.telnet().is_some_and(|telnet| telnet == *t) && self.user().is_some_and(|user| user.removed()) {
+            if self.editor().is_some_and(|editor| editor == *t) && self.user().is_some_and(|user| user.removed()) {
                 // The session could never be reattached, so close it instead.
                 self.close(true);
-            } else if self.telnet().is_some_and(|telnet| telnet == *t) {
+            } else if self.editor().is_some_and(|editor| editor == *t) {
                 let who = self.name_user();
                 let fd = t.fd();
                 if intentional {
@@ -568,7 +568,7 @@ impl Session {
                     log!("Detach: {who} on fd {fd}. (accidental)");
                 }
                 self.enqueue_others(DetachNotify::new(self.name(), intentional));
-                self.set_telnet(None);
+                self.set_editor(None);
             }
         } else {
             self.close(true);
@@ -631,7 +631,7 @@ impl Session {
     pub fn enqueue_output(&self) {
         let buf = self.output_buffer().get_data();
         if let Some(buf) = buf {
-            self.0.pending.enqueue(self.telnet().as_ref(), TextOutput::new(buf).into());
+            self.0.pending.enqueue(self.editor().as_ref(), TextOutput::new(buf).into());
         }
     }
 
@@ -639,7 +639,7 @@ impl Session {
     pub fn enqueue(&self, out: impl Into<Arc<Output>>) {
         let out = out.into();
         self.enqueue_output();
-        self.0.pending.enqueue(self.telnet().as_ref(), out);
+        self.0.pending.enqueue(self.editor().as_ref(), out);
     }
 
     // Enqueue output to others.
@@ -658,8 +658,8 @@ impl Session {
     }
 
     // Output next output block.
-    pub fn output_next(&self, telnet: &Telnet) -> bool {
-        self.0.pending.send_next(Some(telnet))
+    pub fn output_next(&self, editor: &Editor) -> bool {
+        self.0.pending.send_next(Some(editor))
     }
 
     // Find sessions/discussions matching sendlist string.
@@ -920,8 +920,8 @@ impl Session {
     // Notify other users of entry and log.
     pub fn notify_entry(&self) {
         let who = self.name_user();
-        if let Some(telnet) = self.telnet() {
-            let fd = telnet.fd();
+        if let Some(editor) = self.editor() {
+            let fd = editor.fd();
             log!("Enter: {who} on fd {fd}.");
         } else {
             log!("Enter: {who}, detached.");
@@ -935,8 +935,8 @@ impl Session {
     // Notify other users of exit and log.
     pub fn notify_exit(&self) {
         let who = self.name_user();
-        if let Some(telnet) = self.telnet() {
-            let fd = telnet.fd();
+        if let Some(editor) = self.editor() {
+            let fd = editor.fd();
             log!("Exit: {who} on fd {fd}.");
         } else {
             log!("Exit: {who}, detached.");
@@ -1224,16 +1224,16 @@ impl Session {
                     self.output(&format!("\"{name}\" has been nuked immediately.\n"));
                 }
 
-                if let Some(telnet) = session.telnet() {
-                    let fd = telnet.fd();
+                if let Some(editor) = session.editor() {
+                    let fd = editor.fd();
                     log!("{who} on fd {fd} has been nuked by {by_who}.");
-                    telnet.editor().undraw_input();
-                    telnet.output(&format!("\x07\x07\x07*** You have been nuked by {by_name}. ***\n"));
-                    telnet.editor().redraw_input();
+                    editor.undraw_input();
+                    editor.output(&format!("\x07\x07\x07*** You have been nuked by {by_name}. ***\n"));
+                    editor.redraw_input();
                     // Detach the session (unintentionally), notifying others, or close the session if it can't be
                     // detached, then close the connection.
-                    session.detach(&telnet, false);
-                    telnet.close(drain);
+                    session.detach(&editor, false);
+                    editor.close(drain);
                 } else {
                     log!("{who}, detached, has been nuked by {by_who}.");
                     session.close(true);
@@ -1253,7 +1253,7 @@ impl Session {
 
     // Do /set command.
     pub async fn do_set(&self, args: &str) {
-        let Some(telnet) = self.telnet() else { return };
+        let Some(editor) = self.editor() else { return };
         let mut args = args;
 
         let var = getword(&mut args, EQUALS);
@@ -1268,10 +1268,10 @@ impl Session {
             // Check for "on" or "off" value for echo.
             let value = getword(&mut args, NULL);
             if value.is_some_and(|mut value| match_(&mut value, "on", 0)) {
-                telnet.set_echo(true);
+                editor.set_echo(true);
                 self.output("Remote echoing is now enabled.\n");
             } else if value.is_some_and(|mut value| match_(&mut value, "off", 0)) {
-                telnet.set_echo(false);
+                editor.set_echo(false);
                 self.output("Remote echoing is now disabled.\n");
             } else {
                 self.output("Usage: /set echo=[on|off]\n");
@@ -1281,7 +1281,7 @@ impl Session {
                 self.output("Usage: /set height=<number of rows>\n");
                 return;
             }
-            let height = telnet.editor().set_new_height(atoi(args));
+            let height = editor.set_new_height(atoi(args));
             self.output(&format!("Terminal height is now set to {height}.\n"));
         } else if match_(&mut var, "idle", 0) {
             self.set_idle(args);
@@ -1304,7 +1304,7 @@ impl Session {
                 self.output("Usage: /set width=<number of columns>\n");
                 return;
             }
-            let width = telnet.editor().set_new_width(atoi(args));
+            let width = editor.set_new_width(atoi(args));
             self.output(&format!("Terminal width is now set to {width}.\n"));
         } else {
             self.output(&format!("Unknown system variable: \"{var}\"\n"));
@@ -1313,7 +1313,7 @@ impl Session {
 
     // Do /display command.
     pub async fn do_display(&self, args: &str) {
-        let Some(telnet) = self.telnet() else { return };
+        let Some(editor) = self.editor() else { return };
         let mut args = args;
 
         if args.is_empty() {
@@ -1330,13 +1330,13 @@ impl Session {
                     self.output(&format!("Unknown user variable: \"{var}\"\n"));
                 }
             } else if match_(&mut var, "echo", 0) {
-                if telnet.get_echo() {
+                if editor.get_echo() {
                     self.output("Remote echoing is currently enabled.\n");
                 } else {
                     self.output("Remote echoing is currently disabled.\n");
                 }
             } else if match_(&mut var, "height", 0) {
-                let height = telnet.editor().set_new_height(-1);
+                let height = editor.set_new_height(-1);
                 self.output(&format!("Terminal height is currently set to {height}.\n"));
             } else if match_(&mut var, "idle", 0) {
                 let now = Timestamp::now();
@@ -1381,7 +1381,7 @@ impl Session {
             } else if match_(&mut var, "version", 0) {
                 self.output(&format!("Phoenix server version: {VERSION}\n"));
             } else if match_(&mut var, "width", 0) {
-                let width = telnet.editor().set_new_width(-1);
+                let width = editor.set_new_width(-1);
                 self.output(&format!("Terminal width is currently set to {width}.\n"));
             } else {
                 self.output(&format!("Unknown system variable: \"{var}\"\n"));
@@ -1392,7 +1392,7 @@ impl Session {
     // Do /clear command.
     pub async fn do_clear(&self, _args: &str) {
         // Clear the screen, if the terminal can.
-        if let Some(terminal_type) = self.telnet().and_then(|telnet| telnet.editor().terminal_type()) {
+        if let Some(terminal_type) = self.editor().and_then(|editor| editor.terminal_type()) {
             let mut out = String::new();
             terminal_type.clear_screen(&mut out);
             self.output(&out);
@@ -1407,8 +1407,8 @@ impl Session {
             self.reset_idle(REPORT_IDLE_DEFAULT);
             self.output("You have been detached.\n");
             self.enqueue_output();
-            if let Some(telnet) = self.telnet() {
-                telnet.close(true); // Drain connection, then close.
+            if let Some(editor) = self.editor() {
+                editor.close(true); // Drain connection, then close.
             }
         } else {
             self.output("Guest users are not allowed to detach from the system.  Use /bye to sign off.\n");
@@ -1426,7 +1426,7 @@ impl Session {
                 AwayState::Busy => busy += 1,
                 AwayState::Gone => gone += 1,
             }
-            if s.telnet().is_some() {
+            if s.editor().is_some() {
                 attached += 1;
             } else {
                 detached += 1;
@@ -1573,16 +1573,16 @@ impl Session {
 
         for s in sessions.iter().cloned() {
             let idle = (now - s.idle_since()) / 60;
-            let telnet = s.telnet().is_some();
+            let editor = s.editor().is_some();
             let away_state = s.away();
             let is_active =
-                (away_state == AwayState::Here && (idle < if telnet { 60 } else { 10 })) || (away_state == AwayState::Away && telnet && (idle < 10));
+                (away_state == AwayState::Here && (idle < if editor { 60 } else { 10 })) || (away_state == AwayState::Away && editor && (idle < 10));
             if (here && away_state == AwayState::Here)
                 || (away && away_state == AwayState::Away)
                 || (busy && away_state == AwayState::Busy)
                 || (gone && away_state == AwayState::Gone)
-                || (attached && telnet)
-                || (detached && !telnet)
+                || (attached && editor)
+                || (detached && !editor)
                 || (active && is_active)
                 || (inactive && !is_active)
                 || (doidle && idle >= 10)
@@ -1684,7 +1684,7 @@ impl Session {
                 continue;
             }
             let mut i = days.to_string().len();
-            if session.telnet().is_none() || (now - session.login_time()) >= 31536000 {
+            if session.editor().is_none() || (now - session.login_time()) >= 31536000 {
                 i += 1;
             }
             if i > extend {
@@ -1699,7 +1699,7 @@ impl Session {
         ));
 
         for session in &who {
-            let telnet = session.telnet().is_some();
+            let editor = session.editor().is_some();
 
             // Detached indicator.
             let detached = session.detached_indicator();
@@ -1707,7 +1707,7 @@ impl Session {
 
             let tmp = session.name();
             self.output(tmp.column_display());
-            if telnet {
+            if editor {
                 let login_time = session.login_time();
                 if (now - login_time) < 86400 {
                     self.output(&login_time.date(11, 8));
@@ -1803,7 +1803,7 @@ impl Session {
         ));
 
         for session in &who {
-            let telnet = session.telnet();
+            let editor = session.editor();
 
             // Detached indicator.
             let detached = session.detached_indicator();
@@ -1849,8 +1849,8 @@ impl Session {
             }
             let user_name = session.user_name();
             self.output(&format!("{user_name:<8}  "));
-            if let Some(telnet) = telnet {
-                let fd = telnet.fd();
+            if let Some(editor) = editor {
+                let fd = editor.fd();
                 self.output(&format!("{fd:2} "));
             } else {
                 self.output("-- ");
@@ -3090,7 +3090,7 @@ Type "/help <command>" for more information about a particular command.
             }
             let mut flag = false;
             self.output(&session.name());
-            if session.telnet().is_none() {
+            if session.editor().is_none() {
                 self.output(if flag { ", " } else { " (" });
                 flag = true;
                 self.output("detached");

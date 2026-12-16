@@ -61,18 +61,25 @@ fn debug_formatting_terminates() {
     assert_eq!(logins.len(), 1);
     for login in &logins {
         assert_eq!(login.login_state(), LoginState::AwaitingName);
-        let telnet = login.telnet().unwrap();
-        assert!(telnet.login().is_some_and(|l| l == *login));
-        assert!(telnet.session().is_none());
+        let editor = login.editor().unwrap();
+        assert!(editor.login().is_some_and(|l| l == *login));
+        assert!(editor.session().is_none());
 
         let summary = format!("{login:?}");
         assert!(summary.starts_with("Login(AwaitingName, fd "), "{summary}");
 
-        // The data of the login refers to its connection, which refers back to it.
+        // The data of the login refers to the editor of its connection, which refers back to it.
         let data = format!("{:?}", login.0);
-        assert!(data.contains("Telnet(fd "), "{data}");
-        let data = format!("{:?}", telnet.0);
+        assert!(data.contains("Editor(fd "), "{data}");
+        let data = format!("{:?}", editor.0);
         assert!(data.contains("Login(AwaitingName, fd "), "{data}");
+
+        // The editor belongs to a connection, which refers to it.
+        let telnet = editor.telnet().unwrap();
+        assert_eq!(format!("{editor:?}"), format!("Editor(fd {})", telnet.fd()));
+        assert!(*telnet.editor() == editor);
+        let data = format!("{:?}", telnet.0);
+        assert!(data.contains("Editor(fd "), "{data}");
     }
 
     let sessions = Session::sessions();
@@ -81,14 +88,14 @@ fn debug_formatting_terminates() {
         let id = session.id();
         assert_eq!(format!("{session:?}"), format!("Session(#{id})"));
 
-        // The data of the session refers to its connection, its user, its sendlists and its last message.
+        // The data of the session refers to the editor of its connection, its user, its sendlists and its last message.
         let data = format!("{:?}", session.0);
-        assert!(data.contains("Telnet(fd "), "{data}");
+        assert!(data.contains("Editor(fd "), "{data}");
         assert!(data.contains("Session(#"), "{data}");
 
-        let telnet = session.telnet().unwrap();
-        assert!(telnet.login().is_none());
-        let data = format!("{:?}", telnet.0);
+        let editor = session.editor().unwrap();
+        assert!(editor.login().is_none());
+        let data = format!("{:?}", editor.0);
         assert!(data.contains(&format!("Session(#{id})")), "{data}");
 
         let user = session.user().unwrap();

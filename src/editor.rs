@@ -7,14 +7,22 @@
 // SPDX-License-Identifier: MIT
 //
 
-use crate::atomic::{AtomicText, AtomicUsizeOption};
+use crate::atomic::{AtomicLoginOption, AtomicNameOption, AtomicSessionOption, AtomicText, AtomicUsizeOption};
 use crate::constants::*;
+use crate::login::Login;
+use crate::name::Name;
+use crate::output::MessageType;
+use crate::sendlist::Sendlist;
+use crate::session::Session;
 use crate::string::{isalpha, islower, isupper, length};
 use crate::telnet::{Telnet, TelnetInner};
 use crate::terminal::{Terminal, TerminalType};
 use crate::text::Text;
+use crate::timestamp::Timestamp;
 use parking_lot::{Mutex, MutexGuard};
 use std::collections::VecDeque;
+use std::fmt;
+use std::os::fd::RawFd;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Weak};
 
@@ -44,18 +52,112 @@ repr_u8_enum! {
     default = Data
 }
 
+// How far the server controls echoing of the user's input, which decides whether a password can be hidden.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EchoControl {
+    Full,    // The server echoes input, and can stop.
+    Partial, // The server may not be the only one echoing input.
+    None,    // The client echoes input itself.
+}
+
+// What the editor of a connection is attached to: a login in progress, or a session.  (Input lines go to it, and it is told when its
+// output has been acknowledged.)
+#[derive(Debug, Clone)]
+pub enum Attached {
+    Login(Login),
+    Session(Session),
+}
+
+impl Attached {
+    // queue output byte
+    pub fn output_char(&self, byte: char) {
+        match self {
+            Attached::Login(login) => login.output_char(byte),
+            Attached::Session(session) => session.output_char(byte),
+        }
+    }
+
+    // queue output data
+    pub fn output(&self, buf: &str) {
+        match self {
+            Attached::Login(login) => login.output(buf),
+            Attached::Session(session) => session.output(buf),
+        }
+    }
+
+    // Enqueue output buffer.
+    pub fn enqueue_output(&self) {
+        match self {
+            Attached::Login(login) => login.enqueue_output(),
+            Attached::Session(session) => session.enqueue_output(),
+        }
+    }
+
+    // Output acknowledgement.
+    pub fn acknowledge_output(&self) {
+        match self {
+            Attached::Login(login) => login.acknowledge_output(),
+            Attached::Session(session) => session.acknowledge_output(),
+        }
+    }
+
+    // Output next output block.
+    pub fn output_next(&self, editor: &Editor) -> bool {
+        match self {
+            Attached::Login(login) => login.output_next(editor),
+            Attached::Session(session) => session.output_next(editor),
+        }
+    }
+
+    // Process an input line.
+    pub async fn handle_input(&self, line: &str) {
+        match self {
+            Attached::Login(login) => login.handle_input(line).await,
+            Attached::Session(session) => session.handle_input(line).await,
+        }
+    }
+
+    // Detach from the editor of a connection.
+    pub fn detach(&self, editor: &Editor, intentional: bool) {
+        match self {
+            Attached::Login(login) => login.detach(editor, intentional),
+            Attached::Session(session) => session.detach(editor, intentional),
+        }
+    }
+}
+
 // Editor handle.  (This is cheap to clone; all clones refer to the same editor.)
 //
 // The editor of a connection holds the input line being typed, with its prompt, history and kill ring, and the
 // terminal it is displayed on.  The connection gives it each character of input which isn't part of the connection's
 // own protocol, and it sends the connection what to display.  (This is not specific to the protocol of the connection.)
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Editor(pub Arc<EditorInner>);
+
+// An editor handle is formatted for debugging as a one-line summary, like the session and telnet handles.
+impl fmt::Debug for Editor {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let fd = self.fd();
+        write!(f, "Editor(fd {fd})")
+    }
+}
+
+// Editors are compared by identity.
+impl PartialEq for Editor {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for Editor {}
 
 // Data about a particular editor.
 #[derive(Debug)]
 pub struct EditorInner {
     pub telnet: Weak<TelnetInner>,           // telnet connection for this editor
+    pub login: AtomicLoginOption,            // link to login object, until logged in
+    pub session: AtomicSessionOption,        // link to session object
+    pub reply_to: AtomicNameOption,          // sender of last private message
     pub terminal: Mutex<Terminal>,           // terminal: its type and current screen size
     pub data: Mutex<Vec<char>>,              // input data (allocated block)
     pub free: AtomicUsize,                   // start of free area of allocated block
@@ -82,6 +184,9 @@ impl Editor {
     pub fn new(telnet: Weak<TelnetInner>) -> Self {
         Editor(Arc::new(EditorInner {
             telnet,
+            login: AtomicLoginOption::new(None),
+            session: AtomicSessionOption::new(None),
+            reply_to: AtomicNameOption::new(None), // No last sender.
             // Assume an ANSI terminal of the default size.
             terminal: Mutex::new(Terminal::new(Some(TerminalType::Ansi), Self::DEFAULT_WIDTH, Self::DEFAULT_HEIGHT)),
             data: Mutex::new(vec![NULL; Self::INPUT_SIZE]), // Allocate input line buffer.
@@ -101,6 +206,92 @@ impl Editor {
     // Get the telnet connection for this editor, if it still exists.
     pub fn telnet(&self) -> Option<Telnet> {
         self.0.telnet.upgrade().map(Telnet)
+    }
+
+    // file descriptor of the connection, for the log (-1 if there is no connection)
+    pub fn fd(&self) -> RawFd {
+        self.telnet().map_or(-1, |telnet| telnet.fd())
+    }
+
+    // Close the connection.
+    pub fn close(&self, drain: bool) {
+        if let Some(telnet) = self.telnet() {
+            telnet.close(drain);
+        }
+    }
+
+    // Set whether the connection closes on EOF.
+    pub fn set_close_on_eof(&self, value: bool) {
+        if let Some(telnet) = self.telnet() {
+            telnet.set_close_on_eof(value);
+        }
+    }
+
+    // How far does the server control echoing of the user's input?
+    pub fn echo_control(&self) -> EchoControl {
+        self.telnet().map_or(EchoControl::None, |telnet| telnet.echo_control())
+    }
+
+    // Is the server echoing the user's input?
+    pub fn get_echo(&self) -> bool {
+        self.telnet().is_some_and(|telnet| telnet.get_echo())
+    }
+
+    pub fn set_echo(&self, flag: bool) {
+        if let Some(telnet) = self.telnet() {
+            telnet.set_echo(flag);
+        }
+    }
+
+    // Does the connection acknowledge the output it receives?
+    pub fn acknowledge(&self) -> bool {
+        self.telnet().is_some_and(|telnet| telnet.acknowledge())
+    }
+
+    // Ask the connection to acknowledge the output sent so far.
+    pub fn timing_mark(&self) {
+        if let Some(telnet) = self.telnet() {
+            telnet.timing_mark();
+        }
+    }
+
+    // Has all of the output sent to the connection been written?
+    pub fn output_written(&self) -> bool {
+        self.telnet().is_none_or(|telnet| telnet.output_buffer().is_empty())
+    }
+
+    // Get the session linked to this connection, if any.
+    pub fn session(&self) -> Option<Session> {
+        self.0.session.snapshot()
+    }
+
+    pub fn set_session(&self, value: Option<Session>) {
+        self.0.session.set(value);
+    }
+
+    // Get the login for this connection, while it is still logging in.
+    pub fn login(&self) -> Option<Login> {
+        self.0.login.snapshot()
+    }
+
+    pub fn set_login(&self, value: Option<Login>) {
+        self.0.login.set(value);
+    }
+
+    // Get what this connection is attached to: its login while logging in, and its session after that.
+    pub fn attached(&self) -> Option<Attached> {
+        match self.login() {
+            Some(login) => Some(Attached::Login(login)),
+            None => self.session().map(Attached::Session),
+        }
+    }
+
+    pub fn reply_to(&self) -> Option<Name> {
+        self.0.reply_to.snapshot()
+    }
+
+    pub fn set_reply_to(&self, value: Option<Name>) {
+        self.0.reply_to.set(value);
     }
 
     // queue output byte
@@ -265,9 +456,147 @@ impl Editor {
         self.0.state.store(value as u8, Ordering::Relaxed);
     }
 
+    // Print user message.
+    pub fn print_message(&self, message_type: MessageType, time: Timestamp, from: &Name, to: &Sendlist, start: &str) {
+        let Some(session) = self.session() else { return };
+        match message_type {
+            MessageType::Public => {
+                // Print message header.
+                if session.signal_public() {
+                    self.output_char(BELL);
+                }
+                self.output(&format!("\n -> From {from} to everyone:"));
+            }
+            MessageType::Private => {
+                // Save name to reply to.
+                self.0.reply_to.set(Some(from.clone()));
+
+                // Decide if "private".
+                let mut flag = false;
+                if to.sessions().contains(&session) {
+                    flag = true;
+                } else {
+                    for discussion in &to.discussions() {
+                        if discussion.is_member(&session) && !discussion.is_public() {
+                            flag = true;
+                            break;
+                        }
+                    }
+                }
+
+                // Print message header.
+                if flag {
+                    // Quote reply sendlist if necessary, escaping any quotes and backslashes in the name.
+                    let mut quote = false;
+                    let mut reply_sendlist = String::new();
+                    for c in from.name().chars() {
+                        if c == QUOTE || c == BACKSLASH {
+                            reply_sendlist.push(BACKSLASH);
+                            quote = true;
+                        } else if [SPACE, COMMA, COLON, SEMICOLON, UNDERSCORE].contains(&c) {
+                            quote = true;
+                        }
+                        reply_sendlist.push(c);
+                    }
+                    if quote {
+                        reply_sendlist.insert(0, QUOTE);
+                        reply_sendlist.push(QUOTE);
+                    }
+                    session.set_reply_sendlist(reply_sendlist);
+
+                    if session.signal_private() {
+                        self.output_char(BELL);
+                    }
+                    if to.sessions().contains(&session) {
+                        self.output("\n >> Private message from ");
+                    } else {
+                        if !session.signal_private() && session.signal_public() {
+                            self.output_char(BELL);
+                        }
+                        self.output("\n >> From ");
+                    }
+                } else {
+                    if session.signal_public() {
+                        self.output_char(BELL);
+                    }
+                    self.output("\n -> From ");
+                }
+                self.output(from);
+                if to.sessions().len() > 1 || !to.discussions().is_empty() {
+                    self.output(" to ");
+                    let mut first = true;
+
+                    for s in &to.sessions() {
+                        if first {
+                            first = false;
+                        } else {
+                            self.output(", ");
+                        }
+                        self.output(&s.name_only());
+                    }
+
+                    if !to.discussions().is_empty() {
+                        if !first {
+                            self.output("; ");
+                        }
+                        let s = if to.discussions().len() == 1 { "" } else { "s" };
+                        self.output(&format!("discussion{s} "));
+                        first = true;
+
+                        for discussion in &to.discussions() {
+                            if first {
+                                first = false;
+                            } else {
+                                self.output(", ");
+                            }
+                            self.output(&discussion.name());
+                        }
+                    }
+                }
+                self.output_char(COLON);
+            }
+        }
+
+        // Print timestamp. (XXX make optional?)
+        let stamp = time.stamp();
+        self.output(&format!(" [{stamp}]\n - "));
+
+        let text: Vec<char> = start.chars().collect();
+        let mut start = 0;
+        while start < text.len() {
+            let mut wrap = None;
+            let mut p = start;
+            let mut col = 0;
+
+            while p < text.len() && col < self.width() - 4 {
+                if text[p] == SPACE {
+                    wrap = Some(p);
+                }
+                p += 1;
+                col += 1;
+            }
+
+            if p >= text.len() {
+                self.output_chars(&text[start..p]);
+                break;
+            } else if let Some(wrap) = wrap {
+                self.output_chars(&text[start..wrap]);
+                start = wrap + 1;
+                if text.get(start) == Some(&SPACE) {
+                    start += 1;
+                }
+            } else {
+                self.output_chars(&text[start..p]);
+                start = p;
+            }
+            self.output("\n - ");
+        }
+        self.output_char(NEWLINE);
+    }
+
     // Print and set new prompt.
     pub fn show_prompt(&self, p: &str) {
-        if let Some(attached) = self.telnet().and_then(|telnet| telnet.attached()) {
+        if let Some(attached) = self.attached() {
             attached.enqueue_output();
         }
         self.set_prompt(p);
@@ -630,7 +959,7 @@ impl Editor {
     // Do semicolon processing.
     pub fn do_semicolon(&self) {
         if self.at_start()
-            && let Some(session) = self.telnet().and_then(|telnet| telnet.session())
+            && let Some(session) = self.session()
         {
             let last_explicit = session.last_explicit();
             self.insert_string(&last_explicit);
@@ -641,7 +970,7 @@ impl Editor {
     // Do colon processing.
     pub fn do_colon(&self) {
         if self.at_start()
-            && let Some(session) = self.telnet().and_then(|telnet| telnet.session())
+            && let Some(session) = self.session()
         {
             let reply_sendlist = session.reply_sendlist();
             self.insert_string(&reply_sendlist);
@@ -652,9 +981,9 @@ impl Editor {
     // Accept input line.
     pub async fn accept_input(&self) {
         let Some(telnet) = self.telnet() else { return };
-        let Some(attached) = telnet.attached() else { return };
+        let Some(attached) = self.attached() else { return };
 
-        if let Some(login) = telnet.login()
+        if let Some(login) = self.login()
             && login.has_login_timeout()
         {
             login.reset_login_timeout();
@@ -690,7 +1019,7 @@ impl Editor {
 
         // Flush any pending output to connection.
         if !telnet.acknowledge() {
-            while attached.output_next(&telnet) {
+            while attached.output_next(self) {
                 attached.acknowledge_output();
             }
         }
@@ -1350,6 +1679,8 @@ impl Editor {
 const fn assert_send_sync_static<T: Send + Sync + 'static>() {}
 const _: () = {
     assert_send_sync_static::<EditorState>();
+    assert_send_sync_static::<EchoControl>();
+    assert_send_sync_static::<Attached>();
     assert_send_sync_static::<Editor>();
     assert_send_sync_static::<EditorInner>();
 };

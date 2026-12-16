@@ -7,8 +7,8 @@
 // SPDX-License-Identifier: MIT
 //
 
+use crate::editor::Editor;
 use crate::output::Output;
-use crate::telnet::Telnet;
 use crossbeam_utils::atomic::AtomicCell;
 use parking_lot::Mutex;
 use std::collections::VecDeque;
@@ -62,22 +62,22 @@ impl OutputStream {
     }
 
     // Review detached output.
-    pub fn attach(&self, telnet: Option<&Telnet>) {
+    pub fn attach(&self, editor: Option<&Editor>) {
         self.acknowledged.store(0);
         self.sent.store(0);
-        if telnet.is_some_and(|telnet| telnet.acknowledge()) {
-            while self.send_next(telnet) {}
+        if editor.is_some_and(|editor| editor.acknowledge()) {
+            while self.send_next(editor) {}
         }
     }
 
     // Enqueue output.
-    pub fn enqueue(&self, telnet: Option<&Telnet>, out: Arc<Output>) {
+    pub fn enqueue(&self, editor: Option<&Editor>, out: Arc<Output>) {
         self.queue.lock().push_back(OutputStreamObject::new(out));
-        let Some(telnet) = telnet else { return };
-        if telnet.acknowledge() {
-            while self.send_next(Some(telnet)) {}
-        } else if telnet.output_buffer().is_empty() {
-            self.send_next(Some(telnet));
+        let Some(editor) = editor else { return };
+        if editor.acknowledge() {
+            while self.send_next(Some(editor)) {}
+        } else if editor.output_written() {
+            self.send_next(Some(editor));
         }
     }
 
@@ -107,8 +107,8 @@ impl OutputStream {
     }
 
     // Send next output.
-    pub fn send_next(&self, telnet: Option<&Telnet>) -> bool {
-        let Some(telnet) = telnet else { return false };
+    pub fn send_next(&self, editor: Option<&Editor>) -> bool {
+        let Some(editor) = editor else { return false };
         let sent = self.sent.load();
 
         // The objects already sent are at the front of the queue.
@@ -116,15 +116,15 @@ impl OutputStream {
         match next {
             None if sent == 0 => false,
             None => {
-                telnet.editor().redraw_input();
+                editor.redraw_input();
                 false
             }
             Some(output) => {
-                telnet.editor().undraw_input();
+                editor.undraw_input();
                 // Output object.
                 if let Some(output) = output {
-                    output.output(telnet);
-                    telnet.timing_mark();
+                    output.output(editor);
+                    editor.timing_mark();
                 }
                 self.sent.store(sent + 1);
                 true
