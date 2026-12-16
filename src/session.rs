@@ -21,7 +21,7 @@ use crate::string::{atoi, isalpha, isdigit, isspace, length};
 use crate::telnet::{TELNET_ENABLED, Telnet};
 use crate::text::Text;
 use crate::timestamp::Timestamp;
-use crate::user::{User, verify_password};
+use crate::user::{USER_MANAGER, User, verify_password};
 use crossbeam_utils::atomic::AtomicCell;
 use parking_lot::{Mutex, MutexGuard};
 use std::collections::{HashMap, VecDeque};
@@ -843,8 +843,8 @@ impl Session {
         }
 
         if !line.is_empty() {
-            User::update_all(); // Update user accounts.
-            self.set_user(User::get_user(line));
+            USER_MANAGER.update_all(); // Update user accounts.
+            self.set_user(USER_MANAGER.get_user(line));
         } else {
             telnet.prompt("login: ");
             return;
@@ -874,11 +874,11 @@ impl Session {
         telnet.output_char(Newline); // Send newline.
         telnet.do_echo.store(true); // Enable echoing.
 
-        User::update_all(); // Update user accounts.
+        USER_MANAGER.update_all(); // Update user accounts.
 
         // Look up account again, in case it was changed or removed.
         if let Some(user) = self.user() {
-            self.set_user(User::get_user(&user.username()));
+            self.set_user(USER_MANAGER.get_user(&user.username()));
         }
 
         // Check against encrypted password.
@@ -921,7 +921,7 @@ impl Session {
             return false;
         }
 
-        if let Some((reserved, u)) = User::find_reserved(name)
+        if let Some((reserved, u)) = USER_MANAGER.find_reserved(name)
             && user != u
         {
             let now = if double_check { " now" } else { "" };
@@ -2490,7 +2490,7 @@ impl Session {
             self.output("The keyword \"default\" is reserved.  (not created)\n");
             return;
         }
-        if let Some((reserved, u)) = User::find_reserved(name) {
+        if let Some((reserved, u)) = USER_MANAGER.find_reserved(name) {
             let a = if user == u { "your" } else { "a" };
             self.output(&format!("\"{reserved}\" is {a} reserved name. (not created)\n"));
             return;
@@ -2697,7 +2697,7 @@ impl Session {
             self.output("\"A\" is a reserved discussion name.  (name unchanged)\n");
             return;
         }
-        if let Some((reserved, u)) = User::find_reserved(args)
+        if let Some((reserved, u)) = USER_MANAGER.find_reserved(args)
             && user != u
         {
             self.output(&format!("\"{reserved}\" is a reserved name.  (name unchanged)\n"));

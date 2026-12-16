@@ -10,7 +10,7 @@
 use crate::session::Session;
 use crate::string::length;
 use crate::text::{AsText, Text, TextStr};
-use crate::user::User;
+use crate::user::{USER_MANAGER, User};
 use std::borrow::Borrow;
 use std::fmt;
 use std::hash::{Hash, Hasher};
@@ -48,7 +48,7 @@ impl Name {
 
     // Create a `Name` for a session of a user.
     fn with_owner(user: Option<User>, session_id: usize, name: &str, blurb: Option<&str>) -> Arc<Self> {
-        let reserved = user.as_ref().is_some_and(|user| User::find_reserved(name).is_some_and(|(_, u)| *user == u));
+        let reserved = user.as_ref().is_some_and(|user| USER_MANAGER.find_reserved(name).is_some_and(|(_, u)| *user == u));
         let name_blurb = match blurb {
             Some(blurb) => Text::from(format!("{name} [{blurb}]")),
             None => Text::new(name),

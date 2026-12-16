@@ -18,14 +18,14 @@ use crossbeam_utils::atomic::AtomicCell;
 use parking_lot::Mutex;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
-static USERS: Mutex<Vec<User>> = Mutex::new(Vec::new()); // List of users in system.
+// The users in the system.
+pub static USER_MANAGER: LazyLock<UserManager> = LazyLock::new(UserManager::new);
 
 // User handle.  (This is cheap to clone; all clones refer to the same user.)
 #[derive(Clone, Debug)]
 pub struct User(pub Arc<UserInner>);
-static REMOVED: Mutex<Vec<User>> = Mutex::new(Vec::new()); // Users removed from password file.
 
 // Data about a particular user.
 #[derive(Debug)]
@@ -59,7 +59,6 @@ impl User {
             priv_level: AtomicCell::new(p),
         }));
         user.set_reserved(names);
-        USERS.lock().push(user.clone());
         user
     }
 
@@ -122,24 +121,51 @@ impl User {
         self.0.priv_level.store(value);
     }
 
-    pub fn get_user(login: &str) -> Option<User> {
-        USERS.lock().iter().find(|u| u.0.user == login).cloned()
+    // Check if the user has been removed from the password file.
+    pub fn removed(&self) -> bool {
+        USER_MANAGER.update_all(); // Update user accounts.
+        !USER_MANAGER.0.users.lock().contains(self)
     }
 
-    pub fn update(login: &str, pass: Option<&str>, names: Option<&str>, defblurb: Option<&str>, p: i32) -> User {
-        let u = Self::get_user(login).unwrap_or_else(|| {
+    // Find the reserved name (if any) of this user which matches the given name.
+    pub fn find_reserved(&self, name: &str) -> Option<Text> {
+        self.0.reserved.lock().iter().find(|reserved| **reserved == name).cloned()
+    }
+}
+
+// User manager handle: the users in the system, which are read from the
+// password file.  (These are static members of the C++ User class.)
+#[derive(Clone, Debug)]
+pub struct UserManager(pub Arc<UserManagerInner>);
+
+#[derive(Debug)]
+pub struct UserManagerInner {
+    pub users: Mutex<Vec<User>>,      // List of users in system.
+    pub removed: Mutex<Vec<User>>,    // Users removed from password file.
+    pub last_update: AtomicCell<i64>, // When the password file read last was modified.
+}
+
+impl UserManager {
+    pub fn new() -> Self {
+        UserManager(Arc::new(UserManagerInner { users: Mutex::new(Vec::new()), removed: Mutex::new(Vec::new()), last_update: AtomicCell::new(0) }))
+    }
+
+    pub fn get_user(&self, login: &str) -> Option<User> {
+        self.0.users.lock().iter().find(|u| u.0.user == login).cloned()
+    }
+
+    pub fn update(&self, login: &str, pass: Option<&str>, names: Option<&str>, defblurb: Option<&str>, p: i32) -> User {
+        let u = self.get_user(login).unwrap_or_else(|| {
             // Reuse the user object if the user was removed from the password
             // file and then restored, so existing sessions still refer to the
             // same user.
-            let mut removed = REMOVED.lock();
-            match removed.iter().position(|u| u.username() == login) {
-                Some(pos) => {
-                    let u = removed.remove(pos);
-                    USERS.lock().push(u.clone());
-                    u
-                }
+            let mut removed = self.0.removed.lock();
+            let u = match removed.iter().position(|u| u.0.user == login) {
+                Some(pos) => removed.remove(pos),
                 None => User::new(login, pass, names, defblurb, p),
-            }
+            };
+            self.0.users.lock().push(u.clone());
+            u
         });
         u.set_password(pass.unwrap_or_default());
         u.set_reserved(names);
@@ -149,12 +175,10 @@ impl User {
     }
 
     // Update all user entries from password file.
-    pub fn update_all() {
-        static LAST: AtomicCell<i64> = AtomicCell::new(0);
-
+    pub fn update_all(&self) {
         // Skip update if password file is unchanged.
         let mtime = fs::metadata("passwd").map_or(0, |st| st.mtime());
-        if mtime != 0 && mtime == LAST.load() {
+        if mtime != 0 && mtime == self.0.last_update.load() {
             return;
         }
 
@@ -172,54 +196,53 @@ impl User {
                 let (Some(username), Some(password), Some(names), Some(privilege)) = (fields.next(), fields.next(), fields.next(), fields.next()) else {
                     continue;
                 };
-                found.push(Self::update(username, Some(password), Some(names), None, atoi(privilege)));
+                found.push(self.update(username, Some(password), Some(names), None, atoi(privilege)));
             }
 
             // Keep the "guest" account.
             #[cfg(feature = "guest-access")]
-            found.extend(Self::get_user("guest"));
+            found.extend(self.get_user("guest"));
 
             // Remove any users no longer in the password file.
-            let gone: Vec<User> = USERS.lock().iter().filter(|u| !found.contains(u)).cloned().collect();
+            let gone: Vec<User> = self.0.users.lock().iter().filter(|u| !found.contains(u)).cloned().collect();
             for g in gone {
-                USERS.lock().retain(|u| *u != g);
+                self.0.users.lock().retain(|u| *u != g);
 
                 // Close any detached sessions, which could never be reattached.
                 // (Not immediately, since sessions may be in use by the caller.)
                 for s in g.sessions().iter().filter(|s| s.telnet().is_none()) {
                     s.removed_user_event();
                 }
-                REMOVED.lock().push(g);
+                self.0.removed.lock().push(g);
             }
 
             // Save modification time, unless the file could still be modified
             // again within the same second.
-            LAST.store(if mtime < Timestamp::now().time() { mtime } else { 0 });
+            self.0.last_update.store(if mtime < Timestamp::now().time() { mtime } else { 0 });
         }
 
         // Create the "guest" account.
         #[cfg(feature = "guest-access")]
-        Self::update("guest", None, None, None, 0);
+        self.update("guest", None, None, None, 0);
     }
 
     // Find the user (if any) with a reserved name matching the given name.
-    pub fn find_reserved(name: &str) -> Option<(Text, User)> {
-        Self::update_all(); // Update user accounts.
+    pub fn find_reserved(&self, name: &str) -> Option<(Text, User)> {
+        self.update_all(); // Update user accounts.
 
-        let users = USERS.lock().clone();
+        let users = self.0.users.lock().clone();
         for u in users {
-            let reserved = u.0.reserved.lock().iter().find(|reserved| **reserved == name).cloned();
-            if let Some(reserved) = reserved {
+            if let Some(reserved) = u.find_reserved(name) {
                 return Some((reserved, u));
             }
         }
         None
     }
+}
 
-    // Check if the user has been removed from the password file.
-    pub fn removed(&self) -> bool {
-        Self::update_all(); // Update user accounts.
-        !USERS.lock().contains(self)
+impl Default for UserManager {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
