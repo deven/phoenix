@@ -21,6 +21,9 @@ const WILL: u8 = 251;
 const TIMING_MARK: u8 = 6;
 const ACK_REQUEST: &[u8] = &[IAC, DO, TIMING_MARK]; // The server asks the client to acknowledge the output so far.
 
+// Agree to suppress go ahead and to binary both ways, let the server echo, and refuse to send the window size.
+const OPTIONS: &[u8] = &[IAC, DO, 3, IAC, WILL, 3, IAC, DO, 0, IAC, WILL, 0, IAC, DO, 1, IAC, WONT, 31];
+
 // Read whatever the server has sent, answering each request for an acknowledgement.
 fn read(stream: &mut TcpStream) -> Vec<u8> {
     let mut data = Vec::new();
@@ -52,6 +55,18 @@ fn terminal_conversation() {
     let server = Server::new(i32::from(port), true);
     thread::spawn(move || phoenix_cmc::run(&server));
 
+    // Control-D on an empty line closes the connection, until signed on.
+    let mut carol = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+    carol.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
+    read(&mut carol);
+    carol.write_all(OPTIONS).unwrap();
+    let data = text(&read(&mut carol));
+    assert!(data.ends_with("login: "), "{data}");
+    carol.write_all(b"x\x08\x04").unwrap(); // (The line is empty again after erasing what was typed on it.)
+    let data = text(&read(&mut carol));
+    assert!(data.starts_with('x'), "{data}");
+    assert_eq!(carol.read(&mut [0; 16]).unwrap(), 0);
+
     let mut alice = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
     alice.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
 
@@ -68,7 +83,7 @@ fn terminal_conversation() {
 
     // Agree to the options: suppress go ahead and binary both ways, and the server echoes.  The prompt comes, and
     // what was typed before it is processed now, as if typed at the prompt.
-    alice.write_all(&[IAC, DO, 3, IAC, WILL, 3, IAC, DO, 0, IAC, WILL, 0, IAC, DO, 1, IAC, WONT, 31]).unwrap();
+    alice.write_all(OPTIONS).unwrap();
     let data = text(&read(&mut alice));
     assert!(data.ends_with("login: gue"), "{data}");
 

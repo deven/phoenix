@@ -1944,9 +1944,9 @@ impl Editor {
                     CONTROL_D => {
                         if self.telnet().is_some_and(|telnet| telnet.close_on_eof()) && self.0.point.load(Ordering::Relaxed) == self.free() && self.free() == 0
                         {
-                            if let Some(telnet) = self.telnet() {
-                                telnet.close(true);
-                            }
+                            // (Closing detaches the login or session, which is done under the server lock: ask
+                            // for it, like anything else which closes the connection.)
+                            self.close(true);
                         } else {
                             self.delete_char();
                         }
