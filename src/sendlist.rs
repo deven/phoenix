@@ -12,6 +12,7 @@ use crate::discussion::Discussion;
 use crate::session::Session;
 use crate::set::Set;
 use crate::string::isspace;
+use std::fmt::Write;
 use std::sync::Arc;
 
 // Convert a typed sendlist to internal form, handling backslashes, quotes,
@@ -93,71 +94,71 @@ impl Sendlist {
                 }
             } else {
                 let tmp = start.replace(UnquotedUnderscore, "_");
+                let sessions = sessionmatches.len();
+                let discussions = discussionmatches.len();
 
-                if !sessionmatches.is_empty() {
-                    if multi {
-                        for session in &sessionmatches {
-                            self.sessions.add(session.clone());
-                        }
-                    } else {
-                        let count = sessionmatches.len();
-                        let s = if count == 1 { "" } else { "s" };
-                        self.errors.push_str(&format!("\"{tmp}\" matches {count} name{s}: "));
+                if multi {
+                    for session in &sessionmatches {
+                        self.sessions.add(session.clone());
+                    }
+
+                    for discussion in &discussionmatches {
+                        self.discussions.add(discussion.clone());
+                    }
+                } else {
+                    if sessions > 0 {
                         for (i, session) in sessionmatches.iter().enumerate() {
-                            if i > 0 {
-                                self.errors.push_str(", ");
+                            match i {
+                                0 => {
+                                    let s = if sessions == 1 { "" } else { "s" };
+                                    let _ = write!(self.errors, "\"{tmp}\" matches {sessions} name{s}: ");
+                                }
+                                _ => self.errors += ", ",
                             }
-                            self.errors.push_str(&session.name());
+
+                            self.errors += &session.name();
                         }
-                        if !discussionmatches.is_empty() {
-                            self.errors.push_str("; ");
-                        } else {
-                            self.errors.push_str(".\n");
-                        }
+
+                        self.errors += if discussions > 0 { "; " } else { ".\n" };
+                    } else if discussions > 0 {
+                        let _ = write!(self.errors, "\"{tmp}\" matches ");
                     }
-                }
-                if !discussionmatches.is_empty() {
-                    if multi {
-                        for discussion in &discussionmatches {
-                            self.discussions.add(discussion.clone());
-                        }
-                    } else {
-                        if sessionmatches.is_empty() {
-                            self.errors.push_str(&format!("\"{tmp}\" matches "));
-                        }
-                        let count = discussionmatches.len();
-                        let s = if count == 1 { "" } else { "s" };
-                        self.errors.push_str(&format!("{count} discussion{s}: "));
+
+                    if discussions > 0 {
                         for (i, discussion) in discussionmatches.iter().enumerate() {
-                            if i > 0 {
-                                self.errors.push_str(", ");
+                            match i {
+                                0 => {
+                                    let s = if discussions == 1 { "" } else { "s" };
+                                    let _ = write!(self.errors, "{discussions} discussion{s}: ");
+                                }
+                                _ => self.errors += ", ",
                             }
-                            self.errors.push_str(&discussion.name);
+
+                            self.errors += &discussion.name;
                         }
-                        self.errors.push_str(".\n");
+
+                        self.errors += ".\n";
                     }
                 }
-                if sessionmatches.is_empty() && discussionmatches.is_empty() {
+
+                if sessions == 0 && discussions == 0 {
                     nonmatches.add(tmp);
                 }
             }
         }
 
-        let mut nonmatch = nonmatches.iter();
-        if let Some(name) = nonmatch.next() {
-            let last = nonmatch.next_back();
+        if !nonmatches.is_empty() {
+            for (i, name) in nonmatches.iter().enumerate() {
+                self.errors += match i {
+                    0 => "No names matched \"",
+                    _ if i == nonmatches.len() - 1 => "\" or \"",
+                    _ => "\", \"",
+                };
 
-            self.errors.push_str("No names matched \"");
-            self.errors.push_str(name);
-            for name in nonmatch {
-                self.errors.push_str("\", \"");
-                self.errors.push_str(name);
+                self.errors += name;
             }
-            if let Some(name) = last {
-                self.errors.push_str("\" or \"");
-                self.errors.push_str(name);
-            }
-            self.errors.push_str("\".\n");
+
+            self.errors += "\".\n";
         }
 
         self
