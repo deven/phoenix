@@ -1,0 +1,281 @@
+// -*- Rust -*-
+//
+// Server handle: the state of the server as a whole.
+//
+// Copyright 1992-2021 Deven T. Corzine <deven@ties.org>
+//
+// SPDX-License-Identifier: MIT
+//
+
+use crate::fdtable::FDTABLE;
+use crate::phoenix::{SERVER, SERVER_PATH, close_log, duration, error, log, quit};
+use crate::session::Session;
+use crate::telnet::Telnet;
+use crossbeam_utils::atomic::AtomicCell;
+use parking_lot::Mutex;
+use std::os::unix::process::CommandExt;
+use std::process::{Command, exit};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::signal::unix::{Signal, SignalKind, signal};
+use tokio::task::AbortHandle;
+use tokio::time::{Instant, sleep, sleep_until};
+
+// Server handle.  (This is cheap to clone; all clones refer to the same server.)
+#[derive(Clone, Debug)]
+pub struct Server(pub Arc<ServerInner>);
+
+// Data about the server.
+#[derive(Debug)]
+pub struct ServerInner {
+    pub port: i32,                                   // TCP port the server listens on
+    pub debug: AtomicCell<bool>,                     // Running in the foreground?
+    pub shutdown_handle: Mutex<Option<AbortHandle>>, // Handle of shutdown or restart task, if any.
+    pub restarting: AtomicCell<bool>,                // Is the server restarting, not shutting down?
+}
+
+// Time between the final warning and the shutdown or restart.
+const FINAL_WARNING_TIME: Duration = Duration::from_secs(2);
+
+// Times remaining (in seconds) at which a scheduled shutdown or restart is
+// announced again: 5, 3, 2 and 1 minutes, then 30, 10 and 5 to 1 seconds.
+const COUNTDOWN: [u64; 11] = [300, 180, 120, 60, 30, 10, 5, 4, 3, 2, 1];
+
+impl Server {
+    pub fn new(port: i32, debug: bool) -> Self {
+        Server(Arc::new(ServerInner { port, debug: AtomicCell::new(debug), shutdown_handle: Mutex::new(None), restarting: AtomicCell::new(false) }))
+    }
+
+    pub fn port(&self) -> i32 {
+        self.0.port
+    }
+
+    pub fn debug(&self) -> bool {
+        self.0.debug.load()
+    }
+
+    pub fn set_debug(&self, value: bool) {
+        self.0.debug.store(value);
+    }
+
+    pub fn shutdown_handle(&self) -> Option<AbortHandle> {
+        self.0.shutdown_handle.lock().clone()
+    }
+
+    pub fn set_shutdown_handle(&self, value: Option<AbortHandle>) {
+        *self.0.shutdown_handle.lock() = value;
+    }
+
+    pub fn take_shutdown_handle(&self) -> Option<AbortHandle> {
+        self.0.shutdown_handle.lock().take()
+    }
+
+    pub fn restarting(&self) -> bool {
+        self.0.restarting.load()
+    }
+
+    pub fn set_restarting(&self, value: bool) {
+        self.0.restarting.store(value);
+    }
+
+    // Run the server: handle events until the server shuts down.
+    pub async fn run(&self) -> ! {
+        // Setup signal handlers.  (Signals with a handler which is never
+        // checked are effectively ignored.)
+        let _sighup = handle_signal(SignalKind::hangup());
+        let _sigint = handle_signal(SignalKind::interrupt());
+        let _sigpipe = handle_signal(SignalKind::pipe());
+        let _sigalrm = handle_signal(SignalKind::alarm());
+        let mut sigquit = handle_signal(SignalKind::quit());
+        let mut sigterm = handle_signal(SignalKind::terminate());
+
+        // Main loop.
+        loop {
+            {
+                let _server = SERVER.lock();
+                self.check_shutdown();
+            }
+            tokio::select! {
+                () = FDTABLE.select() => {}
+                _ = sigquit.recv() => {
+                    let _server = SERVER.lock();
+                    quit(self, SignalKind::quit().as_raw_value());
+                }
+                _ = sigterm.recv() => {
+                    let _server = SERVER.lock();
+                    quit(self, SignalKind::terminate().as_raw_value());
+                }
+            }
+        }
+    }
+
+    // Exit if shutting down and no users are left.
+    pub fn check_shutdown(&self) {
+        if Telnet::count() != 0 || !Session::inits().is_empty() || !Session::sessions().is_empty() {
+            return;
+        }
+
+        if self.shutdown_handle().is_some() {
+            if self.restarting() {
+                log!("All connections closed, restarting.");
+                self.restart_server();
+            } else {
+                log!("All connections closed, shutting down.");
+                shutdown_server();
+            }
+        }
+    }
+
+    // Schedule a server restart, immediately if no time is given.
+    pub fn schedule_restart(&self, who: &str, seconds: Option<i64>) {
+        self.schedule_shutdown_or_restart(who, seconds, true);
+    }
+
+    // Schedule a server shutdown, immediately if no time is given.
+    pub fn schedule_shutdown(&self, who: &str, seconds: Option<i64>) {
+        self.schedule_shutdown_or_restart(who, seconds, false);
+    }
+
+    // Cancel a server shutdown or restart, return true if it was a restart.
+    pub fn cancel_shutdown(&self) -> Option<bool> {
+        let restarting = self.restarting();
+        self.set_restarting(false);
+
+        let handle = self.take_shutdown_handle()?;
+        handle.abort();
+        Some(restarting)
+    }
+
+    // Schedule a server shutdown or restart, immediately if no time is given.
+    pub fn schedule_shutdown_or_restart(&self, who: &str, seconds: Option<i64>, restart: bool) {
+        // Cancel any existing shutdown.
+        self.cancel_shutdown();
+
+        self.set_restarting(restart);
+
+        // Always announce the shutdown or restart when it is requested.
+        let seconds = seconds.map(|seconds| u64::try_from(seconds).unwrap_or(0));
+        match seconds {
+            Some(seconds) => {
+                let when = duration(seconds);
+                if restart {
+                    log!("Restart requested by {who} in {when}.");
+                } else {
+                    log!("Shutdown requested by {who} in {when}.");
+                }
+                shutdown_warning(seconds, restart);
+            }
+            None => {
+                if restart {
+                    log!("Immediate restart requested by {who}.");
+                } else {
+                    log!("Immediate shutdown requested by {who}.");
+                }
+                final_warning(restart);
+            }
+        }
+
+        let server = self.clone();
+        let handle = tokio::spawn(async move {
+            if let Some(seconds) = seconds {
+                let deadline = Instant::now() + Duration::from_secs(seconds);
+
+                // Count down.  (The time of the request was just announced, so
+                // it isn't announced again if it is also a countdown mark.)
+                for remaining in COUNTDOWN {
+                    if remaining < seconds {
+                        sleep_until(deadline - Duration::from_secs(remaining)).await;
+
+                        let _server = SERVER.lock();
+                        if !server.shutdown_scheduled() {
+                            return;
+                        }
+                        shutdown_warning(remaining, restart);
+                    }
+                }
+
+                sleep_until(deadline).await;
+
+                let _server = SERVER.lock();
+                if !server.shutdown_scheduled() {
+                    return;
+                }
+                final_warning(restart);
+            }
+
+            sleep(FINAL_WARNING_TIME).await;
+
+            let _server = SERVER.lock();
+            if !server.shutdown_scheduled() {
+                return;
+            }
+            server.perform_shutdown_or_restart(restart);
+        });
+
+        self.set_shutdown_handle(Some(handle.abort_handle()));
+    }
+
+    // Is the current task still the scheduled shutdown or restart task?
+    fn shutdown_scheduled(&self) -> bool {
+        let id = tokio::task::id();
+        self.shutdown_handle().is_some_and(|handle| handle.id() == id)
+    }
+
+    // Perform a server shutdown or restart.
+    pub fn perform_shutdown_or_restart(&self, restart: bool) -> ! {
+        if restart { self.restart_server() } else { shutdown_server() }
+    }
+
+    pub fn restart_server(&self) -> ! {
+        log!("Restarting server.");
+        FDTABLE.close_all(); // (The log file will be closed by exec().)
+
+        // Restart server with the same port and debug mode.
+        let port = self.port();
+        let mut command = Command::new(SERVER_PATH);
+        if self.debug() {
+            command.arg("--debug");
+        }
+        command.arg("--port").arg(port.to_string());
+        let err = command.exec();
+        error(&err, format_args!("{SERVER_PATH}"));
+    }
+}
+
+// Register a handler for a signal.
+fn handle_signal(kind: SignalKind) -> Signal {
+    match signal(kind) {
+        Ok(signal) => signal,
+        Err(e) => {
+            let sig = kind.as_raw_value();
+            error(&e, format_args!("main(): signal({sig})"))
+        }
+    }
+}
+
+// Warn of a scheduled shutdown or restart, with the time remaining.
+fn shutdown_warning(remaining: u64, restart: bool) {
+    let when = duration(remaining);
+    if restart {
+        Session::announce(&format!("\x07>>> This server will restart in {when}... <<<\n\x07"));
+    } else {
+        Session::announce(&format!("\x07>>> This server will shutdown in {when}... <<<\n\x07"));
+    }
+}
+
+// Give the final warning of a shutdown or restart.
+fn final_warning(restart: bool) {
+    if restart {
+        log!("Final restart warning.");
+        Session::announce("\x07>>> Server restarting NOW!  Goodbye. <<<\n\x07");
+    } else {
+        log!("Final shutdown warning.");
+        Session::announce("\x07>>> Server shutting down NOW!  Goodbye. <<<\n\x07");
+    }
+}
+
+pub fn shutdown_server() -> ! {
+    log!("Server down.");
+    close_log();
+    exit(0);
+}

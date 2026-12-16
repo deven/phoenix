@@ -9,6 +9,7 @@
 
 use crate::fd::FD;
 use crate::listen::Listen;
+use crate::server::Server;
 use crate::telnet::Telnet;
 use parking_lot::Mutex;
 use std::collections::BTreeMap;
@@ -34,8 +35,8 @@ impl FDTable {
     }
 
     // Open a listening port.
-    pub fn open_listen(&self, port: i32) {
-        let l = Listen::new(port);
+    pub fn open_listen(&self, server: &Server, port: i32) {
+        let l = Listen::new(server, port);
         if l.fd() == -1 {
             return;
         }
@@ -45,8 +46,8 @@ impl FDTable {
     }
 
     // Open a telnet connection.
-    pub fn open_telnet(&self, stream: TcpStream) {
-        let t = Telnet::new(stream);
+    pub fn open_telnet(&self, server: &Server, stream: TcpStream) {
+        let t = Telnet::new(server, stream);
         if t.fd() == -1 {
             return;
         }

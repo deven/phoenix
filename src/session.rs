@@ -14,11 +14,9 @@ use crate::name::Name;
 use crate::outbuf::OutputBuffer;
 use crate::output::*;
 use crate::outstr::OutputStream;
-use crate::phoenix::{
-    RESTARTING, SERVER, SERVER_START_TIME, SERVER_START_UPTIME, SHUTDOWN_HANDLE, VERSION, cancel_shutdown, getword, log, match_, restart_server,
-    schedule_restart, schedule_shutdown, shutdown_server, system_uptime, trim,
-};
+use crate::phoenix::{SERVER, SERVER_START_TIME, SERVER_START_UPTIME, VERSION, getword, log, match_, system_uptime, trim};
 use crate::sendlist::{Sendlist, parse_sendlist};
+use crate::server::Server;
 use crate::set::Set;
 use crate::string::{atoi, isalpha, isdigit, isspace, length};
 use crate::telnet::{TELNET_ENABLED, Telnet};
@@ -73,6 +71,7 @@ pub struct Session(pub Arc<SessionInner>);
 #[derive(Debug)]
 pub struct SessionInner {
     pub id: usize,                                      // session ID, unique while the server runs
+    pub server: Server,                                 // server this session belongs to
     pub user: Mutex<Option<Arc<User>>>,                 // user this session belongs to
     pub telnet: Mutex<Option<Arc<Telnet>>>,             // telnet connection for this session
     pub login_state: AtomicCell<LoginState>,            // login state, for input processor
@@ -110,12 +109,13 @@ impl Session {
     pub const MAX_LOGIN_ATTEMPTS: i32 = 3; // maximum login attempts allowed
 
     // constructor
-    pub fn new(t: &Arc<Telnet>) -> Self {
+    pub fn new(server: &Server, t: &Arc<Telnet>) -> Self {
         if DEFAULTS.lock().is_empty() {
             Self::init_defaults(); // Initialize defaults if not done.
         }
         let session = Session(Arc::new(SessionInner {
             id: SESSION_COUNTER.fetch_add(1), // Assign unique session ID.
+            server: server.clone(),
             user: Mutex::new(None),
             telnet: Mutex::new(Some(t.clone())),                // Save Telnet pointer.
             login_state: AtomicCell::new(LoginState::PreLogin), // No input function.
@@ -164,6 +164,11 @@ impl Session {
     // Get a copy of the list of active discussions.
     pub fn discussions() -> Vec<Arc<Discussion>> {
         DISCUSSIONS.lock().clone()
+    }
+
+    // Get the server this session belongs to.
+    pub fn server(&self) -> Server {
+        self.0.server.clone()
     }
 
     pub fn id(&self) -> usize {
@@ -1393,9 +1398,9 @@ impl Session {
 
         if args == "!" {
             Self::announce(&format!("*** {name} has restarted Phoenix! ***\n"));
-            schedule_restart(&who, None);
+            self.server().schedule_restart(&who, None);
         } else if match_(&mut args, "cancel", 0) {
-            match cancel_shutdown() {
+            match self.server().cancel_shutdown() {
                 Some(false) => {
                     log!("Shutdown cancelled by {who}.");
                     Self::announce(&format!("*** {name} has cancelled the server shutdown. ***\n"));
@@ -1412,7 +1417,7 @@ impl Session {
                 return;
             };
             Self::announce(&format!("*** {name} has restarted Phoenix! ***\n"));
-            schedule_restart(&who, Some(seconds));
+            self.server().schedule_restart(&who, Some(seconds));
         }
     }
 
@@ -1424,9 +1429,9 @@ impl Session {
 
         if args == "!" {
             Self::announce(&format!("*** {name} has shut down Phoenix! ***\n"));
-            schedule_shutdown(&who, None);
+            self.server().schedule_shutdown(&who, None);
         } else if match_(&mut args, "cancel", 0) {
-            match cancel_shutdown() {
+            match self.server().cancel_shutdown() {
                 Some(false) => {
                     log!("Shutdown cancelled by {who}.");
                     Self::announce(&format!("*** {name} has cancelled the server shutdown. ***\n"));
@@ -1443,7 +1448,7 @@ impl Session {
                 return;
             };
             Self::announce(&format!("*** {name} has shut down Phoenix! ***\n"));
-            schedule_shutdown(&who, Some(seconds));
+            self.server().schedule_shutdown(&who, Some(seconds));
         }
     }
 
@@ -3326,23 +3331,6 @@ impl Session {
         self.set_last_message(Some(last_message.clone()));
         for session in recipients {
             session.enqueue(last_message.clone());
-        }
-    }
-
-    // Exit if shutting down and no users are left.
-    pub fn check_shutdown() {
-        if Telnet::count() != 0 || !INITS.lock().is_empty() || !SESSIONS.lock().is_empty() {
-            return;
-        }
-
-        if SHUTDOWN_HANDLE.lock().is_some() {
-            if RESTARTING.load() {
-                log!("All connections closed, restarting.");
-                restart_server();
-            } else {
-                log!("All connections closed, shutting down.");
-                shutdown_server();
-            }
         }
     }
 }

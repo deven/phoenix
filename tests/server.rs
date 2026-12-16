@@ -8,6 +8,7 @@
 //
 
 use phoenix_cmc::listen::Listen;
+use phoenix_cmc::server::Server;
 use phoenix_cmc::string::{from_latin1, latin1};
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -472,8 +473,9 @@ fn mask(data: &str) -> String {
 fn transcript() {
     // Find an unused port and start the server on it.
     let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap().local_addr().unwrap().port();
-    Listen::open(i32::from(port));
-    thread::spawn(|| phoenix_cmc::run());
+    let server = Server::new(i32::from(port), true);
+    Listen::open(&server, i32::from(port));
+    thread::spawn(move || phoenix_cmc::run(&server));
 
     // Run the scripted session.
     let mut connections: HashMap<&str, TcpStream> = HashMap::new();

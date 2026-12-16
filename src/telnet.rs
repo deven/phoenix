@@ -17,8 +17,9 @@ use crate::fdtable::FDTABLE;
 use crate::name::Name;
 use crate::outbuf::OutputBuffer;
 use crate::output::OutputType;
-use crate::phoenix::{RESTARTING, SERVER, SHUTDOWN_HANDLE, VERSION, log, warn};
+use crate::phoenix::{SERVER, VERSION, log, warn};
 use crate::sendlist::Sendlist;
+use crate::server::Server;
 use crate::session::Session;
 use crate::string::{isalpha, islower, isupper, length};
 use crate::timestamp::Timestamp;
@@ -445,8 +446,10 @@ impl Telnet {
         }
 
         // Warn if about to shut down or restart!
-        if SHUTDOWN_HANDLE.lock().is_some() {
-            if RESTARTING.load() {
+        if let Some(session) = self.session()
+            && session.server().shutdown_handle().is_some()
+        {
+            if session.server().restarting() {
                 self.output("*** This server is about to restart! ***\n\n");
             } else {
                 self.output("*** This server is about to shut down! ***\n\n");
@@ -532,7 +535,7 @@ impl Telnet {
     }
 
     // Telnet constructor.
-    pub fn new(stream: TcpStream) -> Arc<Self> {
+    pub fn new(server: &Server, stream: TcpStream) -> Arc<Self> {
         let telnet = Arc::new(Telnet {
             fd: AtomicCell::new(stream.as_raw_fd()), // Accepted TCP connection.
             select: Select::new(),
@@ -582,7 +585,7 @@ impl Telnet {
 
         telnet.log_caller(); // Log calling host and port.
 
-        *telnet.session.lock() = Some(Session::new(&telnet)); // Create a new Session for this connection.
+        *telnet.session.lock() = Some(Session::new(server, &telnet)); // Create a new Session for this connection.
 
         telnet.read_select(); // Select new connection for reading.
 

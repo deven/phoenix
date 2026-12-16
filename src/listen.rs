@@ -10,6 +10,7 @@
 use crate::fd::{FD, FDType, Select};
 use crate::fdtable::FDTABLE;
 use crate::phoenix::{SERVER, error};
+use crate::server::Server;
 use crossbeam_utils::atomic::AtomicCell;
 use parking_lot::Mutex;
 use socket2::{Domain, SockAddr, Socket, Type};
@@ -27,6 +28,7 @@ pub struct Listen {
     fd: AtomicCell<RawFd>,                          // file descriptor
     select: Select,                                 // I/O events selected
     listener: Mutex<Option<std::net::TcpListener>>, // listening socket (until task is spawned)
+    server: Server,                                 // server which the connections belong to
 }
 
 impl Listen {
@@ -45,12 +47,12 @@ impl Listen {
     }
 
     // Open a listening port.
-    pub fn open(port: i32) {
-        FDTABLE.open_listen(port);
+    pub fn open(server: &Server, port: i32) {
+        FDTABLE.open_listen(server, port);
     }
 
     // Listen on a port.
-    pub fn new(port: i32) -> Arc<Self> {
+    pub fn new(server: &Server, port: i32) -> Arc<Self> {
         const BACKLOG: i32 = 8; // backlog on socket (for listen())
         let mut tries = 0; // number of tries so far
 
@@ -81,13 +83,13 @@ impl Listen {
             error(&e, format_args!("Listen::Listen(): listen()"));
         }
 
-        Arc::new(Listen { fd: AtomicCell::new(socket.as_raw_fd()), select: Select::new(), listener: Mutex::new(Some(socket.into())) })
+        Arc::new(Listen { fd: AtomicCell::new(socket.as_raw_fd()), select: Select::new(), listener: Mutex::new(Some(socket.into())), server: server.clone() })
     }
 
     // Input ready on file descriptor fd.
     pub fn input_ready(&self, stream: TcpStream) {
         if self.fd.load() != -1 {
-            FDTABLE.open_telnet(stream); // Accept pending telnet connection.
+            FDTABLE.open_telnet(&self.server, stream); // Accept pending telnet connection.
         }
     }
 }
