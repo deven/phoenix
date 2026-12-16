@@ -792,9 +792,9 @@ impl Telnet {
     }
 
     // Detach associated login or session.  (This is done under the server lock.)
-    pub fn detach(&self) {
+    pub async fn detach(&self) {
         if let Some(attached) = self.editor().attached() {
-            attached.detach(self.editor(), self.closing());
+            attached.detach(self.editor(), self.closing()).await;
         }
         self.editor().set_login(None);
         let session = self.editor().session();
@@ -803,13 +803,13 @@ impl Telnet {
     }
 
     // Connection is closed.
-    pub fn closed(&self) {
+    pub async fn closed(&self) {
         // Cancel close timeout, if any.  (The login timeout is cancelled when the login is closed.)
         if let Some(handle) = self.0.close_timeout.swap(None) {
             handle.abort();
         }
 
-        self.detach();
+        self.detach().await;
 
         if self.fd() == -1 {
             return; // Skip the rest if there's no connection.
@@ -1381,9 +1381,9 @@ impl Telnet {
                     let _server = SERVER.lock().await;
                     USER_MANAGER.update_all().await; // Update user accounts.  (A removed user's session is closed.)
                     if finished {
-                        telnet.closed();
+                        telnet.closed().await;
                     } else {
-                        telnet.detach();
+                        telnet.detach().await;
                     }
                     telnet.server().notify();
                 }

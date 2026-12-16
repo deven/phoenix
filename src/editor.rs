@@ -113,10 +113,10 @@ impl Attached {
     }
 
     // Detach from the editor of a connection.
-    pub fn detach(&self, editor: &Editor, intentional: bool) {
+    pub async fn detach(&self, editor: &Editor, intentional: bool) {
         match self {
             Attached::Login(login) => login.detach(editor, intentional),
-            Attached::Session(session) => session.detach(editor, intentional),
+            Attached::Session(session) => session.detach(editor, intentional).await,
         }
     }
 }

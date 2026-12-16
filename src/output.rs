@@ -78,6 +78,14 @@ impl Output {
         }
     }
 
+    // Could this output reach the recipient more than once?  (Only a message could.)
+    pub fn multi_path(&self, recipient: &Session) -> bool {
+        match &self.kind {
+            OutputKind::Message(message) => message.0.to.multi_path(recipient),
+            _ => false,
+        }
+    }
+
     // Output this object to the editor of a connection.  (The C++ virtual output() function.)  The time is passed on because
     // the C++ subclasses read it from the base class.
     pub fn output(&self, editor: &Editor) {

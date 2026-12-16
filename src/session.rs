@@ -66,6 +66,8 @@ pub static DEFAULTS: LazyLock<AtomicHashMap<String, String>> = LazyLock::new(|| 
     AtomicHashMap::new(map)
 });
 
+const RECENT_MAX: usize = 8; // Recent messages to remember, in case they arrive again.
+
 // Messages to a session.
 #[derive(Debug)]
 pub enum SessionMsg {
@@ -85,6 +87,7 @@ pub struct SessionObj {
     rx: mpsc::UnboundedReceiver<SessionMsg>, // mailbox of this session
     history: OutputStream,                   // session history: output which hasn't been acknowledged
     to: Option<Editor>,                      // editor which the history is sent to, while attached
+    recent: VecDeque<Arc<Output>>,           // recent messages which could arrive again
 }
 
 impl SessionObj {
@@ -101,7 +104,7 @@ impl SessionObj {
             };
             match msg {
                 SessionMsg::Enqueue(out) => {
-                    self.history.enqueue(None, out);
+                    self.receive(out);
 
                     // Take the rest of the output which the same event is sending, so that the editor gets all of it
                     // together.  (Every event is handled under the server lock, so when the lock has been taken, that
@@ -115,7 +118,7 @@ impl SessionObj {
                     while let Some(SessionMsg::Enqueue(_)) = batch.front()
                         && let Some(SessionMsg::Enqueue(out)) = batch.pop_front()
                     {
-                        self.history.enqueue(None, out);
+                        self.receive(out);
                     }
                     self.history.send(self.to.as_ref());
                 }
@@ -161,6 +164,24 @@ impl SessionObj {
                 SessionMsg::Closed => return,
             }
         }
+    }
+
+    // Add output to the session history, unless it is another copy of a message which has already arrived.  A message to
+    // several discussions, or to a discussion and to this session by name, is delivered once for each.
+    //
+    // (Copies are the same object: two messages which say the same thing are both kept.  Only messages which could
+    // arrive again are remembered, and only the most recent ones, so at worst a late copy is displayed twice.)
+    fn receive(&mut self, out: Arc<Output>) {
+        if out.multi_path(&self.session) {
+            if self.recent.iter().any(|recent| Arc::ptr_eq(recent, &out)) {
+                return;
+            }
+            if self.recent.len() == RECENT_MAX {
+                self.recent.pop_front();
+            }
+            self.recent.push_back(out.clone());
+        }
+        self.history.enqueue(None, out);
     }
 
     // Send the terminal home with the response to an input line, after recording the line and its response in the
@@ -281,7 +302,7 @@ impl Session {
         // Start the task of this session.  Its history begins with the output of the login which hasn't been acknowledged.
         let history = OutputStream::new();
         history.take_over(&login.0.pending);
-        tokio::spawn(SessionObj { session: session.clone(), rx, history, to: Some(t.clone()) }.run());
+        tokio::spawn(SessionObj { session: session.clone(), rx, history, to: Some(t.clone()), recent: VecDeque::new() }.run());
 
         session
     }
@@ -546,7 +567,7 @@ impl Session {
             if session.signed_on() && session.editor().is_none() && session.user().is_some_and(|user| user.removed()) {
                 let who = session.name_user();
                 log!("Closing detached session {who}; account removed.");
-                session.close(true, None);
+                session.close(true, None).await;
             }
             session.server().notify();
         });
@@ -584,20 +605,21 @@ impl Session {
     //
     // If this is done by an input line of the session itself, its terminal is given: the connection is then closed when
     // the response to that line has been displayed, not at once.
-    pub fn close(&self, drain: bool, terminal: Option<&mut Terminal>) {
+    pub async fn close(&self, drain: bool, terminal: Option<&mut Terminal>) {
         SESSIONS.remove(self);
+
+        // Quit all discussions. (silently)  This is done first, so that anything this session sent to them has been
+        // delivered before anyone is told that it has gone.
+        for d in Self::discussions() {
+            if d.is_member(self) {
+                d.leave(self).await;
+            }
+        }
 
         if self.signed_on() {
             self.notify_exit(); // Notify and log exit if signed on.
         }
         self.set_signed_on(false);
-
-        // Quit all discussions. (silently)
-        for d in Self::discussions() {
-            if d.is_member(self) {
-                d.remove_member(self);
-            }
-        }
 
         // Close connection if attached.
         let editor = self.editor();
@@ -650,11 +672,11 @@ impl Session {
     }
 
     // Detach session from the editor of a connection.
-    pub fn detach(&self, t: &Editor, intentional: bool) {
+    pub async fn detach(&self, t: &Editor, intentional: bool) {
         if self.signed_on() && self.priv_level() > 0 {
             if self.editor().is_some_and(|editor| editor == *t) && self.user().is_some_and(|user| user.removed()) {
                 // The session could never be reattached, so close it instead.
-                self.close(true, None);
+                self.close(true, None).await;
             } else if self.editor().is_some_and(|editor| editor == *t) {
                 let who = self.name_user();
                 let fd = t.fd();
@@ -668,7 +690,7 @@ impl Session {
                 self.send(SessionMsg::Detached(t.clone()));
             }
         } else {
-            self.close(true, None);
+            self.close(true, None).await;
         }
     }
 
@@ -682,7 +704,8 @@ impl Session {
         if !DISCUSSIONS.iter().any(|discussion| discussion.name() == "A") {
             // Silently create the discussion. (no creator)
             let discussion = Discussion::new(None, "A", "General Discussion", true);
-            DISCUSSIONS.push_front(discussion);
+            DISCUSSIONS.push_front(discussion.clone());
+            discussion.spawn();
         }
     }
 
@@ -1290,18 +1313,18 @@ impl Session {
                         // (Nuking yourself: this terminal is in hand, so the notice is part of the response, and the
                         // connection is closed after it.)
                         terminal.output(&format!("\x07\x07\x07*** You have been nuked by {by_name}. ***\n"));
-                        session.detach(&editor, false);
+                        session.detach(&editor, false).await;
                         terminal.close(drain);
                     } else {
                         editor.display(&format!("\x07\x07\x07*** You have been nuked by {by_name}. ***\n"));
                         // Detach the session (unintentionally), notifying others, or close the session if it can't be
                         // detached, then close the connection.
-                        session.detach(&editor, false);
+                        session.detach(&editor, false).await;
                         editor.close(drain);
                     }
                 } else {
                     log!("{who}, detached, has been nuked by {by_who}.");
-                    session.close(true, None);
+                    session.close(true, None).await;
                 }
             }
             (_, matches) => {
@@ -1313,7 +1336,7 @@ impl Session {
 
     // Do /bye command.
     pub async fn do_bye(&self, terminal: &mut Terminal, _args: &str) {
-        self.close(true, Some(terminal)); // Close session.
+        self.close(true, Some(terminal)).await; // Close session.
     }
 
     // Do /set command.
@@ -2352,6 +2375,7 @@ impl Session {
         }
         let discussion = Discussion::new(Some(self), name, args, public);
         DISCUSSIONS.push_back(discussion.clone());
+        discussion.spawn();
         self.enqueue_others(CreateNotify::new(discussion.clone()));
         let disc = &discussion.name();
         let title = &discussion.title();
@@ -2374,9 +2398,9 @@ impl Session {
             count += 1;
 
             match self.find_discussion(name, false) {
-                (Some(discussion), _) => discussion.destroy(self, terminal),
+                (Some(discussion), _) => discussion.destroy(self, terminal).await,
                 (_, matches) => match self.find_discussion(name, true) {
-                    (Some(discussion), _) => discussion.destroy(self, terminal),
+                    (Some(discussion), _) => discussion.destroy(self, terminal).await,
                     _ => self.discussion_matches(terminal, name, &matches),
                 },
             }
@@ -2403,7 +2427,7 @@ impl Session {
             count += 1;
 
             match self.find_discussion(name, false) {
-                (Some(discussion), _) => discussion.join(self, terminal),
+                (Some(discussion), _) => discussion.join(self, terminal).await,
                 (_, matches) => self.discussion_matches(terminal, name, &matches),
             }
         }
@@ -2429,9 +2453,9 @@ impl Session {
             count += 1;
 
             match self.find_discussion(name, false) {
-                (Some(discussion), _) => discussion.quit(self, terminal),
+                (Some(discussion), _) => discussion.quit(self, terminal).await,
                 (_, matches) => match self.find_discussion(name, true) {
-                    (Some(discussion), _) => discussion.quit(self, terminal),
+                    (Some(discussion), _) => discussion.quit(self, terminal).await,
                     _ => self.discussion_matches(terminal, name, &matches),
                 },
             }
@@ -2453,9 +2477,9 @@ impl Session {
         }
 
         match self.find_discussion(name, false) {
-            (Some(discussion), _) => discussion.permit(self, terminal, args),
+            (Some(discussion), _) => discussion.permit(self, terminal, args).await,
             (_, matches) => match self.find_discussion(name, true) {
-                (Some(discussion), _) => discussion.permit(self, terminal, args),
+                (Some(discussion), _) => discussion.permit(self, terminal, args).await,
                 _ => self.discussion_matches(terminal, name, &matches),
             },
         }
@@ -2472,9 +2496,9 @@ impl Session {
         }
 
         match self.find_discussion(name, false) {
-            (Some(discussion), _) => discussion.depermit(self, terminal, args),
+            (Some(discussion), _) => discussion.depermit(self, terminal, args).await,
             (_, matches) => match self.find_discussion(name, true) {
-                (Some(discussion), _) => discussion.depermit(self, terminal, args),
+                (Some(discussion), _) => discussion.depermit(self, terminal, args).await,
                 _ => self.discussion_matches(terminal, name, &matches),
             },
         }
@@ -2491,9 +2515,9 @@ impl Session {
         }
 
         match self.find_discussion(name, false) {
-            (Some(discussion), _) => discussion.appoint(self, terminal, args),
+            (Some(discussion), _) => discussion.appoint(self, terminal, args).await,
             (_, matches) => match self.find_discussion(name, true) {
-                (Some(discussion), _) => discussion.appoint(self, terminal, args),
+                (Some(discussion), _) => discussion.appoint(self, terminal, args).await,
                 _ => self.discussion_matches(terminal, name, &matches),
             },
         }
@@ -2510,9 +2534,9 @@ impl Session {
         }
 
         match self.find_discussion(name, false) {
-            (Some(discussion), _) => discussion.unappoint(self, terminal, args),
+            (Some(discussion), _) => discussion.unappoint(self, terminal, args).await,
             (_, matches) => match self.find_discussion(name, true) {
-                (Some(discussion), _) => discussion.unappoint(self, terminal, args),
+                (Some(discussion), _) => discussion.unappoint(self, terminal, args).await,
                 _ => self.discussion_matches(terminal, name, &matches),
             },
         }
@@ -3242,8 +3266,14 @@ Type "/help <command>" for more information about a particular command.
         let last_message = Message::new(MessageType::Private, self.name(), Arc::new(sendlist.clone()), msg);
         self.set_last_message(Some(last_message.clone()));
         let out: Arc<Output> = last_message.into();
-        for session in recipients {
+
+        // Send the message to the sessions first, and then to the members of each discussion.  (Each session displays a
+        // message once, however many ways it arrives.)
+        for session in &sendlist.sessions() {
             session.enqueue(out.clone());
+        }
+        for discussion in &sendlist.discussions() {
+            discussion.deliver(out.clone(), Some(self.clone()));
         }
     }
 }

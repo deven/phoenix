@@ -8,6 +8,9 @@
 // SPDX-License-Identifier: MIT
 //
 
+// (Proving that the server can be run on another thread takes the compiler deeper than its default limit.)
+#![recursion_limit = "256"]
+
 use phoenix_cmc::server::Server;
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
@@ -168,6 +171,28 @@ fn terminal_conversation() {
     alice.write_all(b"lo\r\n").unwrap();
     let data = read(&mut alice);
     assert_eq!(text(&data), format!("lo\r\n(message sent to discussion A.) [1 person]\r\n{}", text(ACK_REQUEST)));
+
+    // A message to Bob and to a discussion he is in reaches him both ways, and is displayed once.  Sending the same
+    // thing again is another message.
+    let receive = |bob: &mut TcpStream| {
+        let mut data = Vec::new();
+        let mut buf = [0; 4096];
+        while let Ok(n) = bob.read(&mut buf) {
+            if n == 0 {
+                break;
+            }
+            data.extend_from_slice(&buf[..n]);
+        }
+        text(&data)
+    };
+    receive(&mut bob);
+    for _ in 0..2 {
+        alice.write_all(b"bob,a: only once\r\n").unwrap();
+        let data = text(&read(&mut alice));
+        assert!(data.contains("(message sent to Bob; discussion A.) [1 person]\r\n"), "{data}");
+        let data = receive(&mut bob);
+        assert_eq!(data.matches(" - only once\r\n").count(), 1, "{data}");
+    }
 
     // The client is answered even while an event is taking a long time.  Hold the server lock, as a long event would:
     // "are you there" is answered, and typing is echoed.  A line submitted meanwhile waits, and so does what is typed

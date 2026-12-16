@@ -186,6 +186,28 @@ impl Terminal {
         self.home = Some(home);
     }
 
+    // Lend the terminal to another task, which adds its part of the response and gives the terminal back.  What is left
+    // here meanwhile is an empty stand-in, with no way home.  (If the terminal is never given back, it goes home from
+    // wherever it was dropped.)
+    pub fn lend(&mut self) -> Terminal {
+        let stand_in = Terminal {
+            id: self.id,
+            kind: self.kind,
+            width: self.width,
+            height: self.height,
+            prompt: Text::default(),
+            echo: true,
+            line: String::new(),
+            line_echoed: true,
+            response: String::new(),
+            entry: None,
+            recorded: false,
+            close: None,
+            home: None,
+        };
+        std::mem::replace(self, stand_in)
+    }
+
     // Send the terminal home.  (Dropping it does this; calling this says so.)
     pub fn release(self) {}
 
@@ -464,5 +486,30 @@ mod tests {
         terminal.close(true);
         assert_eq!(terminal.take_close(), Some(true));
         assert_eq!(terminal.take_close(), None);
+    }
+
+    // A terminal which is lent takes everything with it, and brings it back with what was added.
+    #[test]
+    fn test_lend() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut terminal = Terminal::new(Some(TerminalType::Ansi), 80, 24);
+        terminal.set_home(tx);
+        terminal.set_line(String::from("/join den"), true);
+        terminal.output("one\n");
+
+        let mut lent = terminal.lend();
+        assert_eq!(lent.id(), terminal.id());
+        lent.output("two\n");
+        terminal = lent;
+        assert_eq!(terminal.take_response(), "one\ntwo\n");
+        assert!(terminal.recorded());
+        assert!(rx.try_recv().is_err());
+
+        // If it isn't given back, it goes home by itself, once; the stand-in doesn't.
+        drop(terminal.lend());
+        let received = rx.try_recv();
+        assert!(matches!(received, Ok(EditorMsg::Terminal(_))));
+        terminal.release();
+        assert!(rx.try_recv().is_err());
     }
 }

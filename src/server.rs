@@ -183,7 +183,7 @@ impl Server {
     }
 
     // Close all connections, and stop listening.
-    pub fn close_all(&self) {
+    pub async fn close_all(&self) {
         drop(self.0.listener.lock().take());
 
         let connections: Vec<Telnet> = self.0.connections.lock().values().cloned().collect();
@@ -194,7 +194,7 @@ impl Server {
             t.finish();
         }
         for t in connections {
-            t.closed();
+            t.closed().await;
         }
     }
 
@@ -207,6 +207,9 @@ impl Server {
     // Run the server: handle events until the server shuts down.
     pub async fn run(&self) -> ! {
         USER_MANAGER.spawn(); // Start the user manager's task.
+        for discussion in Session::discussions() {
+            discussion.spawn(); // Start the task of discussion A, which already exists.
+        }
 
         let listener = self.0.listener.lock().take();
         let listener = match listener.map(|listener| listener.set_nonblocking(true).and_then(|()| TcpListener::from_std(listener))) {
@@ -227,7 +230,7 @@ impl Server {
         loop {
             {
                 let _server = SERVER.lock().await;
-                self.check_shutdown();
+                self.check_shutdown().await;
             }
             tokio::select! {
                 result = listener.accept() => {
@@ -251,7 +254,7 @@ impl Server {
     }
 
     // Exit if shutting down and no users are left.
-    pub fn check_shutdown(&self) {
+    pub async fn check_shutdown(&self) {
         if Telnet::count() != 0 || !Login::logins().is_empty() || !Session::sessions().is_empty() {
             return;
         }
@@ -259,7 +262,7 @@ impl Server {
         if self.shutdown_handle().is_some() {
             if self.restarting() {
                 log!("All connections closed, restarting.");
-                self.restart_server();
+                self.restart_server().await;
             } else {
                 log!("All connections closed, shutting down.");
                 shutdown_server();
@@ -350,7 +353,7 @@ impl Server {
             if !server.shutdown_scheduled() {
                 return;
             }
-            server.perform_shutdown_or_restart(restart);
+            server.perform_shutdown_or_restart(restart).await;
         });
 
         self.set_shutdown_handle(Some(handle.abort_handle()));
@@ -363,13 +366,13 @@ impl Server {
     }
 
     // Perform a server shutdown or restart.
-    pub fn perform_shutdown_or_restart(&self, restart: bool) -> ! {
-        if restart { self.restart_server() } else { shutdown_server() }
+    pub async fn perform_shutdown_or_restart(&self, restart: bool) -> ! {
+        if restart { self.restart_server().await } else { shutdown_server() }
     }
 
-    pub fn restart_server(&self) -> ! {
+    pub async fn restart_server(&self) -> ! {
         log!("Restarting server.");
-        self.close_all(); // (The log file will be closed by exec().)
+        self.close_all().await; // (The log file will be closed by exec().)
 
         // Restart server with the same port and debug mode.
         let port = self.port();

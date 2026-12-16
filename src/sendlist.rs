@@ -275,6 +275,13 @@ impl Sendlist {
         })
     }
 
+    // Could a message to this sendlist reach the recipient more than once?  That takes a discussion, and either another
+    // one (which the recipient could also be a member of) or the recipient's own name.
+    pub fn multi_path(&self, recipient: &Session) -> bool {
+        let discussions = self.discussions();
+        !discussions.is_empty() && (discussions.len() > 1 || self.sessions().contains(recipient))
+    }
+
     // Enqueues message to sendlist, returns count of recipients.
     pub fn expand(&self, who: &mut Vec<Session>, sender: Option<&Session>) -> usize {
         who.clear();
