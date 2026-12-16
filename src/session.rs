@@ -26,11 +26,11 @@ use crate::sendlist::{Sendlist, parse_sendlist};
 use crate::server::Server;
 use crate::set::Set;
 use crate::string::{atoi, isalpha, isdigit, isspace, length};
+use crate::terminal::Terminal;
 use crate::text::Text;
 use crate::timestamp::Timestamp;
 use crate::user::{USER_MANAGER, User};
 use parking_lot::{Mutex, MutexGuard};
-use std::collections::VecDeque;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock};
@@ -89,6 +89,9 @@ pub struct SessionInner {
     pub editor: AtomicEditorOption,               // editor of the connection for this session
     pub output_buffer: Mutex<OutputBuffer>,       // temporary output buffer
     pub pending: OutputStream,                    // pending output stream
+    pub handling: AtomicBool,                     // input line being processed?
+    pub deferred: Mutex<Vec<Arc<Output>>>,        // output held back while an input line is processed
+    pub review: AtomicBool,                       // detached output to be reviewed?
     pub user_vars: AtomicHashMap<String, String>, // session-level user variables
     pub sys_vars: AtomicHashMap<String, String>,  // session-level system variables
     pub login_time: AtomicTimestamp,              // time logged in
@@ -147,6 +150,9 @@ impl Session {
             editor: AtomicEditorOption::new(Some(t.clone())), // Save Editor handle.
             output_buffer: Mutex::new(OutputBuffer::new()),
             pending: OutputStream::new(),
+            handling: AtomicBool::new(true), // The session is created while the blurb is processed.
+            deferred: Mutex::new(Vec::new()),
+            review: AtomicBool::new(false),
             user_vars: AtomicHashMap::empty(),
             sys_vars: AtomicHashMap::empty(),
             login_time: AtomicTimestamp::new(created),
@@ -442,17 +448,17 @@ impl Session {
             if session.signed_on() && session.editor().is_none() && session.user().is_some_and(|user| user.removed()) {
                 let who = session.name_user();
                 log!("Closing detached session {who}; account removed.");
-                session.close(true);
+                session.close(true, None);
             }
             session.server().notify();
         });
     }
 
-    // Sign on: enter the system, with the blurb given.  (lines holds any input lines typed ahead of the login sequence.)
-    pub async fn sign_on(&self, blurb: &str, mut lines: VecDeque<String>) {
+    // Sign on: enter the system, with the blurb given.
+    pub async fn sign_on(&self, terminal: &mut Terminal, blurb: &str) {
         let (Some(user), Some(editor)) = (self.user(), self.editor()) else { return };
 
-        self.do_blurb(blurb, true).await;
+        self.do_blurb(terminal, blurb, true).await;
 
         // Add session to signed-on list.
         SESSIONS.push_front(self.clone());
@@ -462,29 +468,28 @@ impl Session {
         self.notify_entry(); // Notify other users of entry.
 
         // Print welcome banner and do a /who list and a /howmany.
-        self.output("\n\nWelcome to Phoenix.  Type \"/help\" for a list of commands.\n\n");
+        terminal.output("\n\nWelcome to Phoenix.  Type \"/help\" for a list of commands.\n\n");
 
         // Make sure discussion A exists, in case it was destroyed.
         Self::ensure_discussion_a();
 
         // Automatic commands: (all enqueue output)
-        self.do_join("A").await;
-        self.do_send("A").await;
-        self.do_who("").await;
-        self.do_howmany("").await;
+        self.do_join(terminal, "A").await;
+        self.do_send(terminal, "A").await;
+        self.do_who(terminal, "").await;
+        self.do_howmany(terminal, "").await;
 
         editor.reset_history(); // Reset input history.
 
-        // Process any pending lines, as long as the session is still connected.
-        while self.editor().is_some() {
-            let Some(line) = lines.pop_front() else { break };
-            self.dispatch_input(&line).await;
-        }
-        self.enqueue_output(); // Enqueue output buffer (if any).
+        // (The blurb was typed at the last prompt of the login, so it isn't recorded as an input line.)
+        self.record_response(terminal, None);
     }
 
     // Close session.
-    pub fn close(&self, drain: bool) {
+    //
+    // If this is done by an input line of the session itself, its terminal is given: the connection is then closed when
+    // the response to that line has been displayed, not at once.
+    pub fn close(&self, drain: bool, terminal: Option<&mut Terminal>) {
         SESSIONS.remove(self);
 
         if self.signed_on() {
@@ -495,15 +500,17 @@ impl Session {
         // Quit all discussions. (silently)
         for d in Self::discussions() {
             if d.is_member(self) {
-                d.quit(self);
+                d.remove_member(self);
             }
         }
 
         // Close connection if attached.
         let editor = self.editor();
         self.set_editor(None);
-        if let Some(t) = editor {
-            t.close(drain);
+        match (editor, terminal) {
+            (Some(_), Some(terminal)) => terminal.close(drain),
+            (Some(t), None) => t.close(drain),
+            (None, _) => {}
         }
 
         // Disassociate from user.
@@ -535,9 +542,7 @@ impl Session {
         old.output("*** This session has been transferred to a new connection. ***\n");
         old.close(true);
         self.enqueue_others(TransferNotify::new(self.name()));
-        self.0.pending.attach(Some(t));
-        self.output("*** End of reviewed output. ***\n");
-        self.enqueue_output();
+        self.0.review.store(true, Ordering::Relaxed); // Review detached output.
     }
 
     // Attach session to the editor of a connection.
@@ -548,9 +553,7 @@ impl Session {
         let fd = t.fd();
         log!("Attach: {who} on fd {fd}.");
         self.enqueue_others(AttachNotify::new(self.name()));
-        self.0.pending.attach(Some(t));
-        self.output("*** End of reviewed output. ***\n");
-        self.enqueue_output();
+        self.0.review.store(true, Ordering::Relaxed); // Review detached output.
     }
 
     // Detach session from the editor of a connection.
@@ -558,7 +561,7 @@ impl Session {
         if self.signed_on() && self.priv_level() > 0 {
             if self.editor().is_some_and(|editor| editor == *t) && self.user().is_some_and(|user| user.removed()) {
                 // The session could never be reattached, so close it instead.
-                self.close(true);
+                self.close(true, None);
             } else if self.editor().is_some_and(|editor| editor == *t) {
                 let who = self.name_user();
                 let fd = t.fd();
@@ -569,22 +572,50 @@ impl Session {
                 }
                 self.enqueue_others(DetachNotify::new(self.name(), intentional));
                 self.set_editor(None);
+                self.enqueue_deferred(); // (Nothing is being processed for a detached session.)
             }
         } else {
-            self.close(true);
+            self.close(true, None);
         }
     }
 
     // Process an input line.
-    pub async fn handle_input(&self, line: &str) {
+    pub async fn handle_input(&self, terminal: &mut Terminal) {
         self.0.pending.dequeue(); // Dequeue all acknowledged output.
-        self.dispatch_input(line).await;
+
+        // Any output for this session while the line is processed waits until its response has been displayed.
+        self.0.handling.store(true, Ordering::Relaxed);
+        let line = terminal.take_line();
+        self.process_input(terminal, &line).await;
+        let line = terminal.line_echoed().then_some(line);
+        self.record_response(terminal, line);
     }
 
-    // Call the input line processor.
-    pub async fn dispatch_input(&self, line: &str) {
-        self.process_input(line).await;
-        self.enqueue_output(); // Enqueue output buffer (if any).
+    // Record an input line and the response to it in the session history, if they are to be recorded.  The response goes
+    // home to the editor with the terminal, so the editor already has it.
+    pub fn record_response(&self, terminal: &mut Terminal, line: Option<String>) {
+        if !terminal.recorded() || !self.signed_on() || self.editor().is_none() {
+            return;
+        }
+        let response = terminal.take_response();
+        if line.as_ref().is_none_or(|line| line.is_empty()) && response.is_empty() {
+            return;
+        }
+        let entry: Arc<Output> = Interaction::new(terminal.id(), line.map(Text::from), response).into();
+        self.0.pending.enqueue_sent(entry.clone());
+        terminal.set_entry(entry);
+    }
+
+    // The response to an input line has been displayed.  Send any output for this session which arrived while the
+    // line was processed, and review the detached output if the session was just attached.
+    pub fn input_done(&self, editor: &Editor) {
+        if self.editor().is_some_and(|e| e == *editor) && self.0.review.swap(false, Ordering::Relaxed) {
+            self.0.handling.store(false, Ordering::Relaxed);
+            self.0.pending.attach(Some(editor));
+            self.output("*** End of reviewed output. ***\n");
+            self.enqueue_output();
+        }
+        self.enqueue_deferred();
     }
 
     // Remove a discussion from the user's list of discussions.
@@ -631,7 +662,7 @@ impl Session {
     pub fn enqueue_output(&self) {
         let buf = self.output_buffer().get_data();
         if let Some(buf) = buf {
-            self.0.pending.enqueue(self.editor().as_ref(), TextOutput::new(buf).into());
+            self.enqueue_object(TextOutput::new(buf).into());
         }
     }
 
@@ -639,7 +670,27 @@ impl Session {
     pub fn enqueue(&self, out: impl Into<Arc<Output>>) {
         let out = out.into();
         self.enqueue_output();
-        self.0.pending.enqueue(self.editor().as_ref(), out);
+        self.enqueue_object(out);
+    }
+
+    // Enqueue an output object.  While an input line of this session is being processed, output for the session is
+    // held back: it follows the response to the line, in the session history and on the terminal.  (An actor wouldn't
+    // receive it until it had finished with the line.)
+    pub fn enqueue_object(&self, out: Arc<Output>) {
+        if self.0.handling.load(Ordering::Relaxed) {
+            self.0.deferred.lock().push(out);
+        } else {
+            self.0.pending.enqueue(self.editor().as_ref(), out);
+        }
+    }
+
+    // Enqueue the output which was held back while an input line was processed.
+    pub fn enqueue_deferred(&self) {
+        self.0.handling.store(false, Ordering::Relaxed);
+        let deferred = std::mem::take(&mut *self.0.deferred.lock());
+        for out in deferred {
+            self.0.pending.enqueue(self.editor().as_ref(), out);
+        }
     }
 
     // Enqueue output to others.
@@ -657,9 +708,9 @@ impl Session {
         self.0.pending.acknowledge();
     }
 
-    // Output next output block.
-    pub fn output_next(&self, editor: &Editor) -> bool {
-        self.0.pending.send_next(Some(editor))
+    // Acknowledgement of all output sent.
+    pub fn acknowledge_all(&self) {
+        self.0.pending.acknowledge_all();
     }
 
     // Find sessions/discussions matching sendlist string.
@@ -753,27 +804,27 @@ impl Session {
     }
 
     // Print a set of sessions.
-    pub fn print_sessions<'a>(&self, sessions: impl IntoIterator<Item = &'a Session>) {
+    pub fn print_sessions<'a>(&self, terminal: &mut Terminal, sessions: impl IntoIterator<Item = &'a Session>) {
         for (i, session) in sessions.into_iter().enumerate() {
             if i > 0 {
-                self.output(", ");
+                terminal.output(", ");
             }
-            self.output(&session.name_only());
+            terminal.output(&session.name_only());
         }
     }
 
     // Print a set of discussions.
-    pub fn print_discussions<'a>(&self, discussions: impl IntoIterator<Item = &'a Discussion>) {
+    pub fn print_discussions<'a>(&self, terminal: &mut Terminal, discussions: impl IntoIterator<Item = &'a Discussion>) {
         for (i, discussion) in discussions.into_iter().enumerate() {
             if i > 0 {
-                self.output(", ");
+                terminal.output(", ");
             }
-            self.output(&discussion.name());
+            terminal.output(&discussion.name());
         }
     }
 
     // Print sessions matching sendlist string.
-    pub fn session_matches(&self, name: &str, matches: &[Session]) {
+    pub fn session_matches(&self, terminal: &mut Terminal, name: &str, matches: &[Session]) {
         let tmp = name.replace(UNQUOTED_UNDERSCORE, "_");
 
         if !matches.is_empty() {
@@ -781,23 +832,23 @@ impl Session {
 
             for (i, session) in matches.iter().enumerate() {
                 match i {
-                    0 if count == 1 => self.output(&format!("\"{tmp}\" matches one name: ")),
-                    0 => self.output(&format!("\"{tmp}\" matches {count} names: ")),
-                    _ if i == count - 1 => self.output(" and "),
-                    _ => self.output(", "),
+                    0 if count == 1 => terminal.output(&format!("\"{tmp}\" matches one name: ")),
+                    0 => terminal.output(&format!("\"{tmp}\" matches {count} names: ")),
+                    _ if i == count - 1 => terminal.output(" and "),
+                    _ => terminal.output(", "),
                 }
 
-                self.output(&session.name_only());
+                terminal.output(&session.name_only());
             }
 
-            self.output(".\n");
+            terminal.output(".\n");
         } else {
-            self.output(&format!("No names matched \"{tmp}\".\n"));
+            terminal.output(&format!("No names matched \"{tmp}\".\n"));
         }
     }
 
     // Print discussions matching sendlist string.
-    pub fn discussion_matches(&self, name: &str, matches: &[Discussion]) {
+    pub fn discussion_matches(&self, terminal: &mut Terminal, name: &str, matches: &[Discussion]) {
         let tmp = name.replace(UNQUOTED_UNDERSCORE, "_");
 
         if !matches.is_empty() {
@@ -805,23 +856,23 @@ impl Session {
 
             for (i, discussion) in matches.iter().enumerate() {
                 match i {
-                    0 if count == 1 => self.output(&format!("\"{tmp}\" matches one discussion: ")),
-                    0 => self.output(&format!("\"{tmp}\" matches {count} discussions: ")),
-                    _ if i == count - 1 => self.output(" and "),
-                    _ => self.output(", "),
+                    0 if count == 1 => terminal.output(&format!("\"{tmp}\" matches one discussion: ")),
+                    0 => terminal.output(&format!("\"{tmp}\" matches {count} discussions: ")),
+                    _ if i == count - 1 => terminal.output(" and "),
+                    _ => terminal.output(", "),
                 }
 
-                self.output(&discussion.name());
+                terminal.output(&discussion.name());
             }
 
-            self.output(".\n");
+            terminal.output(".\n");
         } else {
-            self.output(&format!("No discussions matched \"{tmp}\".\n"));
+            terminal.output(&format!("No discussions matched \"{tmp}\".\n"));
         }
     }
 
     // Process normal input.
-    pub async fn process_input(&self, input: &str) {
+    pub async fn process_input(&self, terminal: &mut Terminal, input: &str) {
         let mut line = input;
 
         // XXX Make ! normal for average users?  normal if not a valid command?
@@ -830,90 +881,90 @@ impl Session {
             // XXX add !priv command?
             // XXX do individual privilege levels for each !command?
             if self.priv_level() < 50 {
-                self.output("Sorry, all !commands are privileged.\n");
+                terminal.output("Sorry, all !commands are privileged.\n");
                 return;
             }
 
             if match_(&mut line, "!restart", 8) {
-                self.do_restart(line).await;
+                self.do_restart(terminal, line).await;
             } else if match_(&mut line, "!down", 5) {
-                self.do_down(line).await;
+                self.do_down(terminal, line).await;
             } else if match_(&mut line, "!nuke", 5) {
-                self.do_nuke(line).await;
+                self.do_nuke(terminal, line).await;
             } else {
-                self.output("Unknown !command.\n");
+                terminal.output("Unknown !command.\n");
             }
         } else if line.starts_with('/') {
             trim(&mut line);
             if match_(&mut line, "/who", 2) {
-                self.do_who(line).await;
+                self.do_who(terminal, line).await;
             } else if match_(&mut line, "/idle", 2) {
-                self.do_idle(line).await;
+                self.do_idle(terminal, line).await;
             } else if match_(&mut line, "/blurb", 3) {
-                self.do_blurb(line, false).await;
+                self.do_blurb(terminal, line, false).await;
             } else if match_(&mut line, "/here", 2) {
-                self.do_here(line).await;
+                self.do_here(terminal, line).await;
             } else if match_(&mut line, "/away", 2) {
-                self.do_away(line).await;
+                self.do_away(terminal, line).await;
             } else if match_(&mut line, "/busy", 2) {
-                self.do_busy(line).await;
+                self.do_busy(terminal, line).await;
             } else if match_(&mut line, "/gone", 2) {
-                self.do_gone(line).await;
+                self.do_gone(terminal, line).await;
             } else if match_(&mut line, "/help", 2) {
-                self.do_help(line).await;
+                self.do_help(terminal, line).await;
             } else if match_(&mut line, "/send", 2) {
-                self.do_send(line).await;
+                self.do_send(terminal, line).await;
             } else if match_(&mut line, "/bye", 4) {
-                self.do_bye(line).await;
+                self.do_bye(terminal, line).await;
             } else if match_(&mut line, "/what", 3) {
-                self.do_what(line).await;
+                self.do_what(terminal, line).await;
             } else if match_(&mut line, "/join", 2) {
-                self.do_join(line).await;
+                self.do_join(terminal, line).await;
             } else if match_(&mut line, "/quit", 2) {
-                self.do_quit(line).await;
+                self.do_quit(terminal, line).await;
             } else if match_(&mut line, "/create", 3) {
-                self.do_create(line).await;
+                self.do_create(terminal, line).await;
             } else if match_(&mut line, "/destroy", 4) {
-                self.do_destroy(line).await;
+                self.do_destroy(terminal, line).await;
             } else if match_(&mut line, "/permit", 4) {
-                self.do_permit(line).await;
+                self.do_permit(terminal, line).await;
             } else if match_(&mut line, "/depermit", 4) {
-                self.do_depermit(line).await;
+                self.do_depermit(terminal, line).await;
             } else if match_(&mut line, "/appoint", 4) {
-                self.do_appoint(line).await;
+                self.do_appoint(terminal, line).await;
             } else if match_(&mut line, "/unappoint", 10) {
-                self.do_unappoint(line).await;
+                self.do_unappoint(terminal, line).await;
             } else if match_(&mut line, "/rename", 7) {
-                self.do_rename(line).await;
+                self.do_rename(terminal, line).await;
             } else if match_(&mut line, "/clear", 3) {
-                self.do_clear(line).await;
+                self.do_clear(terminal, line).await;
             } else if match_(&mut line, "/unidle", 7) {
-                self.do_unidle(line).await;
+                self.do_unidle(terminal, line).await;
             } else if match_(&mut line, "/detach", 4) {
-                self.do_detach(line).await;
+                self.do_detach(terminal, line).await;
             } else if match_(&mut line, "/howmany", 3) {
-                self.do_howmany(line).await;
+                self.do_howmany(terminal, line).await;
             } else if match_(&mut line, "/why", 4) {
-                self.do_why(line).await;
+                self.do_why(terminal, line).await;
             } else if match_(&mut line, "/date", 3) {
-                self.do_date(line).await;
+                self.do_date(terminal, line).await;
             } else if match_(&mut line, "/signal", 3) {
-                self.do_signal(line).await;
+                self.do_signal(terminal, line).await;
             } else if match_(&mut line, "/set", 4) {
-                self.do_set(line).await;
+                self.do_set(terminal, line).await;
             } else if match_(&mut line, "/display", 2) {
-                self.do_display(line).await;
+                self.do_display(terminal, line).await;
             } else if match_(&mut line, "/also", 3) {
-                self.do_also(line).await;
+                self.do_also(terminal, line).await;
             } else if match_(&mut line, "/oops", 3) {
-                self.do_oops(line).await;
+                self.do_oops(terminal, line).await;
             } else {
-                self.output("Unknown /command.  Type /help for help.\n");
+                terminal.output("Unknown /command.  Type /help for help.\n");
             }
         } else if line == " " {
-            self.do_reset().await;
+            self.do_reset(terminal).await;
         } else if !line.is_empty() {
-            self.do_message(line).await;
+            self.do_message(terminal, line).await;
         }
     }
 
@@ -945,7 +996,7 @@ impl Session {
     }
 
     // Print time value, long format.
-    pub fn print_time_long(&self, minutes: i64) {
+    pub fn print_time_long(&self, terminal: &mut Terminal, minutes: i64) {
         let mut format = 0; // 0 = verbose, 1 = both, 2 = terse.
 
         // Determine time format to use.
@@ -971,7 +1022,7 @@ impl Session {
         if format <= 1 {
             if days != 0 || hours != 0 || minutes != 0 {
                 if minutes == 0 {
-                    self.output(" exactly");
+                    terminal.output(" exactly");
                 }
                 if days != 0 {
                     let s = if days == 1 { "" } else { "s" };
@@ -982,48 +1033,48 @@ impl Session {
                     } else {
                         ""
                     };
-                    self.output(&format!(" {days} day{s}{and}"));
+                    terminal.output(&format!(" {days} day{s}{and}"));
                 }
                 if hours != 0 {
                     let s = if hours == 1 { "" } else { "s" };
                     let and = if minutes != 0 { " and" } else { "" };
-                    self.output(&format!(" {hours} hour{s}{and}"));
+                    terminal.output(&format!(" {hours} hour{s}{and}"));
                 }
                 if minutes != 0 {
                     let s = if minutes == 1 { "" } else { "s" };
-                    self.output(&format!(" {minutes} minute{s}"));
+                    terminal.output(&format!(" {minutes} minute{s}"));
                 }
             } else {
-                self.output(" under a minute");
+                terminal.output(" under a minute");
             }
         }
         if format >= 1 {
-            self.output(" ");
+            terminal.output(" ");
         }
         if format == 1 {
-            self.output("(");
+            terminal.output("(");
         }
         if format >= 1 {
             if days != 0 {
-                self.output(&format!("{days}d{hours:02}:{minutes:02}"));
+                terminal.output(&format!("{days}d{hours:02}:{minutes:02}"));
             } else {
-                self.output(&format!("{hours}:{minutes:02}"));
+                terminal.output(&format!("{hours}:{minutes:02}"));
             }
         }
         if format == 1 {
-            self.output(")");
+            terminal.output(")");
         }
     }
 
     // Reset/return idle time, maybe report.
-    pub fn reset_idle(&self, min: i64) -> i64 {
+    pub fn reset_idle(&self, terminal: &mut Terminal, min: i64) -> i64 {
         let now = Timestamp::now();
         let idle = (now - self.idle_since()) / 60;
 
         if min != 0 && idle >= min {
-            self.output("[You were idle for");
-            self.print_time_long(idle);
-            self.output(".]\n");
+            terminal.output("[You were idle for");
+            self.print_time_long(terminal, idle);
+            terminal.output(".]\n");
         }
 
         self.set_idle_since(now);
@@ -1031,7 +1082,7 @@ impl Session {
     }
 
     // Set idle time.
-    pub fn set_idle(&self, args: &str) {
+    pub fn set_idle(&self, terminal: &mut Terminal, args: &str) {
         let now = Timestamp::now();
         let args = args.as_bytes();
         let mut pos = 0;
@@ -1056,7 +1107,7 @@ impl Session {
 
         skip_space(&mut pos);
         if pos >= args.len() || !isdigit(args[pos] as char) {
-            self.output("Syntax error in time specification.  Format: <d>d<hh>:<mm>\n");
+            terminal.output("Syntax error in time specification.  Format: <d>d<hh>:<mm>\n");
             return;
         }
         let mut num = get_number(&mut pos);
@@ -1077,7 +1128,7 @@ impl Session {
         }
         if pos < args.len() {
             // Anything else is an error.
-            self.output("Syntax error in time specification.  Format: <d>d<hh>:<mm>\n");
+            terminal.output("Syntax error in time specification.  Format: <d>d<hh>:<mm>\n");
             return;
         }
         let minutes = num;
@@ -1085,7 +1136,7 @@ impl Session {
         let when = now.time().saturating_sub(seconds);
 
         if when < self.login_time().time() && self.priv_level() < 50 {
-            self.output("Sorry, you can't be idle longer than you've been signed on.\n");
+            terminal.output("Sorry, you can't be idle longer than you've been signed on.\n");
             return;
         } else {
             // No earlier than the start of 1970.  (A time of 0 would mean "now".)
@@ -1096,23 +1147,23 @@ impl Session {
         }
 
         if idle != 0 && idle != (now - self.idle_since()) / 60 {
-            self.output("[You were idle for");
-            self.print_time_long(idle);
-            self.output(".]\n");
+            terminal.output("[You were idle for");
+            self.print_time_long(terminal, idle);
+            terminal.output(".]\n");
         }
 
         if idle == (now - self.idle_since()) / 60 {
-            self.output("Your idle time is still");
-            self.print_time_long(idle);
-            self.output(".\n");
+            terminal.output("Your idle time is still");
+            self.print_time_long(terminal, idle);
+            terminal.output(".\n");
         } else {
             idle = (now - self.idle_since()) / 60;
             if idle != 0 {
-                self.output("Your idle time has been set to");
-                self.print_time_long(idle);
-                self.output(".\n");
+                terminal.output("Your idle time has been set to");
+                self.print_time_long(terminal, idle);
+                terminal.output(".\n");
             } else {
-                self.output("Your idle time has been reset.\n");
+                terminal.output("Your idle time has been reset.\n");
                 self.set_idle_since(now);
             }
         }
@@ -1137,7 +1188,7 @@ impl Session {
     }
 
     // Do !restart command.
-    pub async fn do_restart(&self, args: &str) {
+    pub async fn do_restart(&self, terminal: &mut Terminal, args: &str) {
         let mut args = args;
         let who = self.name_user();
         let name = self.name();
@@ -1155,11 +1206,11 @@ impl Session {
                     log!("Restart cancelled by {who}.");
                     Self::announce(&format!("*** {name} has cancelled the server restart. ***\n"));
                 }
-                None => self.output("The server was not about to shut down.\n"),
+                None => terminal.output("The server was not about to shut down.\n"),
             }
         } else {
             let Some(seconds) = Self::parse_seconds(args) else {
-                self.output("Usage: !restart [<seconds>|!|cancel]\n");
+                terminal.output("Usage: !restart [<seconds>|!|cancel]\n");
                 return;
             };
             Self::announce(&format!("*** {name} has restarted Phoenix! ***\n"));
@@ -1168,7 +1219,7 @@ impl Session {
     }
 
     // Do !down command.
-    pub async fn do_down(&self, args: &str) {
+    pub async fn do_down(&self, terminal: &mut Terminal, args: &str) {
         let mut args = args;
         let who = self.name_user();
         let name = self.name();
@@ -1186,11 +1237,11 @@ impl Session {
                     log!("Restart cancelled by {who}.");
                     Self::announce(&format!("*** {name} has cancelled the server restart. ***\n"));
                 }
-                None => self.output("The server was not about to shut down.\n"),
+                None => terminal.output("The server was not about to shut down.\n"),
             }
         } else {
             let Some(seconds) = Self::parse_seconds(args) else {
-                self.output("Usage: !down [<seconds>|!|cancel]\n");
+                terminal.output("Usage: !down [<seconds>|!|cancel]\n");
                 return;
             };
             Self::announce(&format!("*** {name} has shut down Phoenix! ***\n"));
@@ -1199,7 +1250,7 @@ impl Session {
     }
 
     // Do !nuke command.
-    pub async fn do_nuke(&self, args: &str) {
+    pub async fn do_nuke(&self, terminal: &mut Terminal, args: &str) {
         let (drain, args) = match args.strip_prefix('!') {
             Some(args) => (false, args),
             None => (true, args),
@@ -1219,72 +1270,83 @@ impl Session {
 
                 // Nuke target session.  // XXX Should require confirmation!
                 if drain {
-                    self.output(&format!("\"{name}\" has been nuked.\n"));
+                    terminal.output(&format!("\"{name}\" has been nuked.\n"));
                 } else {
-                    self.output(&format!("\"{name}\" has been nuked immediately.\n"));
+                    terminal.output(&format!("\"{name}\" has been nuked immediately.\n"));
                 }
 
                 if let Some(editor) = session.editor() {
                     let fd = editor.fd();
                     log!("{who} on fd {fd} has been nuked by {by_who}.");
-                    editor.undraw_input();
-                    editor.output(&format!("\x07\x07\x07*** You have been nuked by {by_name}. ***\n"));
-                    editor.redraw_input();
-                    // Detach the session (unintentionally), notifying others, or close the session if it can't be
-                    // detached, then close the connection.
-                    session.detach(&editor, false);
-                    editor.close(drain);
+                    if session == *self {
+                        // (Nuking yourself: this terminal is in hand, so the notice is part of the response, and the
+                        // connection is closed after it.)
+                        terminal.output(&format!("\x07\x07\x07*** You have been nuked by {by_name}. ***\n"));
+                        session.detach(&editor, false);
+                        terminal.close(drain);
+                    } else {
+                        editor.undraw_input();
+                        editor.output(&format!("\x07\x07\x07*** You have been nuked by {by_name}. ***\n"));
+                        editor.redraw_input();
+                        // Detach the session (unintentionally), notifying others, or close the session if it can't be
+                        // detached, then close the connection.
+                        session.detach(&editor, false);
+                        editor.close(drain);
+                    }
                 } else {
                     log!("{who}, detached, has been nuked by {by_who}.");
-                    session.close(true);
+                    session.close(true, None);
                 }
             }
             (_, matches) => {
-                self.output("\x07\x07");
-                self.session_matches(target, &matches);
+                terminal.output("\x07\x07");
+                self.session_matches(terminal, target, &matches);
             }
         }
     }
 
     // Do /bye command.
-    pub async fn do_bye(&self, _args: &str) {
-        self.close(true); // Close session.
+    pub async fn do_bye(&self, terminal: &mut Terminal, _args: &str) {
+        self.close(true, Some(terminal)); // Close session.
     }
 
     // Do /set command.
-    pub async fn do_set(&self, args: &str) {
+    pub async fn do_set(&self, terminal: &mut Terminal, args: &str) {
         let Some(editor) = self.editor() else { return };
         let mut args = args;
 
         let var = getword(&mut args, EQUALS);
         let Some(mut var) = var.filter(|_| !args.is_empty()) else {
-            self.output("Usage: /set <variable>=<value>\n");
+            terminal.output("Usage: /set <variable>=<value>\n");
             return;
         };
 
         if var.starts_with(DOLLAR_SIGN) {
             self.set_user_var(var.to_string(), args.to_string());
         } else if match_(&mut var, "echo", 0) {
+            terminal.skip_history(); // This is about the terminal itself.
+
             // Check for "on" or "off" value for echo.
             let value = getword(&mut args, NULL);
             if value.is_some_and(|mut value| match_(&mut value, "on", 0)) {
                 editor.set_echo(true);
-                self.output("Remote echoing is now enabled.\n");
+                terminal.output("Remote echoing is now enabled.\n");
             } else if value.is_some_and(|mut value| match_(&mut value, "off", 0)) {
                 editor.set_echo(false);
-                self.output("Remote echoing is now disabled.\n");
+                terminal.output("Remote echoing is now disabled.\n");
             } else {
-                self.output("Usage: /set echo=[on|off]\n");
+                terminal.output("Usage: /set echo=[on|off]\n");
             }
         } else if match_(&mut var, "height", 0) {
             if atoi(args) <= 0 {
-                self.output("Usage: /set height=<number of rows>\n");
+                terminal.output("Usage: /set height=<number of rows>\n");
                 return;
             }
-            let height = editor.set_new_height(atoi(args));
-            self.output(&format!("Terminal height is now set to {height}.\n"));
+            terminal.skip_history(); // This is about the terminal itself.
+            let height = terminal.set_new_height(atoi(args));
+            terminal.output(&format!("Terminal height is now set to {height}.\n"));
         } else if match_(&mut var, "idle", 0) {
-            self.set_idle(args);
+            self.set_idle(terminal, args);
         } else if match_(&mut var, "time_format", 0) {
             if match_(&mut args, "verbose", 0) {
                 self.set_sys_var(String::from("time_format"), String::from("verbose"));
@@ -1295,66 +1357,74 @@ impl Session {
             } else if match_(&mut args, "default", 0) {
                 self.remove_sys_var("time_format");
             } else {
-                self.output("Usage: /set time_format [terse|verbose|both|default]\n");
+                terminal.output("Usage: /set time_format [terse|verbose|both|default]\n");
             }
         } else if match_(&mut var, "uptime", 0) {
-            self.output("Server uptime is a readonly variable.\n");
+            terminal.output("Server uptime is a readonly variable.\n");
         } else if match_(&mut var, "width", 0) {
             if atoi(args) <= 0 {
-                self.output("Usage: /set width=<number of columns>\n");
+                terminal.output("Usage: /set width=<number of columns>\n");
                 return;
             }
-            let width = editor.set_new_width(atoi(args));
-            self.output(&format!("Terminal width is now set to {width}.\n"));
+            terminal.skip_history(); // This is about the terminal itself.
+            let width = terminal.set_new_width(atoi(args));
+            terminal.output(&format!("Terminal width is now set to {width}.\n"));
         } else {
-            self.output(&format!("Unknown system variable: \"{var}\"\n"));
+            terminal.output(&format!("Unknown system variable: \"{var}\"\n"));
         }
     }
 
     // Do /display command.
-    pub async fn do_display(&self, args: &str) {
+    pub async fn do_display(&self, terminal: &mut Terminal, args: &str) {
         let Some(editor) = self.editor() else { return };
         let mut args = args;
 
         if args.is_empty() {
-            self.output("Usage: /display <variable>[,<variable>...]\n");
+            terminal.output("Usage: /display <variable>[,<variable>...]\n");
             return;
         }
 
+        // Count the variables which are about the terminal itself; if they all are, this isn't recorded.
+        let mut variables = 0;
+        let mut terminal_variables = 0;
+
         while let Some(mut var) = getword(&mut args, COMMA) {
+            variables += 1;
             if var.starts_with(DOLLAR_SIGN) {
                 let value = self.get_user_var(var);
                 if let Some(value) = value {
-                    self.output(&format!("{var} = \"{value}\"\n"));
+                    terminal.output(&format!("{var} = \"{value}\"\n"));
                 } else {
-                    self.output(&format!("Unknown user variable: \"{var}\"\n"));
+                    terminal.output(&format!("Unknown user variable: \"{var}\"\n"));
                 }
             } else if match_(&mut var, "echo", 0) {
+                terminal_variables += 1;
                 if editor.get_echo() {
-                    self.output("Remote echoing is currently enabled.\n");
+                    terminal.output("Remote echoing is currently enabled.\n");
                 } else {
-                    self.output("Remote echoing is currently disabled.\n");
+                    terminal.output("Remote echoing is currently disabled.\n");
                 }
             } else if match_(&mut var, "height", 0) {
-                let height = editor.set_new_height(-1);
-                self.output(&format!("Terminal height is currently set to {height}.\n"));
+                terminal_variables += 1;
+                let height = terminal.set_new_height(-1);
+                terminal.output(&format!("Terminal height is currently set to {height}.\n"));
             } else if match_(&mut var, "idle", 0) {
                 let now = Timestamp::now();
 
-                self.output("Your idle time is");
-                self.print_time_long((now - self.idle_since()) / 60);
-                self.output(".\n");
+                terminal.output("Your idle time is");
+                self.print_time_long(terminal, (now - self.idle_since()) / 60);
+                terminal.output(".\n");
             } else if match_(&mut var, "time_format", 0) {
-                self.output("Your time format is ");
+                terminal.output("Your time format is ");
                 let mut time_format = self.get_sys_var("time_format");
                 if time_format.is_none() {
                     time_format = DEFAULTS.get("time_format");
-                    self.output("the default: ");
+                    terminal.output("the default: ");
                 }
                 match time_format.as_deref() {
-                    Some("verbose") => self.output("verbose.\n"),
-                    Some("both") => self.output("both verbose and terse.\n"),
-                    Some("terse") => self.output("terse.\n"),
+                    Some("verbose") => terminal.output("verbose.\n"),
+                    Some("both") => terminal.output("both verbose and terse.\n"),
+                    Some("terse") => terminal.output("terse.\n"),
                     _ => {}
                 }
             } else if match_(&mut var, "uptime", 0) {
@@ -1368,55 +1438,59 @@ impl Session {
                     (now.time() - server.server_start_time()) / 60
                 };
 
-                self.output("This server has been running for");
-                self.print_time_long(uptime);
-                self.output(".\n");
+                terminal.output("This server has been running for");
+                self.print_time_long(terminal, uptime);
+                terminal.output(".\n");
 
                 if system != 0 {
                     system /= 60;
-                    self.output("(This machine has been running for");
-                    self.print_time_long(system);
-                    self.output(".)\n");
+                    terminal.output("(This machine has been running for");
+                    self.print_time_long(terminal, system);
+                    terminal.output(".)\n");
                 }
             } else if match_(&mut var, "version", 0) {
-                self.output(&format!("Phoenix server version: {VERSION}\n"));
+                terminal.output(&format!("Phoenix server version: {VERSION}\n"));
             } else if match_(&mut var, "width", 0) {
-                let width = editor.set_new_width(-1);
-                self.output(&format!("Terminal width is currently set to {width}.\n"));
+                terminal_variables += 1;
+                let width = terminal.set_new_width(-1);
+                terminal.output(&format!("Terminal width is currently set to {width}.\n"));
             } else {
-                self.output(&format!("Unknown system variable: \"{var}\"\n"));
+                terminal.output(&format!("Unknown system variable: \"{var}\"\n"));
             }
+        }
+
+        if terminal_variables == variables {
+            terminal.skip_history(); // This is only about the terminal itself.
         }
     }
 
     // Do /clear command.
-    pub async fn do_clear(&self, _args: &str) {
+    pub async fn do_clear(&self, terminal: &mut Terminal, _args: &str) {
+        terminal.skip_history(); // This is about the terminal itself.
+
         // Clear the screen, if the terminal can.
-        if let Some(terminal_type) = self.editor().and_then(|editor| editor.terminal_type()) {
+        if let Some(terminal_type) = terminal.kind() {
             let mut out = String::new();
             terminal_type.clear_screen(&mut out);
-            self.output(&out);
+            terminal.output(&out);
         }
     }
 
     // Do /detach command.
-    pub async fn do_detach(&self, _args: &str) {
+    pub async fn do_detach(&self, terminal: &mut Terminal, _args: &str) {
         if self.priv_level() > 0 && self.user().is_some_and(|user| user.removed()) {
-            self.output("Your account has been removed, so you cannot detach.  Use /bye to sign off.\n");
+            terminal.output("Your account has been removed, so you cannot detach.  Use /bye to sign off.\n");
         } else if self.priv_level() > 0 {
-            self.reset_idle(REPORT_IDLE_DEFAULT);
-            self.output("You have been detached.\n");
-            self.enqueue_output();
-            if let Some(editor) = self.editor() {
-                editor.close(true); // Drain connection, then close.
-            }
+            self.reset_idle(terminal, REPORT_IDLE_DEFAULT);
+            terminal.output("You have been detached.\n");
+            terminal.close(true); // Drain connection, then close.
         } else {
-            self.output("Guest users are not allowed to detach from the system.  Use /bye to sign off.\n");
+            terminal.output("Guest users are not allowed to detach from the system.  Use /bye to sign off.\n");
         }
     }
 
     // Do /howmany command.
-    pub async fn do_howmany(&self, _args: &str) {
+    pub async fn do_howmany(&self, terminal: &mut Terminal, _args: &str) {
         let (mut here, mut away, mut busy, mut gone, mut attached, mut detached, mut total) = (0, 0, 0, 0, 0, 0, 0);
 
         for s in Self::sessions() {
@@ -1438,28 +1512,28 @@ impl Session {
         // zero if nobody was signed on.)
         let percent = |count: i32| if total != 0 { (count * 200 + total) / (total * 2) } else { 0 };
 
-        self.output("\nActive Users:\n\n  \"Here\"     \"Away\"     \"Busy\"     \"Gone\"    Attached   Detached    Total\n");
+        terminal.output("\nActive Users:\n\n  \"Here\"     \"Away\"     \"Busy\"     \"Gone\"    Attached   Detached    Total\n");
         let here_pct = percent(here);
         let away_pct = percent(away);
         let busy_pct = percent(busy);
         let gone_pct = percent(gone);
         let attached_pct = percent(attached);
         let detached_pct = percent(detached);
-        self.output(&format!(" {here:3} {here_pct:3}%   {away:3} {away_pct:3}%   {busy:3} {busy_pct:3}%   {gone:3} {gone_pct:3}%   {attached:3} {attached_pct:3}%   {detached:3} {detached_pct:3}%   {total:3} 100%\n"));
+        terminal.output(&format!(" {here:3} {here_pct:3}%   {away:3} {away_pct:3}%   {busy:3} {busy_pct:3}%   {gone:3} {gone_pct:3}%   {attached:3} {attached_pct:3}%   {detached:3} {detached_pct:3}%   {total:3} 100%\n"));
         let disc_count = DISCUSSIONS.len();
-        self.output(&format!("\nDiscussions in use: {disc_count}\n\n"));
+        terminal.output(&format!("\nDiscussions in use: {disc_count}\n\n"));
     }
 
     // Output an item from a list.
-    pub fn list_item(&self, flag: &mut bool, last: &mut String, str: &str) {
+    pub fn list_item(&self, terminal: &mut Terminal, flag: &mut bool, last: &mut String, str: &str) {
         if *flag {
             if !last.is_empty() {
-                self.output(", ");
-                self.output(last);
+                terminal.output(", ");
+                terminal.output(last);
             }
             *last = str.to_string();
         } else {
-            self.output(str);
+            terminal.output(str);
             *flag = true;
         }
     }
@@ -1491,7 +1565,7 @@ impl Session {
     }
 
     // Get sessions for /who arguments.
-    pub fn get_who_set(&self, args: &str, who: &mut Vec<Session>, errors: &mut String, msg: &mut String) -> bool {
+    pub fn get_who_set(&self, terminal: &mut Terminal, args: &str, who: &mut Vec<Session>, errors: &mut String, msg: &mut String) -> bool {
         let mut args = args;
         let mut send = String::new();
         let now = Timestamp::now();
@@ -1504,7 +1578,7 @@ impl Session {
         // that they describe the same instant.)
         let sessions = Self::sessions();
         if sessions.is_empty() {
-            self.output("Nobody is signed on.\n");
+            terminal.output("Nobody is signed on.\n");
             return true;
         }
 
@@ -1600,52 +1674,52 @@ impl Session {
                 let mut flag = false;
                 let mut last = String::new();
 
-                self.output("Nobody is ");
+                terminal.output("Nobody is ");
                 if here {
-                    self.list_item(&mut flag, &mut last, "\"here\"");
+                    self.list_item(terminal, &mut flag, &mut last, "\"here\"");
                 }
                 if away {
-                    self.list_item(&mut flag, &mut last, "\"away\"");
+                    self.list_item(terminal, &mut flag, &mut last, "\"away\"");
                 }
                 if busy {
-                    self.list_item(&mut flag, &mut last, "\"busy\"");
+                    self.list_item(terminal, &mut flag, &mut last, "\"busy\"");
                 }
                 if gone {
-                    self.list_item(&mut flag, &mut last, "\"gone\"");
+                    self.list_item(terminal, &mut flag, &mut last, "\"gone\"");
                 }
                 if attached {
-                    self.list_item(&mut flag, &mut last, "attached");
+                    self.list_item(terminal, &mut flag, &mut last, "attached");
                 }
                 if detached {
-                    self.list_item(&mut flag, &mut last, "detached");
+                    self.list_item(terminal, &mut flag, &mut last, "detached");
                 }
                 if active {
-                    self.list_item(&mut flag, &mut last, "active");
+                    self.list_item(terminal, &mut flag, &mut last, "active");
                 }
                 if inactive {
-                    self.list_item(&mut flag, &mut last, "inactive");
+                    self.list_item(terminal, &mut flag, &mut last, "inactive");
                 }
                 if doidle {
-                    self.list_item(&mut flag, &mut last, "idle");
+                    self.list_item(terminal, &mut flag, &mut last, "idle");
                 }
                 if unidle {
-                    self.list_item(&mut flag, &mut last, "unidle");
+                    self.list_item(terminal, &mut flag, &mut last, "unidle");
                 }
                 if privileged {
-                    self.list_item(&mut flag, &mut last, "privileged");
+                    self.list_item(terminal, &mut flag, &mut last, "privileged");
                 }
                 if guests {
-                    self.list_item(&mut flag, &mut last, "a guest");
+                    self.list_item(terminal, &mut flag, &mut last, "a guest");
                 }
                 if !last.is_empty() {
-                    self.output(" or ");
-                    self.output(&last);
+                    terminal.output(" or ");
+                    terminal.output(&last);
                 }
-                self.output(".\n");
+                terminal.output(".\n");
             }
             if !sendlist.errors().is_empty() {
-                self.output("\x07\x07");
-                self.output(&sendlist.errors());
+                terminal.output("\x07\x07");
+                terminal.output(&sendlist.errors());
             }
             return true;
         }
@@ -1666,14 +1740,14 @@ impl Session {
     }
 
     // Do /who command.
-    pub async fn do_who(&self, args: &str) {
+    pub async fn do_who(&self, terminal: &mut Terminal, args: &str) {
         let mut who = Vec::new();
         let (mut errors, mut msg) = (String::new(), String::new());
         let now = Timestamp::now();
         let mut extend = 0;
 
         // Handle arguments.
-        if self.get_who_set(args, &mut who, &mut errors, &mut msg) {
+        if self.get_who_set(terminal, args, &mut who, &mut errors, &mut msg) {
             return;
         }
 
@@ -1694,7 +1768,7 @@ impl Session {
 
         // Output /who header.
         let pad = "";
-        self.output(&format!(
+        terminal.output(&format!(
             "\n Name                              On Since{pad:extend$}  Idle  Away\n ----                              --------{pad:extend$}  ----  ----\n"
         ));
 
@@ -1703,24 +1777,24 @@ impl Session {
 
             // Detached indicator.
             let detached = session.detached_indicator();
-            self.output(detached);
+            terminal.output(detached);
 
             let tmp = session.name();
-            self.output(tmp.column_display());
+            terminal.output(tmp.column_display());
             if editor {
                 let login_time = session.login_time();
                 if (now - login_time) < 86400 {
-                    self.output(&login_time.date(11, 8));
+                    terminal.output(&login_time.date(11, 8));
                 } else if (now - login_time) < 31536000 {
-                    self.output_char(SPACE);
-                    self.output(&login_time.date(4, 6));
-                    self.output_char(SPACE);
+                    terminal.output_char(SPACE);
+                    terminal.output(&login_time.date(4, 6));
+                    terminal.output_char(SPACE);
                 } else {
-                    self.output(&login_time.date(4, 4));
-                    self.output(&login_time.date(20, 4));
+                    terminal.output(&login_time.date(4, 4));
+                    terminal.output(&login_time.date(20, 4));
                 }
             } else {
-                self.output("detached");
+                terminal.output("detached");
             }
             let idle = (now - session.idle_since()) / 60;
             if idle != 0 {
@@ -1729,50 +1803,50 @@ impl Session {
                 let days = hours / 24;
                 hours -= days * 24;
                 if days != 0 {
-                    self.output(&format!("{days:extend$}d{hours:02}:{minutes:02}  "));
+                    terminal.output(&format!("{days:extend$}d{hours:02}:{minutes:02}  "));
                 } else if hours != 0 {
                     let width = extend + 3;
-                    self.output(&format!("{hours:width$}:{minutes:02}  "));
+                    terminal.output(&format!("{hours:width$}:{minutes:02}  "));
                 } else {
                     let width = extend + 6;
-                    self.output(&format!("{minutes:width$}  "));
+                    terminal.output(&format!("{minutes:width$}  "));
                 }
             } else {
                 let width = extend + 8;
-                self.output(&format!("{pad:width$}"));
+                terminal.output(&format!("{pad:width$}"));
             }
             match session.away() {
-                AwayState::Here => self.output("Here\n"),
-                AwayState::Away => self.output("Away\n"),
-                AwayState::Busy => self.output("Busy\n"),
-                AwayState::Gone => self.output("Gone\n"),
+                AwayState::Here => terminal.output("Here\n"),
+                AwayState::Away => terminal.output("Away\n"),
+                AwayState::Busy => terminal.output("Busy\n"),
+                AwayState::Gone => terminal.output("Gone\n"),
             }
             if length(&tmp) > 33 && who.len() == 1 {
                 let rest = tmp.chars().skip(32).collect::<String>();
-                self.output(&format!(">{rest}\n"));
+                terminal.output(&format!(">{rest}\n"));
             }
         }
-        self.output(&msg);
+        terminal.output(&msg);
         if !errors.is_empty() {
-            self.output("\x07\x07");
-            self.output(&errors);
+            terminal.output("\x07\x07");
+            terminal.output(&errors);
         }
     }
 
     // Do /why command.
-    pub async fn do_why(&self, args: &str) {
+    pub async fn do_why(&self, terminal: &mut Terminal, args: &str) {
         let mut who = Vec::new();
         let (mut errors, mut msg) = (String::new(), String::new());
         let now = Timestamp::now();
         let mut extend = 0;
 
         if self.priv_level() < 50 {
-            self.output("Why not?\n");
+            terminal.output("Why not?\n");
             return;
         }
 
         // Handle arguments.
-        if self.get_who_set(args, &mut who, &mut errors, &mut msg) {
+        if self.get_who_set(terminal, args, &mut who, &mut errors, &mut msg) {
             return;
         }
 
@@ -1793,7 +1867,7 @@ impl Session {
 
         // Output /why header.
         let pad = "";
-        self.output(&format!(
+        terminal.output(&format!(
             concat!(
                 "\n Name                              On Since{pad:extend$}  Idle  Away  User      FD  Priv\n",
                 " ----                              --------{pad:extend$}  ----  ----  ----      --  ----\n"
@@ -1807,20 +1881,20 @@ impl Session {
 
             // Detached indicator.
             let detached = session.detached_indicator();
-            self.output(detached);
+            terminal.output(detached);
 
             let tmp = session.name();
-            self.output(tmp.column_display());
+            terminal.output(tmp.column_display());
             let login_time = session.login_time();
             if (now - login_time) < 86400 {
-                self.output(&login_time.date(11, 8));
+                terminal.output(&login_time.date(11, 8));
             } else if (now - login_time) < 31536000 {
-                self.output_char(SPACE);
-                self.output(&login_time.date(4, 6));
-                self.output_char(SPACE);
+                terminal.output_char(SPACE);
+                terminal.output(&login_time.date(4, 6));
+                terminal.output_char(SPACE);
             } else {
-                self.output(&login_time.date(4, 4));
-                self.output(&login_time.date(20, 4));
+                terminal.output(&login_time.date(4, 4));
+                terminal.output(&login_time.date(20, 4));
             }
             let idle = (now - session.idle_since()) / 60;
             if idle != 0 {
@@ -1829,61 +1903,61 @@ impl Session {
                 let days = hours / 24;
                 hours -= days * 24;
                 if days != 0 {
-                    self.output(&format!("{days:extend$}d{hours:02}:{minutes:02}  "));
+                    terminal.output(&format!("{days:extend$}d{hours:02}:{minutes:02}  "));
                 } else if hours != 0 {
                     let width = extend + 3;
-                    self.output(&format!("{hours:width$}:{minutes:02}  "));
+                    terminal.output(&format!("{hours:width$}:{minutes:02}  "));
                 } else {
                     let width = extend + 6;
-                    self.output(&format!("{minutes:width$}  "));
+                    terminal.output(&format!("{minutes:width$}  "));
                 }
             } else {
                 let width = extend + 8;
-                self.output(&format!("{pad:width$}"));
+                terminal.output(&format!("{pad:width$}"));
             }
             match session.away() {
-                AwayState::Here => self.output("Here  "),
-                AwayState::Away => self.output("Away  "),
-                AwayState::Busy => self.output("Busy  "),
-                AwayState::Gone => self.output("Gone  "),
+                AwayState::Here => terminal.output("Here  "),
+                AwayState::Away => terminal.output("Away  "),
+                AwayState::Busy => terminal.output("Busy  "),
+                AwayState::Gone => terminal.output("Gone  "),
             }
             let user_name = session.user_name();
-            self.output(&format!("{user_name:<8}  "));
+            terminal.output(&format!("{user_name:<8}  "));
             if let Some(editor) = editor {
                 let fd = editor.fd();
-                self.output(&format!("{fd:2} "));
+                terminal.output(&format!("{fd:2} "));
             } else {
-                self.output("-- ");
+                terminal.output("-- ");
             }
             let user_privilege = session.user().map(|user| user.priv_level());
-            self.output(if Some(session.priv_level()) == user_privilege { " " } else { "*" });
+            terminal.output(if Some(session.priv_level()) == user_privilege { " " } else { "*" });
             let privilege = session.priv_level();
-            self.output(&format!("{privilege:4}\n"));
+            terminal.output(&format!("{privilege:4}\n"));
         }
-        self.output(&msg);
+        terminal.output(&msg);
         if !errors.is_empty() {
-            self.output("\x07\x07");
-            self.output(&errors);
+            terminal.output("\x07\x07");
+            terminal.output(&errors);
         }
     }
 
     // Do /idle command.
-    pub async fn do_idle(&self, args: &str) {
+    pub async fn do_idle(&self, terminal: &mut Terminal, args: &str) {
         let mut who = Vec::new();
         let (mut errors, mut msg) = (String::new(), String::new());
         let now = Timestamp::now();
         let mut col = false;
 
         // Handle arguments.
-        if self.get_who_set(args, &mut who, &mut errors, &mut msg) {
+        if self.get_who_set(terminal, args, &mut who, &mut errors, &mut msg) {
             return;
         }
 
         // Output /idle header.
         if who.len() == 1 {
-            self.output(concat!("\n", " Name                              Idle\n", " ----                              ----\n"));
+            terminal.output(concat!("\n", " Name                              Idle\n", " ----                              ----\n"));
         } else {
-            self.output(concat!(
+            terminal.output(concat!(
                 "\n",
                 " Name                              Idle ",
                 " Name                              Idle\n",
@@ -1896,11 +1970,11 @@ impl Session {
         for session in &who {
             // Detached indicator.
             let detached = session.detached_indicator();
-            self.output(detached);
+            terminal.output(detached);
 
             // The idle time follows the name without a space between.
             let tmp = session.name();
-            self.output(tmp.column_display().as_str().trim_suffix(' '));
+            terminal.output(tmp.column_display().as_str().trim_suffix(' '));
             let idle = (now - session.idle_since()) / 60;
             if idle != 0 {
                 let mut hours = idle / 60;
@@ -1908,32 +1982,32 @@ impl Session {
                 let days = hours / 24;
                 hours -= days * 24;
                 if days > 9 {
-                    self.output(&format!("{days:2}d{hours:02}"));
+                    terminal.output(&format!("{days:2}d{hours:02}"));
                 } else if days != 0 {
-                    self.output(&format!("{days}d{hours:02}h"));
+                    terminal.output(&format!("{days}d{hours:02}h"));
                 } else if hours != 0 {
-                    self.output(&format!("{hours:2}:{minutes:02}"));
+                    terminal.output(&format!("{hours:2}:{minutes:02}"));
                 } else {
-                    self.output(&format!("   {minutes:2}"));
+                    terminal.output(&format!("   {minutes:2}"));
                 }
             } else {
-                self.output("     ");
+                terminal.output("     ");
             }
-            self.output_char(if col { NEWLINE } else { SPACE });
+            terminal.output_char(if col { NEWLINE } else { SPACE });
             col = !col;
         }
         if col {
-            self.output_char(NEWLINE);
+            terminal.output_char(NEWLINE);
         }
-        self.output(&msg);
+        terminal.output(&msg);
         if !errors.is_empty() {
-            self.output("\x07\x07");
-            self.output(&errors);
+            terminal.output("\x07\x07");
+            terminal.output(&errors);
         }
     }
 
     // Do /what command.
-    pub async fn do_what(&self, args: &str) {
+    pub async fn do_what(&self, terminal: &mut Terminal, args: &str) {
         let mut slist = String::new();
         parse_sendlist(args, &mut slist); // Parse names the same way as /send.
 
@@ -1943,12 +2017,12 @@ impl Session {
 
         // Check if any discussions exist.
         if DISCUSSIONS.is_empty() {
-            self.output("No discussions currently exist.\n");
+            terminal.output("No discussions currently exist.\n");
             return;
         }
 
         if !args.is_empty() && sendlist.discussions().is_empty() {
-            self.output(&sendlist.errors());
+            terminal.output(&sendlist.errors());
             return;
         }
 
@@ -1973,10 +2047,10 @@ impl Session {
 
         // Output /what header.
         let pad = "";
-        self.output(&format!("\n Name            Users{pad:extend$}  Idle  Title\n ----            -----{pad:extend$}  ----  -----\n"));
+        terminal.output(&format!("\n Name            Users{pad:extend$}  Idle  Title\n ----            -----{pad:extend$}  ----  -----\n"));
 
         for discussion in &sendlist.discussions() {
-            self.output_char(SPACE);
+            terminal.output_char(SPACE);
             let (members, member) = {
                 let members = discussion.members();
                 (members.len(), members.contains(self))
@@ -1984,7 +2058,7 @@ impl Session {
             let disc = &discussion.name();
             let plus = if length(disc) > 15 { '+' } else { ' ' };
             let star = if member { '*' } else { SPACE };
-            self.output(&format!("{disc:<15.15}{plus}{members:3}{star} "));
+            terminal.output(&format!("{disc:<15.15}{plus}{members:3}{star} "));
             let idle = (now - discussion.idle_since()) / 60;
             if idle != 0 {
                 let mut hours = idle / 60;
@@ -1992,237 +2066,237 @@ impl Session {
                 let days = hours / 24;
                 hours -= days * 24;
                 if days != 0 {
-                    self.output(&format!("{days:extend$}d{hours:02}:{minutes:02}  "));
+                    terminal.output(&format!("{days:extend$}d{hours:02}:{minutes:02}  "));
                 } else if hours != 0 {
                     let width = extend + 3;
-                    self.output(&format!("{hours:width$}:{minutes:02}  "));
+                    terminal.output(&format!("{hours:width$}:{minutes:02}  "));
                 } else {
                     let width = extend + 6;
-                    self.output(&format!("{minutes:width$}  "));
+                    terminal.output(&format!("{minutes:width$}  "));
                 }
             } else {
                 let width = extend + 8;
-                self.output(&format!("{pad:width$}"));
+                terminal.output(&format!("{pad:width$}"));
             }
             if discussion.is_permitted(self) {
                 let title = &discussion.title();
                 if length(title) > 49 {
-                    self.output(&format!("{title:<48.48}+\n"));
+                    terminal.output(&format!("{title:<48.48}+\n"));
                 } else {
-                    self.output(&format!("{title}\n"));
+                    terminal.output(&format!("{title}\n"));
                 }
             } else {
-                self.output("<Private>\n");
+                terminal.output("<Private>\n");
             }
         }
         if !sendlist.errors().is_empty() {
-            self.output("\x07\x07");
-            self.output(&sendlist.errors());
+            terminal.output("\x07\x07");
+            terminal.output(&sendlist.errors());
         }
     }
 
     // Do /date command.
-    pub async fn do_date(&self, _args: &str) {
+    pub async fn do_date(&self, terminal: &mut Terminal, _args: &str) {
         let t = Timestamp::now();
 
         let date = t.date(0, 0);
-        self.output(&format!("{date}\n")); // Print current date and time.
+        terminal.output(&format!("{date}\n")); // Print current date and time.
     }
 
     // Do /signal command.
-    pub async fn do_signal(&self, args: &str) {
+    pub async fn do_signal(&self, terminal: &mut Terminal, args: &str) {
         let mut args = args;
 
         if match_(&mut args, "on", 2) {
             self.set_signal_public(true);
             self.set_signal_private(true);
-            self.output("All signals are now on.\n");
+            terminal.output("All signals are now on.\n");
         } else if match_(&mut args, "off", 2) {
             self.set_signal_public(false);
             self.set_signal_private(false);
-            self.output("All signals are now off.\n");
+            terminal.output("All signals are now off.\n");
         } else if match_(&mut args, "public", 2) {
             if match_(&mut args, "on", 2) {
                 self.set_signal_public(true);
-                self.output("Signals for public messages are now on.\n");
+                terminal.output("Signals for public messages are now on.\n");
             } else if match_(&mut args, "off", 2) {
                 self.set_signal_public(false);
-                self.output("Signals for public messages are now off.\n");
+                terminal.output("Signals for public messages are now off.\n");
             } else if !args.is_empty() {
-                self.output("Usage: /signal public [on|off]\n");
+                terminal.output("Usage: /signal public [on|off]\n");
             } else {
                 let on = if self.signal_public() { "on" } else { "off" };
-                self.output(&format!("Signals are {on} for public messages.\n"));
+                terminal.output(&format!("Signals are {on} for public messages.\n"));
             }
         } else if match_(&mut args, "private", 2) {
             if match_(&mut args, "on", 2) {
                 self.set_signal_private(true);
-                self.output("Signals for private messages are now on.\n");
+                terminal.output("Signals for private messages are now on.\n");
             } else if match_(&mut args, "off", 2) {
                 self.set_signal_private(false);
-                self.output("Signals for private messages are now off.\n");
+                terminal.output("Signals for private messages are now off.\n");
             } else if !args.is_empty() {
-                self.output("Usage: /signal private [on|off]\n");
+                terminal.output("Usage: /signal private [on|off]\n");
             } else {
                 let on = if self.signal_private() { "on" } else { "off" };
-                self.output(&format!("Signals are {on} for private messages.\n"));
+                terminal.output(&format!("Signals are {on} for private messages.\n"));
             }
         } else if !args.is_empty() {
-            self.output("Usage: /signal [public|private] [on|off]\n");
+            terminal.output("Usage: /signal [public|private] [on|off]\n");
         } else if self.signal_public() == self.signal_private() {
             let on = if self.signal_public() { "on" } else { "off" };
-            self.output(&format!("Signals are {on} for both public and private messages.\n"));
+            terminal.output(&format!("Signals are {on} for both public and private messages.\n"));
         } else {
             let pub_on = if self.signal_public() { "on" } else { "off" };
             let priv_on = if self.signal_private() { "on" } else { "off" };
-            self.output(&format!("Signals are {pub_on} for public messages and {priv_on} for private messages.\n"));
+            terminal.output(&format!("Signals are {pub_on} for public messages and {priv_on} for private messages.\n"));
         }
     }
 
     // Do /send command.
-    pub async fn do_send(&self, args: &str) {
+    pub async fn do_send(&self, terminal: &mut Terminal, args: &str) {
         let mut slist = String::new();
 
         if args.is_empty() {
             // Display current sendlist.
             if self.default_sendlist().is_some() {
-                self.output("You are sending to ");
+                terminal.output("You are sending to ");
             } else {
-                self.output("You have no default sendlist.\n");
+                terminal.output("You have no default sendlist.\n");
                 return;
             }
         } else if args.eq_ignore_ascii_case("off") {
             // Turn sendlist off.
             self.set_default_sendlist(None);
-            self.output("Your default sendlist has been turned off.\n");
+            terminal.output("Your default sendlist has been turned off.\n");
             return;
         } else {
             // Set new sendlist.
             parse_sendlist(args, &mut slist);
             let sendlist = Sendlist::new(self, &slist, false, true, true);
             if !sendlist.errors().is_empty() {
-                self.output("\x07\x07");
-                self.output(&sendlist.errors());
+                terminal.output("\x07\x07");
+                terminal.output(&sendlist.errors());
             }
             if (sendlist.sessions().is_empty() && sendlist.discussions().is_empty()) || !sendlist.errors().is_empty() {
-                self.output("Your default sendlist is unchanged.\n");
+                terminal.output("Your default sendlist is unchanged.\n");
                 return;
             }
             self.set_default_sendlist(Some(sendlist));
-            self.output("You are now sending to ");
+            terminal.output("You are now sending to ");
         }
         let default_sendlist = self.default_sendlist();
         if let Some(default_sendlist) = default_sendlist {
-            self.print_sendlist(&default_sendlist);
+            self.print_sendlist(terminal, &default_sendlist);
         }
-        self.output(".\n");
+        terminal.output(".\n");
     }
 
     // Print the sessions and discussions of a sendlist.
-    pub fn print_sendlist(&self, sendlist: &Sendlist) {
+    pub fn print_sendlist(&self, terminal: &mut Terminal, sendlist: &Sendlist) {
         if !sendlist.sessions().is_empty() {
-            self.print_sessions(&sendlist.sessions());
+            self.print_sessions(terminal, &sendlist.sessions());
             if !sendlist.discussions().is_empty() {
                 let s = if sendlist.discussions().len() == 1 { "" } else { "s" };
-                self.output(&format!(" and discussion{s} "));
-                self.print_discussions(&sendlist.discussions());
+                terminal.output(&format!(" and discussion{s} "));
+                self.print_discussions(terminal, &sendlist.discussions());
             }
         } else {
-            self.print_discussions(&sendlist.discussions());
+            self.print_discussions(terminal, &sendlist.discussions());
         }
     }
 
     // Do /blurb command (or blurb set on entry).
-    pub async fn do_blurb(&self, start: &str, entry: bool) {
+    pub async fn do_blurb(&self, terminal: &mut Terminal, start: &str, entry: bool) {
         let start = start.trim_start_matches(isspace);
         if !start.is_empty() {
             let blurb = start.trim_end_matches(isspace);
             if blurb.eq_ignore_ascii_case("off") {
                 if entry || self.has_blurb() {
-                    self.reset_idle(REPORT_IDLE_DEFAULT);
+                    self.reset_idle(terminal, REPORT_IDLE_DEFAULT);
                     self.remove_blurb();
                     if !entry {
-                        self.output("Your blurb has been turned off.\n");
+                        terminal.output("Your blurb has been turned off.\n");
                     }
                 } else if !entry {
-                    self.output("Your blurb was already turned off.\n");
+                    terminal.output("Your blurb was already turned off.\n");
                 }
             } else {
                 let quoted = blurb.len() > 1 && blurb.starts_with('"') && blurb.ends_with('"');
                 let bracketed = blurb.starts_with('[') && blurb.ends_with(']');
-                self.reset_idle(REPORT_IDLE_DEFAULT);
+                self.reset_idle(terminal, REPORT_IDLE_DEFAULT);
                 self.set_blurb(Some(Text::new(if quoted || bracketed { &blurb[1..blurb.len() - 1] } else { blurb })));
                 if !entry && let Some(blurb) = self.blurb() {
-                    self.output(&format!("Your blurb has been set to [{blurb}].\n"));
+                    terminal.output(&format!("Your blurb has been set to [{blurb}].\n"));
                 }
             }
         } else if entry {
-            self.reset_idle(REPORT_IDLE_DEFAULT);
+            self.reset_idle(terminal, REPORT_IDLE_DEFAULT);
             self.remove_blurb();
         } else if let Some(blurb) = self.blurb() {
-            self.output(&format!("Your blurb is currently set to [{blurb}].\n"));
+            terminal.output(&format!("Your blurb is currently set to [{blurb}].\n"));
         } else {
-            self.output("You do not currently have a blurb set.\n");
+            terminal.output("You do not currently have a blurb set.\n");
         }
     }
 
     // Do /here command.
-    pub async fn do_here(&self, args: &str) {
-        self.reset_idle(REPORT_IDLE_DEFAULT);
+    pub async fn do_here(&self, terminal: &mut Terminal, args: &str) {
+        self.reset_idle(terminal, REPORT_IDLE_DEFAULT);
         let args = args.trim_start_matches(SPACE);
         if !args.is_empty() {
-            self.do_blurb(args, false).await;
+            self.do_blurb(terminal, args, false).await;
         }
-        self.output("You are now \"here\".\n");
+        terminal.output("You are now \"here\".\n");
         self.set_away(AwayState::Here);
         self.enqueue_others(HereNotify::new(self.name()));
     }
 
     // Do /away command.
-    pub async fn do_away(&self, args: &str) {
-        self.reset_idle(REPORT_IDLE_DEFAULT);
+    pub async fn do_away(&self, terminal: &mut Terminal, args: &str) {
+        self.reset_idle(terminal, REPORT_IDLE_DEFAULT);
         let args = args.trim_start_matches(SPACE);
         if !args.is_empty() {
-            self.do_blurb(args, false).await;
+            self.do_blurb(terminal, args, false).await;
         }
-        self.output("You are now \"away\".\n");
+        terminal.output("You are now \"away\".\n");
         self.set_away(AwayState::Away);
         self.enqueue_others(AwayNotify::new(self.name()));
     }
 
     // Do /busy command.
-    pub async fn do_busy(&self, args: &str) {
-        self.reset_idle(REPORT_IDLE_DEFAULT);
+    pub async fn do_busy(&self, terminal: &mut Terminal, args: &str) {
+        self.reset_idle(terminal, REPORT_IDLE_DEFAULT);
         let args = args.trim_start_matches(SPACE);
         if !args.is_empty() {
-            self.do_blurb(args, false).await;
+            self.do_blurb(terminal, args, false).await;
         }
-        self.output("You are now \"busy\".\n");
+        terminal.output("You are now \"busy\".\n");
         self.set_away(AwayState::Busy);
         self.enqueue_others(BusyNotify::new(self.name()));
     }
 
     // Do /gone command.
-    pub async fn do_gone(&self, args: &str) {
-        self.reset_idle(REPORT_IDLE_DEFAULT);
+    pub async fn do_gone(&self, terminal: &mut Terminal, args: &str) {
+        self.reset_idle(terminal, REPORT_IDLE_DEFAULT);
         let args = args.trim_start_matches(SPACE);
         if !args.is_empty() {
-            self.do_blurb(args, false).await;
+            self.do_blurb(terminal, args, false).await;
         }
-        self.output("You are now \"gone\".\n");
+        terminal.output("You are now \"gone\".\n");
         self.set_away(AwayState::Gone);
         self.enqueue_others(GoneNotify::new(self.name()));
     }
 
     // Do /unidle idle time reset.
-    pub async fn do_unidle(&self, _args: &str) {
-        if self.reset_idle(1) == 0 {
-            self.output("Your idle time has been reset.\n");
+    pub async fn do_unidle(&self, terminal: &mut Terminal, _args: &str) {
+        if self.reset_idle(terminal, 1) == 0 {
+            terminal.output("Your idle time has been reset.\n");
         }
     }
 
     // Do /create command.
-    pub async fn do_create(&self, args: &str) {
+    pub async fn do_create(&self, terminal: &mut Terminal, args: &str) {
         let Some(user) = self.user() else { return };
         let mut args = args;
         let mut public = true;
@@ -2238,31 +2312,31 @@ impl Session {
         }
         let name = getword(&mut args, NULL);
         let Some(name) = name.filter(|_| !args.is_empty()) else {
-            self.output("Usage: /create [public|private] <name> <title>\n");
+            terminal.output("Usage: /create [public|private] <name> <title>\n");
             return;
         };
         if name.eq_ignore_ascii_case("me") {
-            self.output("The keyword \"me\" is reserved.  (not created)\n");
+            terminal.output("The keyword \"me\" is reserved.  (not created)\n");
             return;
         }
         if name.eq_ignore_ascii_case("default") {
-            self.output("The keyword \"default\" is reserved.  (not created)\n");
+            terminal.output("The keyword \"default\" is reserved.  (not created)\n");
             return;
         }
         if let Some((reserved, u)) = USER_MANAGER.find_reserved(name) {
             let a = if user == u { "your" } else { "a" };
-            self.output(&format!("\"{reserved}\" is {a} reserved name. (not created)\n"));
+            terminal.output(&format!("\"{reserved}\" is {a} reserved name. (not created)\n"));
             return;
         }
         match self.find_sendable(name, false, true, true, true) {
             (Some(session), _, _, _) => {
                 let found_name = session.name_only();
-                self.output(&format!("There is already someone named \"{found_name}\". (not created)\n"));
+                terminal.output(&format!("There is already someone named \"{found_name}\". (not created)\n"));
                 return;
             }
             (_, _, Some(discussion), _) => {
                 let found_name = &discussion.name();
-                self.output(&format!("There is already a discussion named \"{found_name}\". (not created)\n"));
+                terminal.output(&format!("There is already a discussion named \"{found_name}\". (not created)\n"));
                 return;
             }
             _ => {}
@@ -2272,15 +2346,15 @@ impl Session {
         self.enqueue_others(CreateNotify::new(discussion.clone()));
         let disc = &discussion.name();
         let title = &discussion.title();
-        self.output(&format!("You have created discussion {disc}, \"{title}\".\n"));
+        terminal.output(&format!("You have created discussion {disc}, \"{title}\".\n"));
     }
 
     // Do /destroy command.
-    pub async fn do_destroy(&self, args: &str) {
+    pub async fn do_destroy(&self, terminal: &mut Terminal, args: &str) {
         let mut args = args;
 
         if args.is_empty() {
-            self.output("Usage: /destroy <disc>[,<disc>...]\n");
+            terminal.output("Usage: /destroy <disc>[,<disc>...]\n");
             return;
         }
 
@@ -2291,25 +2365,25 @@ impl Session {
             count += 1;
 
             match self.find_discussion(name, false) {
-                (Some(discussion), _) => discussion.destroy(self),
+                (Some(discussion), _) => discussion.destroy(self, terminal),
                 (_, matches) => match self.find_discussion(name, true) {
-                    (Some(discussion), _) => discussion.destroy(self),
-                    _ => self.discussion_matches(name, &matches),
+                    (Some(discussion), _) => discussion.destroy(self, terminal),
+                    _ => self.discussion_matches(terminal, name, &matches),
                 },
             }
         }
 
         if count == 0 {
-            self.output("Usage: /destroy <disc>[,<disc>...]\n");
+            terminal.output("Usage: /destroy <disc>[,<disc>...]\n");
         }
     }
 
     // Do /join command.
-    pub async fn do_join(&self, args: &str) {
+    pub async fn do_join(&self, terminal: &mut Terminal, args: &str) {
         let mut args = args;
 
         if args.is_empty() {
-            self.output("Usage: /join <disc>[,<disc>...]\n");
+            terminal.output("Usage: /join <disc>[,<disc>...]\n");
             return;
         }
 
@@ -2320,22 +2394,22 @@ impl Session {
             count += 1;
 
             match self.find_discussion(name, false) {
-                (Some(discussion), _) => discussion.join(self),
-                (_, matches) => self.discussion_matches(name, &matches),
+                (Some(discussion), _) => discussion.join(self, terminal),
+                (_, matches) => self.discussion_matches(terminal, name, &matches),
             }
         }
 
         if count == 0 {
-            self.output("Usage: /join <disc>[,<disc>...]\n");
+            terminal.output("Usage: /join <disc>[,<disc>...]\n");
         }
     }
 
     // Do /quit command.
-    pub async fn do_quit(&self, args: &str) {
+    pub async fn do_quit(&self, terminal: &mut Terminal, args: &str) {
         let mut args = args;
 
         if args.is_empty() {
-            self.output("Usage: /quit <disc>[,<disc>...]\n");
+            terminal.output("Usage: /quit <disc>[,<disc>...]\n");
             return;
         }
 
@@ -2346,152 +2420,152 @@ impl Session {
             count += 1;
 
             match self.find_discussion(name, false) {
-                (Some(discussion), _) => discussion.quit(self),
+                (Some(discussion), _) => discussion.quit(self, terminal),
                 (_, matches) => match self.find_discussion(name, true) {
-                    (Some(discussion), _) => discussion.quit(self),
-                    _ => self.discussion_matches(name, &matches),
+                    (Some(discussion), _) => discussion.quit(self, terminal),
+                    _ => self.discussion_matches(terminal, name, &matches),
                 },
             }
         }
 
         if count == 0 {
-            self.output("Usage: /quit <disc>[,<disc>...]\n");
+            terminal.output("Usage: /quit <disc>[,<disc>...]\n");
         }
     }
 
     // Do /permit command.
-    pub async fn do_permit(&self, args: &str) {
+    pub async fn do_permit(&self, terminal: &mut Terminal, args: &str) {
         let mut args = args;
 
         let name = getword(&mut args, NULL).unwrap_or_default();
         if args.is_empty() {
-            self.output("Usage: /permit <disc> <person>[,<person>...]\n");
+            terminal.output("Usage: /permit <disc> <person>[,<person>...]\n");
             return;
         }
 
         match self.find_discussion(name, false) {
-            (Some(discussion), _) => discussion.permit(self, args),
+            (Some(discussion), _) => discussion.permit(self, terminal, args),
             (_, matches) => match self.find_discussion(name, true) {
-                (Some(discussion), _) => discussion.permit(self, args),
-                _ => self.discussion_matches(name, &matches),
+                (Some(discussion), _) => discussion.permit(self, terminal, args),
+                _ => self.discussion_matches(terminal, name, &matches),
             },
         }
     }
 
     // Do /depermit command.
-    pub async fn do_depermit(&self, args: &str) {
+    pub async fn do_depermit(&self, terminal: &mut Terminal, args: &str) {
         let mut args = args;
 
         let name = getword(&mut args, NULL).unwrap_or_default();
         if args.is_empty() {
-            self.output("Usage: /depermit <disc> <person>[,<person>...]\n");
+            terminal.output("Usage: /depermit <disc> <person>[,<person>...]\n");
             return;
         }
 
         match self.find_discussion(name, false) {
-            (Some(discussion), _) => discussion.depermit(self, args),
+            (Some(discussion), _) => discussion.depermit(self, terminal, args),
             (_, matches) => match self.find_discussion(name, true) {
-                (Some(discussion), _) => discussion.depermit(self, args),
-                _ => self.discussion_matches(name, &matches),
+                (Some(discussion), _) => discussion.depermit(self, terminal, args),
+                _ => self.discussion_matches(terminal, name, &matches),
             },
         }
     }
 
     // Do /appoint command.
-    pub async fn do_appoint(&self, args: &str) {
+    pub async fn do_appoint(&self, terminal: &mut Terminal, args: &str) {
         let mut args = args;
 
         let name = getword(&mut args, NULL).unwrap_or_default();
         if args.is_empty() {
-            self.output("Usage: /appoint <disc> <person>[,<person>...]\n");
+            terminal.output("Usage: /appoint <disc> <person>[,<person>...]\n");
             return;
         }
 
         match self.find_discussion(name, false) {
-            (Some(discussion), _) => discussion.appoint(self, args),
+            (Some(discussion), _) => discussion.appoint(self, terminal, args),
             (_, matches) => match self.find_discussion(name, true) {
-                (Some(discussion), _) => discussion.appoint(self, args),
-                _ => self.discussion_matches(name, &matches),
+                (Some(discussion), _) => discussion.appoint(self, terminal, args),
+                _ => self.discussion_matches(terminal, name, &matches),
             },
         }
     }
 
     // Do /unappoint command.
-    pub async fn do_unappoint(&self, args: &str) {
+    pub async fn do_unappoint(&self, terminal: &mut Terminal, args: &str) {
         let mut args = args;
 
         let name = getword(&mut args, NULL).unwrap_or_default();
         if args.is_empty() {
-            self.output("Usage: /unappoint <disc> <person>[,<person>...]\n");
+            terminal.output("Usage: /unappoint <disc> <person>[,<person>...]\n");
             return;
         }
 
         match self.find_discussion(name, false) {
-            (Some(discussion), _) => discussion.unappoint(self, args),
+            (Some(discussion), _) => discussion.unappoint(self, terminal, args),
             (_, matches) => match self.find_discussion(name, true) {
-                (Some(discussion), _) => discussion.unappoint(self, args),
-                _ => self.discussion_matches(name, &matches),
+                (Some(discussion), _) => discussion.unappoint(self, terminal, args),
+                _ => self.discussion_matches(terminal, name, &matches),
             },
         }
     }
 
     // Do /rename command.
-    pub async fn do_rename(&self, args: &str) {
+    pub async fn do_rename(&self, terminal: &mut Terminal, args: &str) {
         let Some(user) = self.user() else { return };
         let args = args.trim_matches(isspace);
 
         if args.is_empty() {
-            self.output("Usage: /rename <name>\n");
+            terminal.output("Usage: /rename <name>\n");
             return;
         }
         if args.eq_ignore_ascii_case("me") {
-            self.output("The keyword \"me\" is reserved.  (name unchanged)\n");
+            terminal.output("The keyword \"me\" is reserved.  (name unchanged)\n");
             return;
         }
         if args.eq_ignore_ascii_case("default") {
-            self.output("The keyword \"default\" is reserved.  (name unchanged)\n");
+            terminal.output("The keyword \"default\" is reserved.  (name unchanged)\n");
             return;
         }
         if args.eq_ignore_ascii_case("A") {
-            self.output("\"A\" is a reserved discussion name.  (name unchanged)\n");
+            terminal.output("\"A\" is a reserved discussion name.  (name unchanged)\n");
             return;
         }
         if let Some((reserved, u)) = USER_MANAGER.find_reserved(args)
             && user != u
         {
-            self.output(&format!("\"{reserved}\" is a reserved name.  (name unchanged)\n"));
+            terminal.output(&format!("\"{reserved}\" is a reserved name.  (name unchanged)\n"));
             return;
         }
         match self.find_sendable(args, false, true, true, true) {
             (Some(session), _, _, _) => {
                 if session != *self {
                     let found_name = session.name_only();
-                    self.output(&format!("The name \"{found_name}\" is already in use.  (name unchanged)\n"));
+                    terminal.output(&format!("The name \"{found_name}\" is already in use.  (name unchanged)\n"));
                     return;
                 }
             }
             (_, _, Some(discussion), _) => {
                 let found_name = &discussion.name();
-                self.output(&format!("There is already a discussion named \"{found_name}\". (name unchanged)\n"));
+                terminal.output(&format!("There is already a discussion named \"{found_name}\". (name unchanged)\n"));
                 return;
             }
             _ => {}
         }
         self.enqueue_others(RenameNotify::new(&self.name_only(), args));
-        self.output(&format!("You have changed your name to \"{args}\".\n"));
+        terminal.output(&format!("You have changed your name to \"{args}\".\n"));
         self.set_name_and_blurb(args, self.blurb());
     }
 
     // Do /also command.
-    pub async fn do_also(&self, args: &str) {
+    pub async fn do_also(&self, terminal: &mut Terminal, args: &str) {
         if args.is_empty() {
-            self.output("Usage: /also <sendlist>\n");
+            terminal.output("Usage: /also <sendlist>\n");
             return;
         }
 
         let last_message = self.last_message();
         let Some(last_message) = last_message else {
-            self.output("You have no previous message to resend.\n");
+            terminal.output("You have no previous message to resend.\n");
             return;
         };
 
@@ -2499,28 +2573,28 @@ impl Session {
         parse_sendlist(args, &mut slist);
         let sendlist = Sendlist::new(self, &slist, false, true, true);
 
-        self.send_message(&sendlist, last_message.text());
+        self.send_message(terminal, &sendlist, last_message.text());
     }
 
     // Do /oops command.
-    pub async fn do_oops(&self, args: &str) {
+    pub async fn do_oops(&self, terminal: &mut Terminal, args: &str) {
         let mut args = args;
 
         if args.is_empty() {
-            self.output("Usage: /oops <sendlist> OR /oops text [<message>]\n");
+            terminal.output("Usage: /oops <sendlist> OR /oops text [<message>]\n");
         } else if match_(&mut args, "text", 0) {
             trim(&mut args);
             if !args.is_empty() {
                 self.set_oops_text(args);
-                self.output(&format!("Your /oops text is now \"{args}\".\n"));
+                terminal.output(&format!("Your /oops text is now \"{args}\".\n"));
             } else {
                 let oops_text = self.oops_text();
-                self.output(&format!("Your /oops text is currently \"{oops_text}\".\n"));
+                terminal.output(&format!("Your /oops text is currently \"{oops_text}\".\n"));
             }
         } else {
             let last_message = self.last_message();
             let Some(last_message) = last_message else {
-                self.output("You have no previous message to resend.\n");
+                terminal.output("You have no previous message to resend.\n");
                 return;
             };
 
@@ -2534,25 +2608,25 @@ impl Session {
             // Don't send the /oops text unless the message can be resent.
             if sendlist.expand(&mut recipients, Some(self)) == 0 {
                 if !sendlist.errors().is_empty() {
-                    self.output("\x07\x07");
-                    self.output(&sendlist.errors());
+                    terminal.output("\x07\x07");
+                    terminal.output(&sendlist.errors());
                 }
-                self.output("(message not sent)\n");
+                terminal.output("(message not sent)\n");
                 return;
             }
 
-            self.send_message(last_message.to(), &oops_text);
-            self.send_message(&sendlist, last_message.text());
+            self.send_message(terminal, last_message.to(), &oops_text);
+            self.send_message(terminal, &sendlist, last_message.text());
             self.set_last_sendlist(Some(sendlist));
         }
     }
 
     // Do /help command.
-    pub async fn do_help(&self, args: &str) {
+    pub async fn do_help(&self, terminal: &mut Terminal, args: &str) {
         let mut args = args;
 
         if match_(&mut args, "/who", 2) || match_(&mut args, "who", 3) || match_(&mut args, "/idle", 2) || match_(&mut args, "idle", 4) {
-            self.output(
+            terminal.output(
                 r#"The /who and /idle commands are used to list users on Phoenix.  Both /who
 and /idle take identical arguments, but the output differs.  /who will give
 more information, while /idle will give a more compact presentation.
@@ -2580,7 +2654,7 @@ printed in full.
 "#,
             );
         } else if match_(&mut args, "/blurb", 3) || match_(&mut args, "blurb", 5) {
-            self.output(
+            terminal.output(
                 r#"The /blurb command allows you to set a descriptive "blurb".  It is usually
 printed along with your name in most messages and notifications.  There is
 no set limit to blurb length, but out of courtesy, try to keep it short.
@@ -2605,7 +2679,7 @@ See also: /here, /away, /busy, /gone.
 "#,
             );
         } else if match_(&mut args, "/here", 2) || match_(&mut args, "here", 4) {
-            self.output(
+            terminal.output(
                 r#"The /here command accepts /blurb arguments to set the blurb, and then sets
 your away status to "here".  Even if you are already "here", others will
 still be notified that you are now "here".
@@ -2629,7 +2703,7 @@ See also: /blurb, /away, /busy, /gone.
 "#,
             );
         } else if match_(&mut args, "/away", 2) || match_(&mut args, "away", 4) {
-            self.output(
+            terminal.output(
                 r#"The /away command accepts /blurb arguments to set the blurb, and then sets
 your away status to "away".  Even if you are already "away", others will
 still be notified you are now "away".
@@ -2655,7 +2729,7 @@ See also: /blurb, /here, /busy, /gone.
 "#,
             );
         } else if match_(&mut args, "/busy", 2) || match_(&mut args, "busy", 4) {
-            self.output(
+            terminal.output(
                 r#"The /busy command accepts /blurb arguments to set the blurb, and then sets
 your away status to "busy".  Even if you are already "busy", others will
 still be notified you are now "busy".
@@ -2681,7 +2755,7 @@ See also: /blurb, /here, /away, /gone.
 "#,
             );
         } else if match_(&mut args, "/gone", 2) || match_(&mut args, "gone", 4) {
-            self.output(
+            terminal.output(
                 r#"The /gone command accepts /blurb arguments to set the blurb, and then sets
 your away status to "gone".  Even if you are already "gone", others will
 still be notified you are now "gone".
@@ -2707,7 +2781,7 @@ See also: /blurb, /here, /away, /busy.
 "#,
             );
         } else if match_(&mut args, "/help", 2) || match_(&mut args, "help", 4) {
-            self.output(
+            terminal.output(
                 r#"The /help command is used to request helpful information about commands or
 concepts.  For example, for help on the /gone command, you can type either
 "/help gone" or "/help /gone".  If the slash form for command help is
@@ -2717,7 +2791,7 @@ sufficient, although "/help g" is not.
 "#,
             );
         } else if match_(&mut args, "/send", 2) || match_(&mut args, "send", 4) {
-            self.output(
+            terminal.output(
                 r#"The /send command is used to redirect your "default sendlist".  Simply type
 "/send <sendlist>" and <sendlist> becomes the new destination for any
 message which does not contain an explicit sendlist, including recognized
@@ -2727,76 +2801,76 @@ sendlist without changing it.  /send may be abbreviated to /s.
 "#,
             );
         } else if match_(&mut args, "/bye", 4) || match_(&mut args, "bye", 3) {
-            self.output(
+            terminal.output(
                 r#"The /bye command is used to leave Phoenix completely.  If you sign off, you
 will be disconnected from the system and unable to receive messages at all.
 You may wish to consider using the /detach command instead.
 "#,
             );
         } else if match_(&mut args, "/what", 3) || match_(&mut args, "what", 4) {
-            self.output(
+            terminal.output(
                 r#"The /what command is used to list currently existing discussions.
 "#,
             );
         } else if match_(&mut args, "/join", 2) || match_(&mut args, "join", 4) {
-            self.output(
+            terminal.output(
                 r#"The /join command is used to join one or more discussions.
 "#,
             );
         } else if match_(&mut args, "/quit", 2) || match_(&mut args, "quit", 4) {
-            self.output(
+            terminal.output(
                 r#"The /quit command is used to quit one or more discussions.
 "#,
             );
         } else if match_(&mut args, "/create", 3) || match_(&mut args, "create", 6) {
-            self.output(
+            terminal.output(
                 r#"The /create command is used to create a new discussion.
 "#,
             );
         } else if match_(&mut args, "/destroy", 4) || match_(&mut args, "destroy", 7) {
-            self.output(
+            terminal.output(
                 r#"The /destroy command is used to destroy one or more discussions.
 "#,
             );
         } else if match_(&mut args, "/permit", 4) || match_(&mut args, "permit", 6) {
-            self.output(
+            terminal.output(
                 r#"The /permit command is used to permit one or more members to a discussion.
 "#,
             );
         } else if match_(&mut args, "/depermit", 4) || match_(&mut args, "depermit", 8) {
-            self.output(
+            terminal.output(
                 r#"The /depermit command is used to depermit one or more members from a
 discussion.
 "#,
             );
         } else if match_(&mut args, "/appoint", 4) || match_(&mut args, "appoint", 7) {
-            self.output(
+            terminal.output(
                 r#"The /appoint command is used to appoint one or more moderators to a
 discussion.
 "#,
             );
         } else if match_(&mut args, "/unappoint", 10) || match_(&mut args, "unappoint", 9) {
-            self.output(
+            terminal.output(
                 r#"The /unappoint command is used to unappoint one or more moderators from a
 discussion.
 "#,
             );
         } else if match_(&mut args, "/rename", 7) || match_(&mut args, "rename", 6) {
-            self.output(
+            terminal.output(
                 r#"The /rename command is used to change your name in the system.  There are
 currently some bugs with this, so use of /rename is presently discouraged
 until those bugs are fixed.
 "#,
             );
         } else if match_(&mut args, "/clear", 3) || match_(&mut args, "clear", 5) {
-            self.output(
+            terminal.output(
                 r#"The /clear command simply clears the terminal screen.
 
 Alternatively, type Escape then Control-L to clear the screen.
 "#,
             );
         } else if match_(&mut args, "/unidle", 7) || match_(&mut args, "unidle", 6) {
-            self.output(
+            terminal.output(
                 r#"The /unidle command simply resets your idle time as if you sent a message.
 
 Alternatively, send a line consisting of a single space only.  There is a
@@ -2809,7 +2883,7 @@ idle time if it exceeded the normal threshold of ten minutes.
 "#,
             );
         } else if match_(&mut args, "/detach", 4) || match_(&mut args, "detach", 6) {
-            self.output(
+            terminal.output(
                 r#"The /detach command is used to disconnect from Phoenix without signing off.
 You can still receive messages while detached, to be reviewed later.  When
 the /detach command is used, others are notified that you intentionally
@@ -2826,24 +2900,24 @@ are used) and the user has entered an input line.
 "#,
             );
         } else if match_(&mut args, "/howmany", 3) || match_(&mut args, "howmany", 7) || match_(&mut args, "how", 3) {
-            self.output(
+            terminal.output(
                 r#"The /howmany command shows how many users are "here", "away", "busy"
 and "gone", how many users are attached and detached, total number of
 users signed on, and how many discussions are active.
 "#,
             );
         } else if match_(&mut args, "/why", 4) || match_(&mut args, "why", 3) {
-            self.output(
+            terminal.output(
                 r#"The /why command is pretty self-explanatory. (try it!)
 "#,
             );
         } else if match_(&mut args, "/date", 3) || match_(&mut args, "date", 4) {
-            self.output(
+            terminal.output(
                 r#"The /date command prints the current date and time like the date(1) command.
 "#,
             );
         } else if match_(&mut args, "/signal", 3) || match_(&mut args, "signal", 6) {
-            self.output(
+            terminal.output(
                 r#"The /signal command is used to control whether or not to ring the terminal
 bell when incoming messages arrive.  There are separate controls for public
 and private messages.  The default is on for both.
@@ -2852,7 +2926,7 @@ Syntax: /signal [public|private] [on|off]
 "#,
             );
         } else if match_(&mut args, "smileys", 6) {
-            self.output(
+            terminal.output(
                 r#"The following are recognized smileys:
 
    :-)   :-(   :-P   ;-)   :_)   :_(   :)   :(   :P   ;)
@@ -2881,12 +2955,12 @@ without actually sending any message.  (See "/help unidle".)
             );
         } else if match_(&mut args, "/set", 0) || match_(&mut args, "set", 0) {
             if match_(&mut args, "uptime", 0) {
-                self.output(
+                terminal.output(
                     r#"Server uptime is a readonly system variable and cannot be set.
 "#,
                 );
             } else if match_(&mut args, "idle", 0) {
-                self.output(
+                terminal.output(
                     r#"The "/set idle" command is used to set an arbitrary idle time.  Arguments
 are a time specification in the format used by /who. (<d>d<hh>:<mm>)  You
 may not make yourself idle longer than you've been signed on.  Use of this
@@ -2899,7 +2973,7 @@ the challenge of accumulating a high idle time, to discourage such misuse.
 "#,
                 );
             } else if match_(&mut args, "time_format", 0) {
-                self.output(
+                terminal.output(
                     r#"The "/set time_format" command will set the current format used to display
 times in a verbose context.
 
@@ -2907,9 +2981,9 @@ Valid options are: terse, verbose, both, default.
 "#,
                 );
             } else if !args.is_empty() {
-                self.output(&format!("No help available for \"/set {args}\".\n"));
+                terminal.output(&format!("No help available for \"/set {args}\".\n"));
             } else {
-                self.output(
+                terminal.output(
                     r#"The /set command is used to set both system variables and user variables.
 System variables are specified with predefined keywords, and user variables
 must be prefixed with a dollar sign.  (e.g. "idle" is a system variable
@@ -2925,18 +2999,18 @@ Known system variables:
             }
         } else if match_(&mut args, "/display", 2) || match_(&mut args, "display", 0) {
             if match_(&mut args, "uptime", 0) {
-                self.output(
+                terminal.output(
                     r#"The "/display uptime" command will display how long the server has been
 running, and may also display how long the machine has been running.
 "#,
                 );
             } else if match_(&mut args, "idle", 0) {
-                self.output(
+                terminal.output(
                     r#"The "/display idle" command will display your idle time.
 "#,
                 );
             } else if match_(&mut args, "time_format", 0) {
-                self.output(
+                terminal.output(
                     r#"The "/display time_format" command will display the current format used to
 display times in a verbose context.
 
@@ -2944,9 +3018,9 @@ Valid options are: terse, verbose, both, default.
 "#,
                 );
             } else if !args.is_empty() {
-                self.output(&format!("No help available for \"/display {args}\".\n"));
+                terminal.output(&format!("No help available for \"/display {args}\".\n"));
             } else {
-                self.output(
+                terminal.output(
                     r#"The /display command is used to display both system variables and user
 variables.  System variables are specified with predefined keywords, and
 user variables must be prefixed with a dollar sign.  (e.g. "idle" is a
@@ -2961,13 +3035,13 @@ Known system variables:
                 );
             }
         } else if match_(&mut args, "/also", 3) || match_(&mut args, "also", 0) {
-            self.output(
+            terminal.output(
                 r#"The /also command is used to send a copy of the last message to another
 sendlist.
 "#,
             );
         } else if match_(&mut args, "/oops", 3) || match_(&mut args, "oops", 0) {
-            self.output(
+            terminal.output(
                 r#"The /oops command is used to send an "oops" message to the (unintended)
 recipient of the last message, and to resend the last message to another
 sendlist.  The "/oops text <message>" form can be used to change the
@@ -2975,9 +3049,9 @@ text of the "oops" message.
 "#,
             );
         } else if !args.is_empty() {
-            self.output(&format!("No help available for \"{args}\".\n"));
+            terminal.output(&format!("No help available for \"{args}\".\n"));
         } else {
-            self.output(
+            terminal.output(
                 r#"Known commands:
 
    /who     /blurb    /create    /permit     /clear     /howmany
@@ -2993,12 +3067,12 @@ Type "/help <command>" for more information about a particular command.
     }
 
     // Do <space><return> idle reset.
-    pub async fn do_reset(&self) {
-        self.reset_idle(1);
+    pub async fn do_reset(&self, terminal: &mut Terminal) {
+        self.reset_idle(terminal, 1);
     }
 
     // Do message send.
-    pub async fn do_message(&self, line: &str) {
+    pub async fn do_message(&self, terminal: &mut Terminal, line: &str) {
         let mut sendlist = None;
         let mut send = String::new();
         let mut is_explicit = false; // Assume implicit sendlist.
@@ -3014,7 +3088,7 @@ Type "/help <command>" for more information about a particular command.
         if send.is_empty() {
             sendlist = self.last_sendlist();
             if sendlist.is_none() {
-                self.output("\x07\x07You have no previous sendlist. (message not sent)\n");
+                terminal.output("\x07\x07You have no previous sendlist. (message not sent)\n");
                 return;
             }
         }
@@ -3023,7 +3097,7 @@ Type "/help <command>" for more information about a particular command.
         if send.eq_ignore_ascii_case("default") {
             sendlist = self.default_sendlist();
             if sendlist.is_none() {
-                self.output("\x07\x07You have no default sendlist. (message not sent)\n");
+                terminal.output("\x07\x07You have no default sendlist. (message not sent)\n");
                 return;
             }
         }
@@ -3035,11 +3109,11 @@ Type "/help <command>" for more information about a particular command.
             self.set_last_sendlist(Some(sendlist.clone()));
         }
 
-        self.send_message(&sendlist, line);
+        self.send_message(terminal, &sendlist, line);
     }
 
     // Send message to sendlist.
-    pub fn send_message(&self, sendlist: &Sendlist, msg: &str) {
+    pub fn send_message(&self, terminal: &mut Terminal, sendlist: &Sendlist, msg: &str) {
         let mut recipients = Vec::new();
         let now = Timestamp::now();
         let mut departed = String::new();
@@ -3063,78 +3137,78 @@ Type "/help <command>" for more information about a particular command.
 
         if count == 0 {
             if !sendlist.errors().is_empty() || !departed.is_empty() {
-                self.output("\x07\x07");
-                self.output(&sendlist.errors());
-                self.output(&departed);
+                terminal.output("\x07\x07");
+                terminal.output(&sendlist.errors());
+                terminal.output(&departed);
             }
-            self.output("(message not sent)\n");
+            terminal.output("(message not sent)\n");
             return;
         }
 
         if self.away() == AwayState::Gone {
-            self.output("[Warning: you are listed as \"gone\".]\n");
+            terminal.output("[Warning: you are listed as \"gone\".]\n");
         } else if self.away() == AwayState::Busy && (now - self.idle_since()) >= 600 {
-            self.output_char(BELL);
-            self.output("[Warning: you are still listed as \"busy\".]\n");
+            terminal.output_char(BELL);
+            terminal.output("[Warning: you are still listed as \"busy\".]\n");
         }
 
-        self.reset_idle(REPORT_IDLE_DEFAULT);
+        self.reset_idle(terminal, REPORT_IDLE_DEFAULT);
 
-        self.output("(message sent to ");
+        terminal.output("(message sent to ");
         let mut first = true;
         for session in &sendlist.sessions() {
             if first {
                 first = false;
             } else {
-                self.output(", ");
+                terminal.output(", ");
             }
             let mut flag = false;
-            self.output(&session.name());
+            terminal.output(&session.name());
             if session.editor().is_none() {
-                self.output(if flag { ", " } else { " (" });
+                terminal.output(if flag { ", " } else { " (" });
                 flag = true;
-                self.output("detached");
+                terminal.output("detached");
             }
             if session.away() != AwayState::Here {
-                self.output(if flag { ", " } else { " (" });
+                terminal.output(if flag { ", " } else { " (" });
                 flag = true;
                 match session.away() {
                     AwayState::Here => {}
-                    AwayState::Away => self.output("\"away\""),
-                    AwayState::Busy => self.output("\"busy\""),
-                    AwayState::Gone => self.output("\"gone\""),
+                    AwayState::Away => terminal.output("\"away\""),
+                    AwayState::Busy => terminal.output("\"busy\""),
+                    AwayState::Gone => terminal.output("\"gone\""),
                 }
             }
             let idle = (now - session.idle_since()) / 60;
             if idle != 0 {
-                self.output(if flag { ", " } else { " (" });
+                terminal.output(if flag { ", " } else { " (" });
                 flag = true;
-                self.output("idle: ");
+                terminal.output("idle: ");
                 let mut hours = idle / 60;
                 let minutes = idle - hours * 60;
                 let days = hours / 24;
                 hours -= days * 24;
                 if days != 0 {
-                    self.output(&format!("{days}d{hours:02}:{minutes:02}"));
+                    terminal.output(&format!("{days}d{hours:02}:{minutes:02}"));
                 } else if hours != 0 {
-                    self.output(&format!("{hours}:{minutes:02}"));
+                    terminal.output(&format!("{hours}:{minutes:02}"));
                 } else {
                     let s = if minutes == 1 { "" } else { "s" };
-                    self.output(&format!("{minutes} minute{s}"));
+                    terminal.output(&format!("{minutes} minute{s}"));
                 }
             }
             if flag {
-                self.output(")");
+                terminal.output(")");
             }
         }
 
         if !sendlist.discussions().is_empty() {
             if !first {
-                self.output("; ");
+                terminal.output("; ");
             }
             let s = if sendlist.discussions().len() == 1 { "" } else { "s" };
-            self.output(&format!("discussion{s} "));
-            self.print_discussions(&sendlist.discussions());
+            terminal.output(&format!("discussion{s} "));
+            self.print_discussions(terminal, &sendlist.discussions());
 
             for discussion in &sendlist.discussions() {
                 discussion.set_idle_since(now);
@@ -3142,17 +3216,17 @@ Type "/help <command>" for more information about a particular command.
         }
 
         if count > 1 {
-            self.output(&format!(".) [{count} people]\n"));
+            terminal.output(&format!(".) [{count} people]\n"));
         } else if count == 1 && !sendlist.discussions().is_empty() {
-            self.output(".) [1 person]\n");
+            terminal.output(".) [1 person]\n");
         } else {
-            self.output(".)\n");
+            terminal.output(".)\n");
         }
 
         if !sendlist.errors().is_empty() || !departed.is_empty() {
-            self.output("\x07\x07");
-            self.output(&sendlist.errors());
-            self.output(&departed);
+            terminal.output("\x07\x07");
+            terminal.output(&sendlist.errors());
+            terminal.output(&departed);
         }
 
         let last_message = Message::new(MessageType::Private, self.name(), Arc::new(sendlist.clone()), msg);

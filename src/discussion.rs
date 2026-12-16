@@ -15,6 +15,7 @@ use crate::phoenix::match_;
 use crate::sendlist::parse_sendlist;
 use crate::session::Session;
 use crate::string::isspace;
+use crate::terminal::Terminal;
 use crate::text::Text;
 use crate::timestamp::Timestamp;
 use imbl::Vector;
@@ -295,48 +296,48 @@ impl Discussion {
         }
     }
 
-    pub fn destroy(&self, session: &Session) {
+    pub fn destroy(&self, session: &Session, terminal: &mut Terminal) {
         let disc = self.name();
 
         if self.is_creator(session) || self.is_moderator(session) {
             Session::remove_discussion(self);
             self.set_destroyed(true);
             session.enqueue_others(DestroyNotify::new(self, session));
-            session.output(&format!("You have destroyed discussion {disc}.\n"));
+            terminal.output(&format!("You have destroyed discussion {disc}.\n"));
         } else {
-            session.output(&format!("You are not a moderator of discussion {disc}.\n"));
+            terminal.output(&format!("You are not a moderator of discussion {disc}.\n"));
         }
     }
 
-    pub fn join(&self, session: &Session) {
+    pub fn join(&self, session: &Session, terminal: &mut Terminal) {
         let disc = self.name();
 
         if self.is_member(session) {
-            session.output(&format!("You are already a member of discussion {disc}.\n"));
+            terminal.output(&format!("You are already a member of discussion {disc}.\n"));
         } else if self.is_permitted(session) {
             self.enqueue_others(JoinNotify::new(self, session), session);
             self.add_member(session.clone());
-            session.output(&format!("You are now a member of discussion {disc}.\n"));
+            terminal.output(&format!("You are now a member of discussion {disc}.\n"));
         } else {
-            session.output(&format!("You are not permitted to join discussion {disc}.\n"));
+            terminal.output(&format!("You are not permitted to join discussion {disc}.\n"));
         }
     }
 
-    pub fn quit(&self, session: &Session) {
+    pub fn quit(&self, session: &Session, terminal: &mut Terminal) {
         let disc = self.name();
 
         if self.is_member(session) {
             self.remove_member(session);
             if session.signed_on() {
                 self.enqueue_others(QuitNotify::new(self, session), session);
-                session.output(&format!("You are no longer a member of discussion {disc}.\n"));
+                terminal.output(&format!("You are no longer a member of discussion {disc}.\n"));
             }
         } else {
-            session.output(&format!("You are not a member of discussion {disc}.\n"));
+            terminal.output(&format!("You are not a member of discussion {disc}.\n"));
         }
     }
 
-    pub fn permit(&self, session: &Session, args: &str) {
+    pub fn permit(&self, session: &Session, terminal: &mut Terminal, args: &str) {
         let disc = self.name();
 
         if self.is_creator(session) || self.is_moderator(session) {
@@ -352,11 +353,11 @@ impl Discussion {
                 count += 1;
                 if match_(&mut user, "others", 6) {
                     if self.is_public() {
-                        session.output(&format!("Discussion {disc} is already public.\n"));
+                        terminal.output(&format!("Discussion {disc} is already public.\n"));
                     } else {
                         self.set_public(true);
                         session.enqueue_others(PublicNotify::new(self, session));
-                        session.output(&format!("You have made discussion {disc} public.\n"));
+                        terminal.output(&format!("You have made discussion {disc} public.\n"));
                     }
                 } else {
                     let (found_session, matches) = session.find_session(user);
@@ -367,49 +368,49 @@ impl Discussion {
                             if self.is_denied(&s) {
                                 self.remove_denied(&s);
                                 s.enqueue(PermitNotify::new(self, session, true));
-                                session.output(&format!("You have repermitted {name} to discussion {disc}.\n"));
+                                terminal.output(&format!("You have repermitted {name} to discussion {disc}.\n"));
                             } else if self.is_allowed(&s) {
-                                session.output(&format!("{name} is already explicitly permitted to public discussion {disc}.\n"));
+                                terminal.output(&format!("{name} is already explicitly permitted to public discussion {disc}.\n"));
                             } else {
                                 self.add_allowed(s_name);
                                 s.enqueue(PermitNotify::new(self, session, false));
-                                session.output(&format!("You have explicitly permitted {name} to public discussion {disc}.\n"));
+                                terminal.output(&format!("You have explicitly permitted {name} to public discussion {disc}.\n"));
                             }
                         } else if self.is_denied(&s) {
                             self.remove_denied(&s);
                             self.add_allowed(s_name);
                             s.enqueue(PermitNotify::new(self, session, true));
-                            session.output(&format!("You have repermitted {name} to discussion {disc}.\n"));
+                            terminal.output(&format!("You have repermitted {name} to discussion {disc}.\n"));
                         } else if self.is_allowed(&s) {
-                            session.output(&format!("{name} is already permitted to discussion {disc}.\n"));
+                            terminal.output(&format!("{name} is already permitted to discussion {disc}.\n"));
                         } else {
                             self.add_allowed(s_name);
                             s.enqueue(PermitNotify::new(self, session, false));
-                            session.output(&format!("You have permitted {name} to discussion {disc}.\n"));
+                            terminal.output(&format!("You have permitted {name} to discussion {disc}.\n"));
                         }
                     } else {
-                        session.session_matches(user, &matches);
+                        session.session_matches(terminal, user, &matches);
                     }
                 }
             }
             if count == 0 {
-                session.output("Usage: /permit <disc> <person>[,<person>...]\n");
+                terminal.output("Usage: /permit <disc> <person>[,<person>...]\n");
             }
         } else {
-            session.output(&format!("You are not a moderator of discussion {disc}.\n"));
+            terminal.output(&format!("You are not a moderator of discussion {disc}.\n"));
         }
     }
 
     // Remove a depermitted member, notifying the members (including the removed member).
-    pub fn remove_depermitted_member(&self, session: &Session, s: &Session) {
+    pub fn remove_depermitted_member(&self, session: &Session, terminal: &mut Terminal, s: &Session) {
         let disc = self.name();
         let name = s.name_only();
         self.enqueue_others(DepermitNotify::new(self, session, false, Some(s)), session);
         self.remove_member(s);
-        session.output(&format!("You have depermitted and removed {name} from discussion {disc}.\n"));
+        terminal.output(&format!("You have depermitted and removed {name} from discussion {disc}.\n"));
     }
 
-    pub fn depermit(&self, session: &Session, args: &str) {
+    pub fn depermit(&self, session: &Session, terminal: &mut Terminal, args: &str) {
         let disc = self.name();
 
         if self.is_creator(session) || self.is_moderator(session) {
@@ -432,9 +433,9 @@ impl Discussion {
                             }
                         }
                         session.enqueue_others(PrivateNotify::new(self, session));
-                        session.output(&format!("You have made discussion {disc} private.\n"));
+                        terminal.output(&format!("You have made discussion {disc} private.\n"));
                     } else {
-                        session.output(&format!("Discussion {disc} is already private.\n"));
+                        terminal.output(&format!("Discussion {disc} is already private.\n"));
                     }
                 } else {
                     let (found_session, matches) = session.find_session(user);
@@ -446,56 +447,56 @@ impl Discussion {
                             self.remove_allowed(&s);
                             if self.is_denied(&s) {
                                 if self.is_member(&s) {
-                                    self.remove_depermitted_member(session, &s);
+                                    self.remove_depermitted_member(session, terminal, &s);
                                 } else {
-                                    session.output(&format!("{name} is already depermitted from discussion {disc}.\n"));
+                                    terminal.output(&format!("{name} is already depermitted from discussion {disc}.\n"));
                                 }
                             } else {
                                 self.add_denied(s.name());
                                 if self.is_member(&s) {
-                                    self.remove_depermitted_member(session, &s);
+                                    self.remove_depermitted_member(session, terminal, &s);
                                 } else {
                                     s.enqueue(DepermitNotify::new(self, session, false, None));
-                                    session.output(&format!("You have depermitted {name} from discussion {disc}.\n"));
+                                    terminal.output(&format!("You have depermitted {name} from discussion {disc}.\n"));
                                 }
                             }
                         } else if self.is_allowed(&s) {
                             self.remove_allowed(&s);
                             if self.is_member(&s) {
-                                self.remove_depermitted_member(session, &s);
+                                self.remove_depermitted_member(session, terminal, &s);
                             } else {
                                 s.enqueue(DepermitNotify::new(self, session, false, None));
-                                session.output(&format!("You have depermitted {name} from discussion {disc}.\n"));
+                                terminal.output(&format!("You have depermitted {name} from discussion {disc}.\n"));
                             }
                         } else if self.is_denied(&s) {
                             if self.is_member(&s) {
-                                self.remove_depermitted_member(session, &s);
+                                self.remove_depermitted_member(session, terminal, &s);
                             } else {
-                                session.output(&format!("{name} is already explicitly depermitted from private discussion {disc}.\n"));
+                                terminal.output(&format!("{name} is already explicitly depermitted from private discussion {disc}.\n"));
                             }
                         } else {
                             self.add_denied(s.name());
                             if self.is_member(&s) {
-                                self.remove_depermitted_member(session, &s);
+                                self.remove_depermitted_member(session, terminal, &s);
                             } else {
                                 s.enqueue(DepermitNotify::new(self, session, true, None));
-                                session.output(&format!("You have explicitly depermitted {name} from private discussion {disc}.\n"));
+                                terminal.output(&format!("You have explicitly depermitted {name} from private discussion {disc}.\n"));
                             }
                         }
                     } else {
-                        session.session_matches(user, &matches);
+                        session.session_matches(terminal, user, &matches);
                     }
                 }
             }
             if count == 0 {
-                session.output("Usage: /depermit <disc> <person>[,<person>...]\n");
+                terminal.output("Usage: /depermit <disc> <person>[,<person>...]\n");
             }
         } else {
-            session.output(&format!("You are not a moderator of discussion {disc}.\n"));
+            terminal.output(&format!("You are not a moderator of discussion {disc}.\n"));
         }
     }
 
-    pub fn appoint(&self, session: &Session, args: &str) {
+    pub fn appoint(&self, session: &Session, terminal: &mut Terminal, args: &str) {
         let disc = self.name();
 
         if self.is_creator(session) || self.is_moderator(session) || session.priv_level() >= 50 {
@@ -514,7 +515,7 @@ impl Discussion {
                     let s_name = s.name();
                     let name = s.name_only();
                     if self.is_moderator(&s) {
-                        session.output(&format!("{name} is already a moderator of discussion {disc}.\n"));
+                        terminal.output(&format!("{name} is already a moderator of discussion {disc}.\n"));
                     } else {
                         self.add_moderator(s_name);
                         let out: Arc<Output> = AppointNotify::new(self, session, &s).into();
@@ -523,21 +524,21 @@ impl Discussion {
                         if s != *session && !self.is_member(&s) {
                             s.enqueue(out);
                         }
-                        session.output(&format!("You have appointed {name} as a moderator of discussion {disc}.\n"));
+                        terminal.output(&format!("You have appointed {name} as a moderator of discussion {disc}.\n"));
                     }
                 } else {
-                    session.session_matches(user, &matches);
+                    session.session_matches(terminal, user, &matches);
                 }
             }
             if count == 0 {
-                session.output("Usage: /appoint <disc> <person>[,<person>...]\n");
+                terminal.output("Usage: /appoint <disc> <person>[,<person>...]\n");
             }
         } else {
-            session.output(&format!("You are not a moderator of discussion {disc}.\n"));
+            terminal.output(&format!("You are not a moderator of discussion {disc}.\n"));
         }
     }
 
-    pub fn unappoint(&self, session: &Session, args: &str) {
+    pub fn unappoint(&self, session: &Session, terminal: &mut Terminal, args: &str) {
         let disc = self.name();
 
         if self.is_creator(session) || self.is_moderator(session) {
@@ -562,19 +563,19 @@ impl Discussion {
                         if s != *session && !self.is_member(&s) {
                             s.enqueue(out);
                         }
-                        session.output(&format!("You have unappointed {name} as a moderator of discussion {disc}.\n"));
+                        terminal.output(&format!("You have unappointed {name} as a moderator of discussion {disc}.\n"));
                     } else {
-                        session.output(&format!("{name} is not a moderator of discussion {disc}.\n"));
+                        terminal.output(&format!("{name} is not a moderator of discussion {disc}.\n"));
                     }
                 } else {
-                    session.session_matches(user, &matches);
+                    session.session_matches(terminal, user, &matches);
                 }
             }
             if count == 0 {
-                session.output("Usage: /unappoint <disc> <person>[,<person>...]\n");
+                terminal.output("Usage: /unappoint <disc> <person>[,<person>...]\n");
             }
         } else {
-            session.output(&format!("You are not a moderator of discussion {disc}.\n"));
+            terminal.output(&format!("You are not a moderator of discussion {disc}.\n"));
         }
     }
 }

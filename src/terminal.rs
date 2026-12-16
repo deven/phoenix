@@ -7,7 +7,10 @@
 // SPDX-License-Identifier: MIT
 //
 
+use crate::output::Output;
+use crate::text::Text;
 use std::fmt::Write;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 pub static TERMINAL_COUNTER: AtomicUsize = AtomicUsize::new(1); // Next terminal ID.
@@ -97,20 +100,51 @@ impl TerminalType {
     }
 }
 
-// Terminal of a connection: what type of terminal it is, and the size of its screen.
+// Terminal of a connection: what type of terminal it is, the size of its screen, and the state of the conversation
+// which is taking place on it.
+//
+// There is one Terminal for each connection, and it is never copied.  Whoever holds it has the turn: the editor holds
+// it while a line is typed, and sends it (with the line) to the login or session which processes the line.  The
+// response to the line is collected in the Terminal, with the prompt for the next line and whether that line is to be
+// echoed, and the Terminal then goes home to the editor, which displays the response and starts the next line.
 #[derive(Debug)]
 pub struct Terminal {
     id: usize,                  // terminal ID, unique while the server runs
     kind: Option<TerminalType>, // terminal type, or None for a dumb terminal
     width: i32,                 // current screen width
     height: i32,                // current screen height
+    prompt: Text,               // prompt for the next input line
+    echo: bool,                 // is the next input line to be echoed?  (not a password)
+    line: String,               // input line submitted
+    line_echoed: bool,          // was the input line submitted echoed?
+    response: String,           // response to the input line submitted
+    entry: Option<Arc<Output>>, // response as recorded in the session history, if it was
+    recorded: bool,             // is the input line and its response to be recorded in the session history?
+    close: Option<bool>,        // close the connection after the response?  (the value is whether to drain it)
 }
 
 impl Terminal {
+    pub const DEFAULT_WIDTH: i32 = 80; // XXX Hardcoded default screen width
+    pub const MINIMUM_WIDTH: i32 = 10; // XXX Hardcoded minimum screen width
+    pub const DEFAULT_HEIGHT: i32 = 24; // XXX Hardcoded default screen height
+
     // constructor
     pub fn new(kind: Option<TerminalType>, width: i32, height: i32) -> Self {
         let id = TERMINAL_COUNTER.fetch_add(1, Ordering::Relaxed);
-        Terminal { id, kind, width, height }
+        Terminal {
+            id,
+            kind,
+            width,
+            height,
+            prompt: Text::default(), // No prompt.
+            echo: true,              // Echo input.
+            line: String::new(),
+            line_echoed: true,
+            response: String::new(),
+            entry: None,
+            recorded: true,
+            close: None,
+        }
     }
 
     // Get the terminal ID.
@@ -141,6 +175,131 @@ impl Terminal {
 
     pub fn set_height(&mut self, value: i32) {
         self.height = value;
+    }
+
+    // Determine a new terminal width: zero is the default, a width which is too small is the minimum, and a negative
+    // width is no change.
+    pub fn new_width(width: i32, n: i32) -> i32 {
+        if n == 0 {
+            Self::DEFAULT_WIDTH
+        } else if n > 0 && n < Self::MINIMUM_WIDTH {
+            Self::MINIMUM_WIDTH
+        } else if n > 0 {
+            n
+        } else {
+            width
+        }
+    }
+
+    // Set terminal width.
+    pub fn set_new_width(&mut self, n: i32) -> i32 {
+        self.width = Self::new_width(self.width, n);
+
+        // Return new terminal width.
+        self.width
+    }
+
+    // Set terminal height.
+    pub fn set_new_height(&mut self, n: i32) -> i32 {
+        // XXX Keep this one simple; height isn't currently used.
+        if n == 0 {
+            self.height = Self::DEFAULT_HEIGHT;
+        } else if n > 0 {
+            self.height = n;
+        }
+
+        // Return new terminal height.
+        self.height
+    }
+
+    // Get the prompt for the next input line.
+    pub fn prompt(&self) -> &Text {
+        &self.prompt
+    }
+
+    // Set the prompt for the next input line.
+    pub fn set_prompt(&mut self, value: impl Into<Text>) {
+        self.prompt = value.into();
+    }
+
+    // Is the next input line to be echoed?
+    pub fn echo(&self) -> bool {
+        self.echo
+    }
+
+    // Set whether the next input line is to be echoed.  (A password isn't.)
+    pub fn set_echo(&mut self, value: bool) {
+        self.echo = value;
+    }
+
+    // Get the input line submitted.
+    pub fn line(&self) -> &str {
+        &self.line
+    }
+
+    // Was the input line submitted echoed?
+    pub fn line_echoed(&self) -> bool {
+        self.line_echoed
+    }
+
+    // Submit an input line.  (This starts a new response.)
+    pub fn set_line(&mut self, line: String, echoed: bool) {
+        self.line = line;
+        self.line_echoed = echoed;
+        self.response.clear();
+        self.entry = None;
+        self.recorded = true;
+    }
+
+    // Take the input line submitted, leaving it empty.
+    pub fn take_line(&mut self) -> String {
+        std::mem::take(&mut self.line)
+    }
+
+    // Add a character to the response.
+    pub fn output_char(&mut self, byte: char) {
+        self.response.push(byte);
+    }
+
+    // Add text to the response.
+    pub fn output(&mut self, buf: &str) {
+        self.response.push_str(buf);
+    }
+
+    // Take the response, leaving it empty.
+    pub fn take_response(&mut self) -> String {
+        std::mem::take(&mut self.response)
+    }
+
+    // Take the response as recorded in the session history, if it was recorded.
+    pub fn take_entry(&mut self) -> Option<Arc<Output>> {
+        self.entry.take()
+    }
+
+    // Save the response as recorded in the session history.
+    pub fn set_entry(&mut self, entry: Arc<Output>) {
+        self.entry = Some(entry);
+    }
+
+    // Is the input line and its response to be recorded in the session history?
+    pub fn recorded(&self) -> bool {
+        self.recorded
+    }
+
+    // Don't record the input line and its response in the session history.  (A command about the terminal itself is
+    // of no use to another terminal, or to this one later.)
+    pub fn skip_history(&mut self) {
+        self.recorded = false;
+    }
+
+    // Close the connection after the response has been displayed.
+    pub fn close(&mut self, drain: bool) {
+        self.close = Some(drain);
+    }
+
+    // Take the request to close the connection, if any.
+    pub fn take_close(&mut self) -> Option<bool> {
+        self.close.take()
     }
 }
 
@@ -199,5 +358,69 @@ mod tests {
         terminal.set_kind(None);
         assert_eq!((terminal.width(), terminal.height()), (132, 50));
         assert_eq!(terminal.kind(), None);
+    }
+
+    // Zero is the default size, a width which is too small is the minimum, and a negative size changes nothing.
+    #[test]
+    fn test_new_size() {
+        let mut terminal = Terminal::new(Some(TerminalType::Ansi), 100, 40);
+        assert_eq!(terminal.set_new_width(-1), 100);
+        assert_eq!(terminal.set_new_width(3), Terminal::MINIMUM_WIDTH);
+        assert_eq!(terminal.set_new_width(132), 132);
+        assert_eq!(terminal.set_new_width(0), Terminal::DEFAULT_WIDTH);
+        assert_eq!(terminal.set_new_height(-1), 40);
+        assert_eq!(terminal.set_new_height(50), 50);
+        assert_eq!(terminal.set_new_height(0), Terminal::DEFAULT_HEIGHT);
+    }
+
+    // The terminal carries an input line to whatever processes it, and the response back.
+    #[test]
+    fn test_line_and_response() {
+        let mut terminal = Terminal::new(Some(TerminalType::Ansi), 80, 24);
+        assert!(terminal.echo());
+        assert!(terminal.prompt().is_empty());
+
+        terminal.set_line(String::from("/who"), true);
+        assert_eq!(terminal.line(), "/who");
+        assert!(terminal.line_echoed());
+        assert_eq!(terminal.take_line(), "/who");
+        assert_eq!(terminal.line(), "");
+
+        terminal.output("Nobody is here");
+        terminal.output_char('.');
+        terminal.output_char('\n');
+        assert_eq!(terminal.take_response(), "Nobody is here.\n");
+        assert_eq!(terminal.take_response(), "");
+
+        // The prompt and the echo setting are for the next line, and stay as they are until they are changed.
+        terminal.set_prompt("Password: ");
+        terminal.set_echo(false);
+        terminal.set_line(String::from("secret"), false);
+        assert!(!terminal.line_echoed());
+        assert_eq!(terminal.prompt(), "Password: ");
+        assert!(!terminal.echo());
+    }
+
+    // A line and its response are recorded in the session history unless the handler says otherwise, and each line
+    // starts afresh.
+    #[test]
+    fn test_skip_history_and_close() {
+        let mut terminal = Terminal::new(Some(TerminalType::Ansi), 80, 24);
+        terminal.set_line(String::from("/clear"), true);
+        assert!(terminal.recorded());
+        terminal.skip_history();
+        terminal.output("left over");
+        assert!(!terminal.recorded());
+
+        terminal.set_line(String::from("hello"), true);
+        assert!(terminal.recorded());
+        assert_eq!(terminal.take_response(), "");
+        assert!(terminal.take_entry().is_none());
+
+        // A request to close the connection is taken once.
+        assert_eq!(terminal.take_close(), None);
+        terminal.close(true);
+        assert_eq!(terminal.take_close(), Some(true));
+        assert_eq!(terminal.take_close(), None);
     }
 }

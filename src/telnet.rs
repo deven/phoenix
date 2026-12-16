@@ -17,6 +17,7 @@ use crate::login::Login;
 use crate::outbuf::OutputBuffer;
 use crate::phoenix::{SERVER, log, warn};
 use crate::server::Server;
+use crate::terminal::{Terminal, TerminalType};
 use crossbeam_utils::atomic::AtomicCell;
 use parking_lot::{Mutex, MutexGuard};
 use std::fmt;
@@ -175,6 +176,7 @@ impl Eq for Telnet {}
 pub struct TelnetInner {
     pub server: Server,                         // server this connection belongs to
     pub editor: Editor,                         // line editor for this connection
+    pub terminal: Mutex<Option<Terminal>>,      // terminal, until the connection is ready for a login
     pub fd: AtomicI32,                          // file descriptor
     pub select: Select,                         // I/O events selected
     pub stream: Mutex<Option<Arc<TcpStream>>>,  // TCP connection
@@ -378,8 +380,11 @@ impl Telnet {
         }
 
         // Initialize user input processing function, send login prompt.
-        if let Some(login) = self.editor().login() {
-            login.init_input_function().await;
+        // (The connection has held its terminal until now; it goes to the editor with the login prompt, and what was
+        // typed before this is then processed.)
+        let terminal = self.0.terminal.lock().take();
+        if let (Some(login), Some(terminal)) = (self.editor().login(), terminal) {
+            login.start(terminal).await;
         }
     }
 
@@ -620,6 +625,8 @@ impl Telnet {
         let telnet = Telnet(Arc::new_cyclic(|telnet| TelnetInner {
             server: server.clone(),
             editor: Editor::new(telnet.clone()),
+            // Assume an ANSI terminal of the default size.
+            terminal: Mutex::new(Some(Terminal::new(Some(TerminalType::Ansi), Terminal::DEFAULT_WIDTH, Terminal::DEFAULT_HEIGHT))),
             fd: AtomicI32::new(stream.as_raw_fd()), // Accepted TCP connection.
             select: Select::new(),
             stream: Mutex::new(Some(Arc::new(stream))),
@@ -722,13 +729,6 @@ impl Telnet {
             self.editor().set_do_echo(false);
             if self.acknowledge() {
                 self.timing_mark(); // Send final acknowledgement.
-            } else {
-                while let Some(attached) = self.editor().attached() {
-                    if !attached.output_next(self.editor()) {
-                        break;
-                    }
-                    attached.acknowledge_output();
-                }
             }
             self.write_select();
 
@@ -1052,8 +1052,16 @@ impl Telnet {
                             match self.sb_state() {
                                 TelnetSubnegotiationState::NawsDone => {
                                     // NAWS subnegotiation was successful; set the new size.
-                                    self.editor().set_new_width(self.naws_width());
-                                    self.editor().set_new_height(self.naws_height());
+                                    // (The connection still holds the terminal before the login prompt.)
+                                    let mut terminal = self.0.terminal.lock();
+                                    if let Some(terminal) = terminal.as_mut() {
+                                        terminal.set_new_width(self.naws_width());
+                                        terminal.set_new_height(self.naws_height());
+                                    } else {
+                                        drop(terminal);
+                                        self.editor().set_new_width(self.naws_width());
+                                        self.editor().set_new_height(self.naws_height());
+                                    }
                                 }
                                 _ => {
                                     // Subnegotiation was unsuccessful; do nothing.
@@ -1119,6 +1127,11 @@ impl Telnet {
                         // (such as an escape sequence or a compose sequence).  The editor keeps its own state, so the
                         // sequence resumes after the command.
                         self.set_state(TelnetState::IAC);
+                    } else if (n == RETURN || n == NEWLINE) && self.line_entered().await && self.editor().free() == 0 && !self.editor().has_typeahead() {
+                        // Don't queue line if blank.  (The character after a carriage return is still thrown away.)
+                        if n == RETURN {
+                            self.editor().set_state(EditorState::Return);
+                        }
                     } else {
                         self.editor().input_char(n).await;
                     }
@@ -1186,14 +1199,13 @@ impl Telnet {
             // end-to-end synchronization can't be done.  Any telnet implementation which follows the telnet
             // specifications is supposed to reject any and all unknown option requests that come in, so the only reason
             // for the TIMING-MARK option to be disabled is if the remote end is really straight TCP or a very broken
-            // telnet implementation.  If acknowledgements are enabled, all output is dumped to the Telnet buffers as it
-            // is queued.
+            // telnet implementation.  All output is dumped to the Telnet buffers as it is queued, so everything which
+            // has been sent is acknowledged at once.
 
             if !self.acknowledge()
                 && let Some(attached) = self.editor().attached()
             {
-                attached.acknowledge_output();
-                attached.output_next(self.editor());
+                attached.acknowledge_all();
             }
         }
 

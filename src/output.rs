@@ -43,6 +43,7 @@ pub struct Output {
 #[derive(Debug)]
 pub enum OutputKind {
     Text(TextOutput),
+    Interaction(Interaction),
     Message(Message),
     EntryNotify(EntryNotify),
     ExitNotify(ExitNotify),
@@ -71,6 +72,7 @@ impl Output {
     pub fn class(&self) -> OutputClass {
         match &self.kind {
             OutputKind::Text(_) => OutputClass::TextClass,
+            OutputKind::Interaction(_) => OutputClass::TextClass,
             OutputKind::Message(_) => OutputClass::MessageClass,
             _ => OutputClass::NotificationClass,
         }
@@ -81,6 +83,7 @@ impl Output {
     pub fn output(&self, editor: &Editor) {
         match &self.kind {
             OutputKind::Text(obj) => obj.output(&self.time, editor),
+            OutputKind::Interaction(obj) => obj.output(&self.time, editor),
             OutputKind::Message(obj) => obj.output(&self.time, editor),
             OutputKind::EntryNotify(obj) => obj.output(&self.time, editor),
             OutputKind::ExitNotify(obj) => obj.output(&self.time, editor),
@@ -128,6 +131,7 @@ macro_rules! output_from {
 }
 
 output_from!(TextOutput => Text);
+output_from!(Interaction);
 output_from!(ExitNotify);
 output_from!(TransferNotify);
 output_from!(AttachNotify);
@@ -186,6 +190,32 @@ impl TextOutput {
 
     pub fn output(&self, _time: &Timestamp, editor: &Editor) {
         editor.output(&self.text);
+    }
+}
+
+// An input line and the response to it, as recorded in the session history.
+#[derive(Debug)]
+pub struct Interaction {
+    pub terminal: usize,    // ID of the terminal the line was typed on
+    pub line: Option<Text>, // input line (None if it wasn't echoed)
+    pub response: Text,     // response to the line
+}
+
+impl Interaction {
+    pub fn new(terminal: usize, line: Option<Text>, response: impl Into<Text>) -> Self {
+        Interaction { terminal, line, response: response.into() }
+    }
+
+    // The terminal the line was typed on already shows it, so only the response is output there.  Any other terminal
+    // (another one attached to the session, or one which attaches later) gets the line first, as if typed there.
+    pub fn output(&self, _time: &Timestamp, editor: &Editor) {
+        if editor.terminal_id() != Some(self.terminal)
+            && let Some(line) = &self.line
+        {
+            editor.output(line);
+            editor.output_char('\n');
+        }
+        editor.output(&self.response);
     }
 }
 

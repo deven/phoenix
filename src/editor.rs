@@ -11,7 +11,7 @@ use crate::atomic::{AtomicLoginOption, AtomicNameOption, AtomicSessionOption, At
 use crate::constants::*;
 use crate::login::Login;
 use crate::name::Name;
-use crate::output::MessageType;
+use crate::output::{MessageType, Output};
 use crate::sendlist::Sendlist;
 use crate::session::Session;
 use crate::string::{isalpha, islower, isupper, length};
@@ -69,22 +69,6 @@ pub enum Attached {
 }
 
 impl Attached {
-    // queue output byte
-    pub fn output_char(&self, byte: char) {
-        match self {
-            Attached::Login(login) => login.output_char(byte),
-            Attached::Session(session) => session.output_char(byte),
-        }
-    }
-
-    // queue output data
-    pub fn output(&self, buf: &str) {
-        match self {
-            Attached::Login(login) => login.output(buf),
-            Attached::Session(session) => session.output(buf),
-        }
-    }
-
     // Enqueue output buffer.
     pub fn enqueue_output(&self) {
         match self {
@@ -101,19 +85,27 @@ impl Attached {
         }
     }
 
-    // Output next output block.
-    pub fn output_next(&self, editor: &Editor) -> bool {
+    // Acknowledgement of all output sent.
+    pub fn acknowledge_all(&self) {
         match self {
-            Attached::Login(login) => login.output_next(editor),
-            Attached::Session(session) => session.output_next(editor),
+            Attached::Login(login) => login.acknowledge_all(),
+            Attached::Session(session) => session.acknowledge_all(),
         }
     }
 
-    // Process an input line.
-    pub async fn handle_input(&self, line: &str) {
+    // Process an input line, which is in the terminal.  The response is left in the terminal.
+    pub async fn handle_input(&self, terminal: &mut Terminal) {
         match self {
-            Attached::Login(login) => login.handle_input(line).await,
-            Attached::Session(session) => session.handle_input(line).await,
+            Attached::Login(login) => login.handle_input(terminal).await,
+            Attached::Session(session) => session.handle_input(terminal).await,
+        }
+    }
+
+    // The response to an input line has been displayed.
+    pub fn input_done(&self, editor: &Editor) {
+        match self {
+            Attached::Login(login) => login.input_done(editor),
+            Attached::Session(session) => session.input_done(editor),
         }
     }
 
@@ -158,7 +150,11 @@ pub struct EditorInner {
     pub login: AtomicLoginOption,            // link to login object, until logged in
     pub session: AtomicSessionOption,        // link to session object
     pub reply_to: AtomicNameOption,          // sender of last private message
-    pub terminal: Mutex<Terminal>,           // terminal: its type and current screen size
+    pub terminal: Mutex<Option<Terminal>>,   // terminal, while it is home (not with an input line being processed)
+    pub typeahead: Mutex<VecDeque<char>>,    // input received while the terminal is away
+    pub queued: Mutex<Vec<Arc<Output>>>,     // output received while the terminal is away
+    pub submitted: AtomicBool,               // input line submitted, and still displayed?
+    pub submitted_echo: AtomicBool,          // was input being echoed when the line was submitted?
     pub data: Mutex<Vec<char>>,              // input data (allocated block)
     pub free: AtomicUsize,                   // start of free area of allocated block
     pub point: AtomicUsize,                  // current point location
@@ -174,9 +170,6 @@ pub struct EditorInner {
 
 impl Editor {
     pub const INPUT_SIZE: usize = 1024; // default size of input line buffer
-    pub const DEFAULT_WIDTH: i32 = 80; // XXX Hardcoded default screen width
-    pub const MINIMUM_WIDTH: i32 = 10; // XXX Hardcoded minimum screen width
-    pub const DEFAULT_HEIGHT: i32 = 24; // XXX Hardcoded default screen height
     pub const HISTORY_MAX: usize = 200; // XXX Save last 200 input lines.
     pub const KILL_RING_MAX: usize = 1; // XXX Save last kill.
 
@@ -187,8 +180,11 @@ impl Editor {
             login: AtomicLoginOption::new(None),
             session: AtomicSessionOption::new(None),
             reply_to: AtomicNameOption::new(None), // No last sender.
-            // Assume an ANSI terminal of the default size.
-            terminal: Mutex::new(Terminal::new(Some(TerminalType::Ansi), Self::DEFAULT_WIDTH, Self::DEFAULT_HEIGHT)),
+            terminal: Mutex::new(None),            // The connection holds the terminal until it is ready for a login.
+            typeahead: Mutex::new(VecDeque::new()),
+            queued: Mutex::new(Vec::new()),
+            submitted: AtomicBool::new(false),
+            submitted_echo: AtomicBool::new(false),
             data: Mutex::new(vec![NULL; Self::INPUT_SIZE]), // Allocate input line buffer.
             free: AtomicUsize::new(0),                      // Mark input line as empty.
             point: AtomicUsize::new(0),
@@ -359,30 +355,34 @@ impl Editor {
         }
     }
 
-    // Get the terminal of this connection.
-    pub fn terminal(&self) -> MutexGuard<'_, Terminal> {
-        self.0.terminal.lock()
+    // Is the terminal home?  (It is away while an input line is processed, and before the first prompt.)
+    pub fn has_terminal(&self) -> bool {
+        self.0.terminal.lock().is_some()
     }
 
-    // Get the terminal type, or None for a dumb terminal.
+    // Can output be displayed now?  It can't while an input line is being processed: it waits for the terminal to come
+    // home with the response, and then goes above the line.  (Before the first prompt there is no input line, so
+    // output is displayed as it arrives.)
+    pub fn can_display(&self) -> bool {
+        self.has_terminal() || !self.0.submitted.load(Ordering::Relaxed)
+    }
+
+    // Get the ID of the terminal, if it is home.
+    pub fn terminal_id(&self) -> Option<usize> {
+        self.0.terminal.lock().as_ref().map(Terminal::id)
+    }
+
+    // Get the terminal type, or None for a dumb terminal.  (Nothing is displayed while the terminal is away.)
     pub fn terminal_type(&self) -> Option<TerminalType> {
-        self.terminal().kind()
+        self.0.terminal.lock().as_ref().and_then(Terminal::kind)
     }
 
     pub fn width(&self) -> i32 {
-        self.terminal().width()
-    }
-
-    pub fn set_width(&self, value: i32) {
-        self.terminal().set_width(value);
+        self.0.terminal.lock().as_ref().map_or(Terminal::DEFAULT_WIDTH, Terminal::width)
     }
 
     pub fn height(&self) -> i32 {
-        self.terminal().height()
-    }
-
-    pub fn set_height(&self, value: i32) {
-        self.terminal().set_height(value);
+        self.0.terminal.lock().as_ref().map_or(Terminal::DEFAULT_HEIGHT, Terminal::height)
     }
 
     // Get the input data.
@@ -753,23 +753,17 @@ impl Editor {
         }
     }
 
-    // Set terminal width.
+    // Set terminal width.  (The connection does this when the client reports the size of its window.)
     pub fn set_new_width(&self, n: i32) -> i32 {
-        let mut new_width = self.width();
-
-        // Determine new terminal width, if any.
-        if n == 0 {
-            new_width = Self::DEFAULT_WIDTH;
-        } else if n > 0 && n < Self::MINIMUM_WIDTH {
-            new_width = Self::MINIMUM_WIDTH;
-        } else if n > 0 {
-            new_width = n;
-        }
+        let width = self.width();
+        let new_width = Terminal::new_width(width, n);
 
         // Redraw line if terminal width changed.
-        if self.width() != new_width {
+        if width != new_width {
             self.undraw_input();
-            self.set_width(new_width);
+            if let Some(terminal) = self.0.terminal.lock().as_mut() {
+                terminal.set_width(new_width);
+            }
             self.redraw_input();
         }
 
@@ -779,11 +773,8 @@ impl Editor {
 
     // Set terminal height.
     pub fn set_new_height(&self, n: i32) -> i32 {
-        // XXX Keep this one simple; height isn't currently used.
-        if n == 0 {
-            self.set_height(Self::DEFAULT_HEIGHT);
-        } else if n > 0 {
-            self.set_height(n);
+        if let Some(terminal) = self.0.terminal.lock().as_mut() {
+            terminal.set_new_height(n);
         }
 
         // Return new terminal height.
@@ -978,9 +969,11 @@ impl Editor {
         self.insert_char(COLON);
     }
 
-    // Accept input line.
+    // Accept input line: submit it for processing.
+    //
+    // The line goes to the login or session in the terminal, which is away until the line has been processed.  The
+    // line stays displayed as it is meanwhile; the newline after it is displayed with the response.
     pub async fn accept_input(&self) {
-        let Some(telnet) = self.telnet() else { return };
         let Some(attached) = self.attached() else { return };
 
         if let Some(login) = self.login()
@@ -992,17 +985,12 @@ impl Editor {
         let free = self.free();
         self.data()[free] = NULL; // Make input line null-terminated.
 
-        // Tell the connection that a line was entered, which is how a connection which doesn't speak its protocol is
-        // recognized.
-        if telnet.line_entered().await && free == 0 {
-            return; // Don't queue line if blank.
-        }
-
         self.set_history_position(None); // Reset history iterator.
 
         let line: String = self.data()[..free].iter().collect();
 
-        if self.do_echo() {
+        let echoed = self.do_echo();
+        if echoed {
             // Don't add lines not echoed!
             let mut history = self.history();
 
@@ -1017,40 +1005,116 @@ impl Editor {
             }
         }
 
-        // Flush any pending output to connection.
-        if !telnet.acknowledge() {
-            while attached.output_next(self) {
-                attached.acknowledge_output();
+        // Send the line in the terminal.  (The terminal is home, or the input would have been kept for later.)
+        let terminal = self.0.terminal.lock().take();
+        let Some(mut terminal) = terminal else { return };
+        self.0.submitted.store(true, Ordering::Relaxed);
+        terminal.set_line(line, echoed);
+
+        // Jump to end of line.  (The newline is echoed when the response comes, if input is being echoed now; processing
+        // the line may change that.)
+        if !self.at_end() {
+            self.end_of_line();
+        }
+        self.0.submitted_echo.store(self.echoing(), Ordering::Relaxed);
+
+        attached.handle_input(&mut terminal).await; // Call state-specific input line processor.
+
+        self.home(terminal);
+
+        // Whatever the terminal is attached to now (which may be a new session) can send what it kept back.
+        if let Some(attached) = self.attached() {
+            attached.input_done(self);
+        }
+    }
+
+    // The terminal comes home, from the connection (for the first prompt) or with the response to an input line.
+    // Display what was waiting for it, and start the next input line.
+    pub fn home(&self, mut terminal: Terminal) {
+        let entry = terminal.take_entry();
+        let response = terminal.take_response();
+        let close = terminal.take_close();
+        let prompt = terminal.prompt().clone();
+        let echo = terminal.echo();
+        *self.0.terminal.lock() = Some(terminal);
+
+        // Output which arrived while the terminal was away goes above the input line submitted, as it would have if
+        // it had arrived while the line was being typed.
+        let queued = std::mem::take(&mut *self.0.queued.lock());
+        if !queued.is_empty() {
+            self.undraw_input();
+            for output in queued {
+                output.output(self);
+                self.timing_mark();
             }
+            self.redraw_input();
         }
 
-        if self.undrawn() {
-            // Line undrawn, queue as text output.
-            attached.output(&line);
-            attached.output_char(NEWLINE);
-        } else {
-            // Jump to end of line and echo newline.
-            if !self.at_end() {
-                self.end_of_line();
+        if self.0.submitted.swap(false, Ordering::Relaxed) {
+            // Echo newline, if the line was echoed.
+            if self.0.submitted_echo.load(Ordering::Relaxed) {
+                self.output_char(NEWLINE);
             }
-            self.echo_char(NEWLINE);
-        }
 
-        self.set_point(0); // Wipe input line. (data intact)
-        self.set_free(0);
-        self.set_mark(None); // Wipe mark.
+            self.set_point(0); // Wipe input line. (data intact)
+            self.set_free(0);
+            self.set_mark(None); // Wipe mark.
+        }
         self.set_prompt(Text::default()); // Wipe prompt.
 
-        attached.handle_input(&line).await; // Call state-specific input line processor.
-
-        let mut data = self.data();
-        if data.len() > Self::INPUT_SIZE {
-            // Drop buffer back to normal size.
-            *data = vec![NULL; Self::INPUT_SIZE];
-            self.set_point(0);
-            self.set_free(0);
-            self.set_mark(None);
+        // Display the response.  (If it was recorded in the session history, it is acknowledged like other output.)
+        if let Some(entry) = entry {
+            entry.output(self);
+            self.timing_mark();
         }
+        self.output(&response);
+
+        // Start the next input line, unless the connection is about to be closed.
+        self.set_do_echo(echo);
+        if close.is_none() && !prompt.is_empty() {
+            self.show_prompt(&prompt);
+        }
+
+        {
+            let mut data = self.data();
+            if data.len() > Self::INPUT_SIZE {
+                // Drop buffer back to normal size.
+                *data = vec![NULL; Self::INPUT_SIZE];
+                self.set_point(0);
+                self.set_free(0);
+                self.set_mark(None);
+            }
+        }
+
+        // Close the connection now, if the response was the last thing to display.
+        if let Some(drain) = close {
+            self.close(drain);
+        }
+    }
+
+    // The terminal comes home from the connection, with the first prompt.  Process the input received before it.
+    pub async fn terminal_home(&self, terminal: Terminal) {
+        self.home(terminal);
+        self.replay_typeahead().await;
+    }
+
+    // Process the input which was received while the terminal was away, for as long as the terminal is home.
+    pub async fn replay_typeahead(&self) {
+        while self.has_terminal() {
+            let n = self.0.typeahead.lock().pop_front();
+            let Some(n) = n else { break };
+            self.input_char(n).await;
+        }
+    }
+
+    // Is any input waiting for the terminal to come home?
+    pub fn has_typeahead(&self) -> bool {
+        !self.0.typeahead.lock().is_empty()
+    }
+
+    // Keep output until the terminal comes home.
+    pub fn queue_output(&self, output: Arc<Output>) {
+        self.0.queued.lock().push(output);
     }
 
     // Insert character at point.
@@ -1198,7 +1262,7 @@ impl Editor {
         }
     }
 
-    // Exchange two characters at point.
+    // Interaction two characters at point.
     pub fn transpose_chars(&self) {
         if self.point() == 0 || self.end() < 2 {
             self.output_char(BELL);
@@ -1329,7 +1393,7 @@ impl Editor {
         self.wrap_word();
     }
 
-    // Exchange two words at point.
+    // Interaction two words at point.
     pub fn transpose_words(&self) {
         self.output_char(BELL);
     }
@@ -1345,6 +1409,12 @@ impl Editor {
 
     // Process an input character.  (The connection has already taken out anything which belongs to its own protocol.)
     pub async fn input_char(&self, n: char) {
+        // Nothing can be edited or displayed while the terminal is away, so keep the input until it comes home.
+        if !self.has_terminal() {
+            self.0.typeahead.lock().push_back(n);
+            return;
+        }
+
         self.make_room();
 
         let mut state = self.state();
@@ -1691,7 +1761,9 @@ mod tests {
 
     // An editor with no connection: what it would display goes nowhere, but its input line can be examined.
     fn editor() -> Editor {
-        Editor::new(Weak::new())
+        let editor = Editor::new(Weak::new());
+        editor.home(Terminal::new(Some(TerminalType::Ansi), Terminal::DEFAULT_WIDTH, Terminal::DEFAULT_HEIGHT));
+        editor
     }
 
     async fn type_in(editor: &Editor, input: &str) {
@@ -1704,6 +1776,29 @@ mod tests {
     fn line(editor: &Editor) -> (String, usize) {
         let free = editor.free();
         (editor.data()[..free].iter().collect(), editor.point() as usize)
+    }
+
+    // Input received while the terminal is away is kept, and processed when the terminal comes home.
+    #[tokio::test]
+    async fn test_typeahead() {
+        let editor = Editor::new(Weak::new());
+        assert!(!editor.has_terminal());
+        assert_eq!(editor.terminal_id(), None);
+        type_in(&editor, "gue").await;
+        assert!(editor.has_typeahead());
+        assert_eq!(line(&editor), (String::new(), 0));
+
+        let mut terminal = Terminal::new(Some(TerminalType::Ansi), Terminal::DEFAULT_WIDTH, Terminal::DEFAULT_HEIGHT);
+        terminal.set_prompt("login: ");
+        let id = terminal.id();
+        editor.terminal_home(terminal).await;
+        assert_eq!(editor.terminal_id(), Some(id));
+        assert!(!editor.has_typeahead());
+        assert_eq!(editor.prompt().to_string(), "login: ");
+        assert_eq!(line(&editor), (String::from("gue"), 3));
+
+        type_in(&editor, "st").await;
+        assert_eq!(line(&editor), (String::from("guest"), 5));
     }
 
     #[tokio::test]
@@ -1842,7 +1937,7 @@ mod tests {
     async fn test_prompt_and_screen() {
         let editor = editor();
         assert_eq!(editor.terminal_type(), Some(TerminalType::Ansi));
-        assert_eq!((editor.width(), editor.height()), (Editor::DEFAULT_WIDTH, Editor::DEFAULT_HEIGHT));
+        assert_eq!((editor.width(), editor.height()), (Terminal::DEFAULT_WIDTH, Terminal::DEFAULT_HEIGHT));
 
         // The input line starts after the prompt, and wraps at the width of the screen.
         editor.set_prompt("login: ");
@@ -1852,7 +1947,7 @@ mod tests {
         assert_eq!((editor.point_line(), editor.point_column()), (1, 2));
 
         // A width which is too small is raised to the minimum, and zero means the default.
-        assert_eq!(editor.set_new_width(3), Editor::MINIMUM_WIDTH);
-        assert_eq!(editor.set_new_width(0), Editor::DEFAULT_WIDTH);
+        assert_eq!(editor.set_new_width(3), Terminal::MINIMUM_WIDTH);
+        assert_eq!(editor.set_new_width(0), Terminal::DEFAULT_WIDTH);
     }
 }

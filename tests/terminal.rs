@@ -1,0 +1,168 @@
+// -*- Rust -*-
+//
+// Test of the conversation between a telnet client and the server: what is echoed and when, and which output the
+// client is asked to acknowledge.
+//
+// Copyright 1992-2026 Deven T. Corzine <deven@ties.org>
+//
+// SPDX-License-Identifier: MIT
+//
+
+use phoenix_cmc::server::Server;
+use std::io::{Read, Write};
+use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::thread;
+use std::time::Duration;
+
+const IAC: u8 = 255;
+const DO: u8 = 253;
+const WONT: u8 = 252;
+const WILL: u8 = 251;
+const TIMING_MARK: u8 = 6;
+const ACK_REQUEST: &[u8] = &[IAC, DO, TIMING_MARK]; // The server asks the client to acknowledge the output so far.
+
+// Read whatever the server has sent, answering each request for an acknowledgement.
+fn read(stream: &mut TcpStream) -> Vec<u8> {
+    let mut data = Vec::new();
+    let mut buf = [0; 4096];
+    while let Ok(n) = stream.read(&mut buf) {
+        if n == 0 {
+            break;
+        }
+        for _ in buf[..n].windows(3).filter(|window| *window == ACK_REQUEST) {
+            stream.write_all(&[IAC, WONT, TIMING_MARK]).unwrap();
+        }
+        data.extend_from_slice(&buf[..n]);
+    }
+    data
+}
+
+fn text(data: &[u8]) -> String {
+    data.iter().map(|&byte| char::from(byte)).collect()
+}
+
+fn count(data: &[u8], pattern: &[u8]) -> usize {
+    data.windows(pattern.len()).filter(|window| *window == pattern).count()
+}
+
+#[test]
+fn terminal_conversation() {
+    // Find an unused port and start the server on it.
+    let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap().local_addr().unwrap().port();
+    let server = Server::new(i32::from(port), true);
+    thread::spawn(move || phoenix_cmc::run(&server));
+
+    let mut alice = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+    alice.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
+
+    // The server opens by negotiating options, and asks for two acknowledgements to see whether the client gives them.
+    // (This read answers those two.)
+    let data = read(&mut alice);
+    assert_eq!(count(&data, ACK_REQUEST), 2, "{}", text(&data));
+    assert!(text(&data).contains("Welcome to Phoenix!"), "{}", text(&data));
+
+    // Something typed before the login prompt is not echoed: there is no input line to put it on yet.
+    alice.write_all(b"gue").unwrap();
+    let data = read(&mut alice);
+    assert!(data.is_empty(), "{}", text(&data));
+
+    // Agree to the options: suppress go ahead and binary both ways, and the server echoes.  The prompt comes, and
+    // what was typed before it is processed now, as if typed at the prompt.
+    alice.write_all(&[IAC, DO, 3, IAC, WILL, 3, IAC, DO, 0, IAC, WILL, 0, IAC, DO, 1, IAC, WONT, 31]).unwrap();
+    let data = text(&read(&mut alice));
+    assert!(data.ends_with("login: gue"), "{data}");
+
+    // The rest of the line is echoed as it is typed.  The newline is echoed with the response to the line.
+    alice.write_all(b"st\r\n").unwrap();
+    let data = text(&read(&mut alice));
+    assert!(data.starts_with("st\r\n"), "{data}");
+    assert!(data.ends_with("Enter name: "), "{data}");
+
+    // Nothing at the login prompts is in a session history, so no acknowledgement is asked for.
+    alice.write_all(b"Alice\r\n").unwrap();
+    let data = read(&mut alice);
+    assert_eq!(text(&data), "Alice\r\nEnter blurb: ");
+
+    // Signing on creates the session.  What it displays is the first entry of the session history, so an
+    // acknowledgement of it is asked for.
+    alice.write_all(b"\r\n").unwrap();
+    let data = read(&mut alice);
+    assert!(text(&data).contains("Welcome to Phoenix.  Type \"/help\" for a list of commands."), "{}", text(&data));
+    assert_eq!(count(&data, ACK_REQUEST), 1, "{}", text(&data));
+    assert!(data.ends_with(ACK_REQUEST), "{}", text(&data));
+
+    // The response to a command is in the session history, and is acknowledged.
+    alice.write_all(b"/blurb testing\r\n").unwrap();
+    let data = read(&mut alice);
+    assert_eq!(text(&data), format!("/blurb testing\r\nYour blurb has been set to [testing].\r\n{}", text(ACK_REQUEST)));
+
+    // A command about the terminal itself is not in the session history: it means nothing to another terminal, or to
+    // this one later.  Its response is displayed, and no acknowledgement is asked for.
+    alice.write_all(b"/display width\r\n").unwrap();
+    let data = read(&mut alice);
+    assert_eq!(text(&data), "/display width\r\nTerminal width is currently set to 80.\r\n");
+
+    alice.write_all(b"/set width=100\r\n").unwrap();
+    let data = read(&mut alice);
+    assert_eq!(text(&data), "/set width=100\r\nTerminal width is now set to 100.\r\n");
+
+    // A command which displays more than the terminal's settings is recorded.
+    alice.write_all(b"/display width,version\r\n").unwrap();
+    let data = read(&mut alice);
+    assert!(text(&data).starts_with("/display width,version\r\nTerminal width is currently set to 100.\r\n"), "{}", text(&data));
+    assert!(data.ends_with(ACK_REQUEST), "{}", text(&data));
+
+    // A message to yourself: the response to the line (the confirmation) comes first, and then the message arrives,
+    // like a message from anyone else.  Each is an entry of the session history.
+    alice.write_all(b"alice: note to self\r\n").unwrap();
+    let data = read(&mut alice);
+    let output = text(&data);
+    let confirmation = output.find("(message sent to Alice [testing].)\r\n").unwrap_or_else(|| panic!("{output}"));
+    let message = output.find(" >> Private message from Alice [testing]:").unwrap_or_else(|| panic!("{output}"));
+    assert!(output.starts_with("alice: note to self\r\n"), "{output}");
+    assert!(confirmation < message, "{output}");
+    assert!(output.contains(" - note to self\r\n"), "{output}");
+    assert_eq!(count(&data, ACK_REQUEST), 2, "{output}");
+
+    // A default sendlist which has nothing left in it is turned off, as "/send off" would turn it off: here the only
+    // discussion in it is one which Alice has quit.
+    let ack = text(ACK_REQUEST);
+    alice.write_all(b"/create Den lair\r\n/send den\r\n/quit den\r\n").unwrap();
+    let data = text(&read(&mut alice));
+    assert!(data.contains("You are now sending to Den.\r\n"), "{data}");
+    assert!(data.contains("You are no longer a member of discussion Den.\r\n"), "{data}");
+    alice.write_all(b"hello\r\n").unwrap();
+    let data = text(&read(&mut alice));
+    assert_eq!(data, format!("hello\r\n\x07\x07You are not a member of discussion Den.\r\n(message not sent)\r\n{ack}"));
+    alice.write_all(b"/send\r\n").unwrap();
+    let data = text(&read(&mut alice));
+    assert_eq!(data, format!("/send\r\nYou have no default sendlist.\r\n{ack}"));
+    alice.write_all(b"hello\r\n").unwrap();
+    let data = text(&read(&mut alice));
+    assert_eq!(data, format!("hello\r\n\x07\x07You have no default sendlist. (message not sent)\r\n{ack}"));
+
+    // The last explicit sendlist is turned off in the same way when nothing is left in it.
+    alice.write_all(b"/join den\r\nden: hello\r\n/quit den\r\n").unwrap();
+    read(&mut alice);
+    alice.write_all(b"\"\": again\r\n").unwrap(); // (An explicit sendlist which is empty means the last one.)
+    let data = text(&read(&mut alice));
+    assert!(data.contains("You are not a member of discussion Den.\r\n(message not sent)\r\n"), "{data}");
+    alice.write_all(b"\"\": again\r\n").unwrap();
+    let data = text(&read(&mut alice));
+    assert_eq!(data, format!("\"\": again\r\n\x07\x07You have no previous sendlist. (message not sent)\r\n{ack}"));
+
+    // Refusing the echo option turns echoing off.  The command which does so was echoed when it was typed, so the
+    // newline after it still is; the next line is not echoed at all.
+    alice.write_all(b"/set echo=off\r\n").unwrap();
+    let data = read(&mut alice);
+    assert_eq!(text(&data), "/set echo=off\r\nRemote echoing is now disabled.\r\n");
+    alice.write_all(b"/display echo\r\n").unwrap();
+    let data = read(&mut alice);
+    assert_eq!(text(&data), "Remote echoing is currently disabled.\r\n");
+
+    // Signing off closes the connection, after a last acknowledgement.
+    alice.write_all(b"/bye\r\n").unwrap();
+    let data = read(&mut alice);
+    assert!(!text(&data).contains("login: "), "{}", text(&data));
+    assert_eq!(alice.read(&mut [0; 16]).unwrap(), 0);
+}

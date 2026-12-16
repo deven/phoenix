@@ -61,23 +61,46 @@ impl OutputStream {
         }
     }
 
+    // Acknowledge all of the output sent.  (A connection which doesn't acknowledge output does this when the output
+    // has been written.)
+    pub fn acknowledge_all(&self) {
+        self.acknowledged.store(self.sent.load());
+    }
+
     // Review detached output.
     pub fn attach(&self, editor: Option<&Editor>) {
         self.acknowledged.store(0);
         self.sent.store(0);
-        if editor.is_some_and(|editor| editor.acknowledge()) {
-            while self.send_next(editor) {}
-        }
+        self.send(editor);
     }
 
-    // Enqueue output.
+    // Enqueue output.  (Output is sent as soon as it is queued; nothing waits for earlier output to be acknowledged.)
     pub fn enqueue(&self, editor: Option<&Editor>, out: Arc<Output>) {
         self.queue.lock().push_back(OutputStreamObject::new(out));
+        self.send(editor);
+    }
+
+    // Enqueue output which the editor already has: the response to an input line, which goes home to the editor with
+    // its terminal.
+    pub fn enqueue_sent(&self, out: Arc<Output>) {
+        self.queue.lock().push_back(OutputStreamObject::new(out));
+        self.sent.store(self.sent.load() + 1);
+    }
+
+    // Send all of the output which hasn't been sent.
+    pub fn send(&self, editor: Option<&Editor>) {
         let Some(editor) = editor else { return };
-        if editor.acknowledge() {
+        if editor.can_display() {
             while self.send_next(Some(editor)) {}
-        } else if editor.output_written() {
-            self.send_next(Some(editor));
+        } else {
+            // The editor can't display anything until its terminal comes home, so it keeps the output until then.
+            let sent = self.sent.load();
+            let unsent: Vec<Arc<Output>> = self.queue.lock().iter().skip(sent).filter_map(|node| node.output.clone()).collect();
+            let len = self.queue.lock().len();
+            for output in unsent {
+                editor.queue_output(output);
+            }
+            self.sent.store(len);
         }
     }
 
