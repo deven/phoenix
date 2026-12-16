@@ -31,30 +31,72 @@ use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 use tokio::time::sleep;
 
-// Telnet commands.
-pub const TELNET_SUBNEGOTIATION_END: char = '\u{f0}';
-pub const TELNET_NOP: char = '\u{f1}';
-pub const TELNET_DATA_MARK: char = '\u{f2}';
-pub const TELNET_BREAK: char = '\u{f3}';
-pub const TELNET_INTERRUPT_PROCESS: char = '\u{f4}';
-pub const TELNET_ABORT_OUTPUT: char = '\u{f5}';
-pub const TELNET_ARE_YOU_THERE: char = '\u{f6}';
-pub const TELNET_ERASE_CHARACTER: char = '\u{f7}';
-pub const TELNET_ERASE_LINE: char = '\u{f8}';
-pub const TELNET_GO_AHEAD: char = '\u{f9}';
-pub const TELNET_SUBNEGOTIATION_BEGIN: char = '\u{fa}';
-pub const TELNET_WILL: char = '\u{fb}';
-pub const TELNET_WONT: char = '\u{fc}';
-pub const TELNET_DO: char = '\u{fd}';
-pub const TELNET_DONT: char = '\u{fe}';
-pub const TELNET_IAC: char = '\u{ff}';
+// Define an enum of TELNET codes.  A code converts to a byte, and a byte to a code if it is one of those known here.
+macro_rules! telnet_codes {
+    (
+        $(#[$meta:meta])*
+        pub enum $name:ident {
+            $($variant:ident = $code:literal,)*
+        }
+    ) => {
+        $(#[$meta])*
+        #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+        #[repr(u8)]
+        pub enum $name {
+            $($variant = $code,)*
+        }
 
-// Telnet options.
-pub const TELNET_TRANSMIT_BINARY: char = '\x00';
-pub const TELNET_ECHO: char = '\x01';
-pub const TELNET_SUPPRESS_GO_AHEAD: char = '\x03';
-pub const TELNET_TIMING_MARK: char = '\x06';
-pub const TELNET_NAWS: char = '\x1f';
+        impl From<$name> for u8 {
+            fn from(code: $name) -> u8 {
+                code as u8
+            }
+        }
+
+        impl TryFrom<u8> for $name {
+            type Error = u8; // the byte, which is no code known here
+
+            fn try_from(byte: u8) -> Result<Self, u8> {
+                match byte {
+                    $($code => Ok($name::$variant),)*
+                    _ => Err(byte),
+                }
+            }
+        }
+    };
+}
+
+telnet_codes! {
+    // Telnet commands.
+    pub enum TelnetCommand {
+        SubnegotiationEnd = 240,
+        NOP = 241,
+        DataMark = 242,
+        Break = 243,
+        InterruptProcess = 244,
+        AbortOutput = 245,
+        AreYouThere = 246,
+        EraseCharacter = 247,
+        EraseLine = 248,
+        GoAhead = 249,
+        SubnegotiationBegin = 250,
+        Will = 251,
+        Wont = 252,
+        Do = 253,
+        Dont = 254,
+        IAC = 255,
+    }
+}
+
+telnet_codes! {
+    // Telnet options.
+    pub enum TelnetOption {
+        TransmitBinary = 0,
+        Echo = 1,
+        SuppressGoAhead = 3,
+        TimingMark = 6,
+        NAWS = 31,
+    }
+}
 
 // Telnet options are stored in a single byte each, with bit 0 representing WILL or WON'T state and bit 1 representing
 // DO or DON'T state.  The option is only enabled when both bits are set.
@@ -64,7 +106,6 @@ pub const TELNET_WILL_WONT: u8 = 1;
 pub const TELNET_DO_DONT: u8 = 2;
 pub const TELNET_ENABLED: u8 = TELNET_DO_DONT | TELNET_WILL_WONT;
 
-// Telnet input states.
 // Telnet input states.  (Data is anything which isn't part of a telnet command; it goes to the editor.)
 repr_u8_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -238,11 +279,12 @@ impl Telnet {
 
     // Queue an output character in a buffer, as it is sent.
     fn queue_char(output: &mut OutputBuffer, byte: char) {
+        const IAC: char = TelnetCommand::IAC as u8 as char;
         match byte {
-            TELNET_IAC => output.out(&[TELNET_IAC as u8, TELNET_IAC as u8]), // command escape: double it
-            RETURN => output.out(&[RETURN as u8, NULL as u8]),               // carriage return: send "\r\0"
-            NEWLINE => output.out(&[RETURN as u8, NEWLINE as u8]),           // newline: send "\r\n"
-            _ => output.out(&[byte as u8]),                                  // normal character: send it
+            IAC => output.out(&[IAC as u8, IAC as u8]),            // command escape: double it
+            RETURN => output.out(&[RETURN as u8, NULL as u8]),     // carriage return: send "\r\0"
+            NEWLINE => output.out(&[RETURN as u8, NEWLINE as u8]), // newline: send "\r\n"
+            _ => output.out(&[byte as u8]),                        // normal character: send it
         };
     }
 
@@ -281,10 +323,15 @@ impl Telnet {
     }
 
     // Queue command bytes. (together in one block)
-    pub fn command(&self, bytes: &[char]) {
-        let bytes: Vec<u8> = bytes.iter().map(|&byte| byte as u8).collect();
-        self.command_buffer().out(&bytes); // Queue command bytes.
+    pub fn command(&self, bytes: &[u8]) {
+        self.command_buffer().out(bytes); // Queue command bytes.
         self.write_select(); // Always write for command output.
+    }
+
+    // Send the command WILL, WON'T, DO or DON'T for an option.  (The option can be one which isn't known here, to refuse
+    // it.)
+    pub fn negotiate(&self, command: TelnetCommand, option: impl Into<u8>) {
+        self.command(&[TelnetCommand::IAC.into(), command.into(), option.into()]);
     }
 
     // queue command data
@@ -305,7 +352,7 @@ impl Telnet {
     pub fn timing_mark(&self) {
         if self.acknowledge() {
             self.increment_outstanding();
-            self.output_buffer().out(&[TELNET_IAC as u8, TELNET_DO as u8, TELNET_TIMING_MARK as u8]);
+            self.output_buffer().out(&[TelnetCommand::IAC as u8, TelnetCommand::Do as u8, TelnetOption::TimingMark as u8]);
             self.write_select();
         }
     }
@@ -402,73 +449,73 @@ impl Telnet {
 
     // Send IAC WILL ECHO option sequence.
     pub fn will_echo(&self) {
-        self.command(&[TELNET_IAC, TELNET_WILL, TELNET_ECHO]);
+        self.negotiate(TelnetCommand::Will, TelnetOption::Echo);
         self.0.echo.store(self.echo_option() | TELNET_WILL_WONT, Ordering::Relaxed);
     }
 
     // Send IAC WONT ECHO option sequence.
     pub fn wont_echo(&self) {
-        self.command(&[TELNET_IAC, TELNET_WONT, TELNET_ECHO]);
+        self.negotiate(TelnetCommand::Wont, TelnetOption::Echo);
         self.0.echo.store(self.echo_option() & !TELNET_WILL_WONT, Ordering::Relaxed);
     }
 
     // Send IAC WILL SUPPRESS-GO-AHEAD option sequence. (local)
     pub fn will_lsga(&self) {
-        self.command(&[TELNET_IAC, TELNET_WILL, TELNET_SUPPRESS_GO_AHEAD]);
+        self.negotiate(TelnetCommand::Will, TelnetOption::SuppressGoAhead);
         self.0.lsga.store(self.lsga() | TELNET_WILL_WONT, Ordering::Relaxed);
     }
 
     // Send IAC WONT SUPPRESS-GO-AHEAD option sequence. (local)
     pub fn wont_lsga(&self) {
-        self.command(&[TELNET_IAC, TELNET_WONT, TELNET_SUPPRESS_GO_AHEAD]);
+        self.negotiate(TelnetCommand::Wont, TelnetOption::SuppressGoAhead);
         self.0.lsga.store(self.lsga() & !TELNET_WILL_WONT, Ordering::Relaxed);
     }
 
     // Send IAC DO SUPPRESS-GO-AHEAD option sequence. (remote)
     pub fn do_rsga(&self) {
-        self.command(&[TELNET_IAC, TELNET_DO, TELNET_SUPPRESS_GO_AHEAD]);
+        self.negotiate(TelnetCommand::Do, TelnetOption::SuppressGoAhead);
         self.0.rsga.store(self.rsga() | TELNET_DO_DONT, Ordering::Relaxed);
     }
 
     // Send IAC DONT SUPPRESS-GO-AHEAD option sequence. (remote)
     pub fn dont_rsga(&self) {
-        self.command(&[TELNET_IAC, TELNET_DONT, TELNET_SUPPRESS_GO_AHEAD]);
+        self.negotiate(TelnetCommand::Dont, TelnetOption::SuppressGoAhead);
         self.0.rsga.store(self.rsga() & !TELNET_DO_DONT, Ordering::Relaxed);
     }
 
     // Send IAC WILL TRANSMIT-BINARY option sequence. (local)
     pub fn will_lbin(&self) {
-        self.command(&[TELNET_IAC, TELNET_WILL, TELNET_TRANSMIT_BINARY]);
+        self.negotiate(TelnetCommand::Will, TelnetOption::TransmitBinary);
         self.0.lbin.store(self.lbin() | TELNET_WILL_WONT, Ordering::Relaxed);
     }
 
     // Send IAC WONT TRANSMIT-BINARY option sequence. (local)
     pub fn wont_lbin(&self) {
-        self.command(&[TELNET_IAC, TELNET_WONT, TELNET_TRANSMIT_BINARY]);
+        self.negotiate(TelnetCommand::Wont, TelnetOption::TransmitBinary);
         self.0.lbin.store(self.lbin() & !TELNET_WILL_WONT, Ordering::Relaxed);
     }
 
     // Send IAC DO TRANSMIT-BINARY option sequence. (remote)
     pub fn do_rbin(&self) {
-        self.command(&[TELNET_IAC, TELNET_DO, TELNET_TRANSMIT_BINARY]);
+        self.negotiate(TelnetCommand::Do, TelnetOption::TransmitBinary);
         self.0.rbin.store(self.rbin() | TELNET_DO_DONT, Ordering::Relaxed);
     }
 
     // Send IAC DONT TRANSMIT-BINARY option sequence. (remote)
     pub fn dont_rbin(&self) {
-        self.command(&[TELNET_IAC, TELNET_DONT, TELNET_TRANSMIT_BINARY]);
+        self.negotiate(TelnetCommand::Dont, TelnetOption::TransmitBinary);
         self.0.rbin.store(self.rbin() & !TELNET_DO_DONT, Ordering::Relaxed);
     }
 
     // Send IAC DO NAWS option sequence.
     pub fn do_naws(&self) {
-        self.command(&[TELNET_IAC, TELNET_DO, TELNET_NAWS]);
+        self.negotiate(TelnetCommand::Do, TelnetOption::NAWS);
         self.0.naws.store(self.naws() | TELNET_DO_DONT, Ordering::Relaxed);
     }
 
     // Send IAC DONT NAWS option sequence.
     pub fn dont_naws(&self) {
-        self.command(&[TELNET_IAC, TELNET_DONT, TELNET_NAWS]);
+        self.negotiate(TelnetCommand::Dont, TelnetOption::NAWS);
         self.0.naws.store(self.naws() & !TELNET_DO_DONT, Ordering::Relaxed);
     }
 
@@ -698,8 +745,8 @@ impl Telnet {
     // Initiate TELNET protocol option negotiations.
     pub fn init_telnet_options(&self) {
         // Test TIMING-MARK option before sending initial option negotions.
-        self.command(&[TELNET_IAC, TELNET_DO, TELNET_TIMING_MARK]);
-        self.command(&[TELNET_IAC, TELNET_DO, TELNET_TIMING_MARK]);
+        self.negotiate(TelnetCommand::Do, TelnetOption::TimingMark);
+        self.negotiate(TelnetCommand::Do, TelnetOption::TimingMark);
         self.set_outstanding(2); // Two outstanding acknowledgements.
 
         // Start initial options negotiations, arming each option's one-shot callback.  NAWS is requested but gets no
@@ -851,43 +898,44 @@ impl Telnet {
                 return;
             }
 
-            let n = char::from(buf[from]);
+            let byte = buf[from];
+            let n = char::from(byte);
             from += 1;
             let state = self.state();
 
             match state {
-                TelnetState::IAC => match n {
-                    TELNET_ABORT_OUTPUT => {
+                TelnetState::IAC => match TelnetCommand::try_from(byte) {
+                    Ok(TelnetCommand::AbortOutput) => {
                         // Abort all output data.
                         self.output_buffer().reset();
                         self.set_state(TelnetState::Data);
                     }
-                    TELNET_ARE_YOU_THERE => {
+                    Ok(TelnetCommand::AreYouThere) => {
                         // Are we here?  Yes!  Queue confirmation to command queue, to be output as soon as possible.
                         self.command_str("\r\n[Yes]\r\n");
                         self.set_state(TelnetState::Data);
                     }
-                    TELNET_ERASE_CHARACTER => {
+                    Ok(TelnetCommand::EraseCharacter) => {
                         // Erase last input character.  (This takes its place in the input.)
                         self.flush_input();
                         self.editor().send(EditorMsg::EraseChar);
                         self.set_state(TelnetState::Data);
                     }
-                    TELNET_ERASE_LINE => {
+                    Ok(TelnetCommand::EraseLine) => {
                         // Erase current input line.  (This takes its place in the input.)
                         self.flush_input();
                         self.editor().send(EditorMsg::EraseLine);
                         self.set_state(TelnetState::Data);
                     }
                     // Option negotiation/subnegotiation.  Remember which type.
-                    TELNET_WILL => self.set_state(TelnetState::Will),
-                    TELNET_WONT => self.set_state(TelnetState::Wont),
-                    TELNET_DO => self.set_state(TelnetState::Do),
-                    TELNET_DONT => self.set_state(TelnetState::Dont),
-                    TELNET_SUBNEGOTIATION_BEGIN => self.set_state(TelnetState::SubnegotiationBegin),
-                    TELNET_IAC => {
+                    Ok(TelnetCommand::Will) => self.set_state(TelnetState::Will),
+                    Ok(TelnetCommand::Wont) => self.set_state(TelnetState::Wont),
+                    Ok(TelnetCommand::Do) => self.set_state(TelnetState::Do),
+                    Ok(TelnetCommand::Dont) => self.set_state(TelnetState::Dont),
+                    Ok(TelnetCommand::SubnegotiationBegin) => self.set_state(TelnetState::SubnegotiationBegin),
+                    Ok(TelnetCommand::IAC) => {
                         // Escaped (doubled) TelnetIAC is data.
-                        self.0.input.lock().push(TELNET_IAC as u8);
+                        self.0.input.lock().push(TelnetCommand::IAC as u8);
                         self.set_state(TelnetState::Data);
                     }
                     _ => {
@@ -897,14 +945,14 @@ impl Telnet {
                 },
                 TelnetState::Will | TelnetState::Wont => {
                     // Negotiate remote option.
-                    match n {
-                        TELNET_TRANSMIT_BINARY => {
+                    match TelnetOption::try_from(byte) {
+                        Ok(TelnetOption::TransmitBinary) => {
                             if state == TelnetState::Will {
                                 self.0.rbin.store(self.rbin() | TELNET_WILL_WONT, Ordering::Relaxed);
                                 if self.rbin() & TELNET_DO_DONT == 0 {
                                     // Turn on TRANSMIT-BINARY option.
                                     self.0.rbin.store(self.rbin() | TELNET_DO_DONT, Ordering::Relaxed);
-                                    self.command(&[TELNET_IAC, TELNET_DO, TELNET_TRANSMIT_BINARY]);
+                                    self.negotiate(TelnetCommand::Do, TelnetOption::TransmitBinary);
 
                                     // Me, too!
                                     if self.lbin() == 0 {
@@ -916,7 +964,7 @@ impl Telnet {
                                 if self.rbin() & TELNET_DO_DONT != 0 {
                                     // Turn off TRANSMIT-BINARY option.
                                     self.0.rbin.store(self.rbin() & !TELNET_DO_DONT, Ordering::Relaxed);
-                                    self.command(&[TELNET_IAC, TELNET_DONT, TELNET_TRANSMIT_BINARY]);
+                                    self.negotiate(TelnetCommand::Dont, TelnetOption::TransmitBinary);
                                 }
                             }
                             // Invoke this option's one-shot callback, if still armed.
@@ -924,13 +972,13 @@ impl Telnet {
                                 self.check_options(false);
                             }
                         }
-                        TELNET_SUPPRESS_GO_AHEAD => {
+                        Ok(TelnetOption::SuppressGoAhead) => {
                             if state == TelnetState::Will {
                                 self.0.rsga.store(self.rsga() | TELNET_WILL_WONT, Ordering::Relaxed);
                                 if self.rsga() & TELNET_DO_DONT == 0 {
                                     // Turn on SUPPRESS-GO-AHEAD option.
                                     self.0.rsga.store(self.rsga() | TELNET_DO_DONT, Ordering::Relaxed);
-                                    self.command(&[TELNET_IAC, TELNET_DO, TELNET_SUPPRESS_GO_AHEAD]);
+                                    self.negotiate(TelnetCommand::Do, TelnetOption::SuppressGoAhead);
 
                                     // Me, too!
                                     if self.lsga() == 0 {
@@ -942,7 +990,7 @@ impl Telnet {
                                 if self.rsga() & TELNET_DO_DONT != 0 {
                                     // Turn off SUPPRESS-GO-AHEAD option.
                                     self.0.rsga.store(self.rsga() & !TELNET_DO_DONT, Ordering::Relaxed);
-                                    self.command(&[TELNET_IAC, TELNET_DONT, TELNET_SUPPRESS_GO_AHEAD]);
+                                    self.negotiate(TelnetCommand::Dont, TelnetOption::SuppressGoAhead);
                                 }
                             }
                             // Invoke this option's one-shot callback, if still armed.
@@ -950,20 +998,20 @@ impl Telnet {
                                 self.check_options(false);
                             }
                         }
-                        TELNET_NAWS => {
+                        Ok(TelnetOption::NAWS) => {
                             if state == TelnetState::Will {
                                 self.0.naws.store(self.naws() | TELNET_WILL_WONT, Ordering::Relaxed);
                                 if self.naws() & TELNET_DO_DONT == 0 {
                                     // Turn on NAWS option.
                                     self.0.naws.store(self.naws() | TELNET_DO_DONT, Ordering::Relaxed);
-                                    self.command(&[TELNET_IAC, TELNET_DO, TELNET_NAWS]);
+                                    self.negotiate(TelnetCommand::Do, TelnetOption::NAWS);
                                 }
                             } else {
                                 self.0.naws.store(self.naws() & !TELNET_WILL_WONT, Ordering::Relaxed);
                                 if self.naws() & TELNET_DO_DONT != 0 {
                                     // Turn off NAWS option.
                                     self.0.naws.store(self.naws() & !TELNET_DO_DONT, Ordering::Relaxed);
-                                    self.command(&[TELNET_IAC, TELNET_DONT, TELNET_NAWS]);
+                                    self.negotiate(TelnetCommand::Dont, TelnetOption::NAWS);
                                 }
                             }
                             // Invoke this option's one-shot callback, if still armed.
@@ -971,7 +1019,7 @@ impl Telnet {
                                 self.check_options(false);
                             }
                         }
-                        TELNET_TIMING_MARK => {
+                        Ok(TelnetOption::TimingMark) => {
                             self.decrement_outstanding();
                             if self.acknowledge() {
                                 self.editor().send(EditorMsg::Delivered(1));
@@ -983,7 +1031,7 @@ impl Telnet {
                         _ => {
                             // Don't know this option, refuse it.
                             if state == TelnetState::Will {
-                                self.command(&[TELNET_IAC, TELNET_DONT, n]);
+                                self.negotiate(TelnetCommand::Dont, byte);
                             }
                         }
                     }
@@ -991,14 +1039,14 @@ impl Telnet {
                 }
                 TelnetState::Do | TelnetState::Dont => {
                     // Negotiate local option.
-                    match n {
-                        TELNET_TRANSMIT_BINARY => {
+                    match TelnetOption::try_from(byte) {
+                        Ok(TelnetOption::TransmitBinary) => {
                             if state == TelnetState::Do {
                                 self.0.lbin.store(self.lbin() | TELNET_DO_DONT, Ordering::Relaxed);
                                 if self.lbin() & TELNET_WILL_WONT == 0 {
                                     // Turn on TRANSMIT-BINARY option.
                                     self.0.lbin.store(self.lbin() | TELNET_WILL_WONT, Ordering::Relaxed);
-                                    self.command(&[TELNET_IAC, TELNET_WILL, TELNET_TRANSMIT_BINARY]);
+                                    self.negotiate(TelnetCommand::Will, TelnetOption::TransmitBinary);
 
                                     // You can too.
                                     if self.rbin() == 0 {
@@ -1010,7 +1058,7 @@ impl Telnet {
                                 if self.lbin() & TELNET_WILL_WONT != 0 {
                                     // Turn off TRANSMIT-BINARY option.
                                     self.0.lbin.store(self.lbin() & !TELNET_WILL_WONT, Ordering::Relaxed);
-                                    self.command(&[TELNET_IAC, TELNET_WONT, TELNET_TRANSMIT_BINARY]);
+                                    self.negotiate(TelnetCommand::Wont, TelnetOption::TransmitBinary);
                                 }
                             }
                             // Invoke this option's one-shot callback, if still armed.
@@ -1018,20 +1066,20 @@ impl Telnet {
                                 self.check_options(false);
                             }
                         }
-                        TELNET_ECHO => {
+                        Ok(TelnetOption::Echo) => {
                             if state == TelnetState::Do {
                                 self.0.echo.store(self.echo_option() | TELNET_DO_DONT, Ordering::Relaxed);
                                 if self.echo_option() & TELNET_WILL_WONT == 0 {
                                     // Turn on ECHO option.
                                     self.0.echo.store(self.echo_option() | TELNET_WILL_WONT, Ordering::Relaxed);
-                                    self.command(&[TELNET_IAC, TELNET_WILL, TELNET_ECHO]);
+                                    self.negotiate(TelnetCommand::Will, TelnetOption::Echo);
                                 }
                             } else {
                                 self.0.echo.store(self.echo_option() & !TELNET_DO_DONT, Ordering::Relaxed);
                                 if self.echo_option() & TELNET_WILL_WONT != 0 {
                                     // Turn off ECHO option.
                                     self.0.echo.store(self.echo_option() & !TELNET_WILL_WONT, Ordering::Relaxed);
-                                    self.command(&[TELNET_IAC, TELNET_WONT, TELNET_ECHO]);
+                                    self.negotiate(TelnetCommand::Wont, TelnetOption::Echo);
                                 }
                             }
                             // Invoke this option's one-shot callback, if still armed.
@@ -1039,13 +1087,13 @@ impl Telnet {
                                 self.check_options(false);
                             }
                         }
-                        TELNET_SUPPRESS_GO_AHEAD => {
+                        Ok(TelnetOption::SuppressGoAhead) => {
                             if state == TelnetState::Do {
                                 self.0.lsga.store(self.lsga() | TELNET_DO_DONT, Ordering::Relaxed);
                                 if self.lsga() & TELNET_WILL_WONT == 0 {
                                     // Turn on SUPPRESS-GO-AHEAD option.
                                     self.0.lsga.store(self.lsga() | TELNET_WILL_WONT, Ordering::Relaxed);
-                                    self.command(&[TELNET_IAC, TELNET_WILL, TELNET_SUPPRESS_GO_AHEAD]);
+                                    self.negotiate(TelnetCommand::Will, TelnetOption::SuppressGoAhead);
 
                                     // You can too.
                                     if self.rsga() == 0 {
@@ -1057,7 +1105,7 @@ impl Telnet {
                                 if self.lsga() & TELNET_WILL_WONT != 0 {
                                     // Turn off SUPPRESS-GO-AHEAD option.
                                     self.0.lsga.store(self.lsga() & !TELNET_WILL_WONT, Ordering::Relaxed);
-                                    self.command(&[TELNET_IAC, TELNET_WONT, TELNET_SUPPRESS_GO_AHEAD]);
+                                    self.negotiate(TelnetCommand::Wont, TelnetOption::SuppressGoAhead);
                                 }
                             }
                             // Invoke this option's one-shot callback, if still armed.
@@ -1068,7 +1116,7 @@ impl Telnet {
                         _ => {
                             // Don't know this option, refuse it.
                             if state == TelnetState::Do {
-                                self.command(&[TELNET_IAC, TELNET_WONT, n]);
+                                self.negotiate(TelnetCommand::Wont, byte);
                             }
                         }
                     }
@@ -1076,13 +1124,13 @@ impl Telnet {
                 }
                 TelnetState::SubnegotiationBegin | TelnetState::SubnegotiationEnd => {
                     // Process option subnegotiation sequence.
-                    if state == TelnetState::SubnegotiationBegin && n == TELNET_IAC {
+                    if state == TelnetState::SubnegotiationBegin && byte == TelnetCommand::IAC as u8 {
                         // Watch for IAC in subnegotiation sequence.
                         self.set_state(TelnetState::SubnegotiationEnd);
                         continue;
                     } else if state == TelnetState::SubnegotiationEnd {
                         // Received IAC during subnegotiation sequence, check for SE.
-                        if n == TELNET_SUBNEGOTIATION_END {
+                        if byte == TelnetCommand::SubnegotiationEnd as u8 {
                             // Subnegotiation sequence is complete.
                             match self.sb_state() {
                                 TelnetSubnegotiationState::NawsDone => {
@@ -1111,7 +1159,7 @@ impl Telnet {
                         }
 
                         // Allow doubled IAC to fall through as data, ignore others.
-                        if n != TELNET_IAC {
+                        if byte != TelnetCommand::IAC as u8 {
                             continue;
                         }
                     }
@@ -1120,8 +1168,8 @@ impl Telnet {
                     match self.sb_state() {
                         TelnetSubnegotiationState::Idle => {
                             // Get subnegotiation option.
-                            match n {
-                                TELNET_NAWS => {
+                            match TelnetOption::try_from(byte) {
+                                Ok(TelnetOption::NAWS) => {
                                     // NAWS subnegotiation started.
                                     self.set_sb_state(TelnetSubnegotiationState::NawsWidthHigh);
                                 }
@@ -1157,7 +1205,7 @@ impl Telnet {
                     }
                 }
                 TelnetState::Data => {
-                    if n == TELNET_IAC {
+                    if byte == TelnetCommand::IAC as u8 {
                         // Telnet commands can appear anywhere in the input, even in the middle of an editing sequence
                         // (such as an escape sequence or a compose sequence).  The editor keeps its own state, so the
                         // sequence resumes after the command.
@@ -1380,9 +1428,37 @@ impl Telnet {
 const fn assert_send_sync_static<T: Send + Sync + 'static>() {}
 const _: () = {
     assert_send_sync_static::<ConnectionMsg>();
+    assert_send_sync_static::<TelnetCommand>();
+    assert_send_sync_static::<TelnetOption>();
     assert_send_sync_static::<TelnetState>();
     assert_send_sync_static::<TelnetSubnegotiationState>();
     assert_send_sync_static::<Select>();
     assert_send_sync_static::<Telnet>();
     assert_send_sync_static::<TelnetInner>();
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // The codes are those of the protocol (RFC 854, 856, 857, 858, 860 and 1073).  All others are left as bytes.
+    #[test]
+    fn test_telnet_codes() {
+        let commands: Vec<u8> = (0..=255).filter(|&byte| TelnetCommand::try_from(byte).is_ok()).collect();
+        assert_eq!(commands, (240..=255).collect::<Vec<u8>>());
+        let options: Vec<u8> = (0..=255).filter(|&byte| TelnetOption::try_from(byte).is_ok()).collect();
+        assert_eq!(options, [0, 1, 3, 6, 31]);
+
+        assert_eq!(TelnetCommand::try_from(251), Ok(TelnetCommand::Will));
+        assert_eq!(TelnetCommand::try_from(252), Ok(TelnetCommand::Wont));
+        assert_eq!(TelnetCommand::try_from(253), Ok(TelnetCommand::Do));
+        assert_eq!(TelnetCommand::try_from(254), Ok(TelnetCommand::Dont));
+        assert_eq!(TelnetOption::try_from(24), Err(24));
+        for byte in commands {
+            assert_eq!(TelnetCommand::try_from(byte).map(u8::from), Ok(byte));
+        }
+        for byte in options {
+            assert_eq!(TelnetOption::try_from(byte).map(u8::from), Ok(byte));
+        }
+    }
+}
