@@ -47,18 +47,18 @@ pub fn parse_sendlist(args: &str, slist: &mut String) {
 pub struct Sendlist {
     pub errors: String,
     pub typed: String,
-    pub sessions: Vec<Arc<Session>>,
+    pub sessions: Vec<Session>,
     pub discussions: Vec<Arc<Discussion>>,
 }
 
 impl Sendlist {
-    pub fn new(session: &Arc<Session>, sendlist: &str, multi: bool, do_sessions: bool, do_discussions: bool) -> Self {
+    pub fn new(session: &Session, sendlist: &str, multi: bool, do_sessions: bool, do_discussions: bool) -> Self {
         let mut this = Sendlist::default();
         this.set(session, sendlist, multi, do_sessions, do_discussions);
         this
     }
 
-    pub fn set(&mut self, sender: &Arc<Session>, sendlist: &str, multi: bool, do_sessions: bool, do_discussions: bool) -> &mut Self {
+    pub fn set(&mut self, sender: &Session, sendlist: &str, multi: bool, do_sessions: bool, do_discussions: bool) -> &mut Self {
         let mut nonmatches: Vec<String> = Vec::new();
 
         if self.typed == sendlist {
@@ -164,12 +164,12 @@ impl Sendlist {
     // no longer a member of, since the sendlist was created, which are
     // described in "departed", or None if there are none.  (The sendlist itself
     // is not modified, since it may be shared with queued messages.)
-    pub fn without_departed(&self, sender: &Arc<Session>, departed: &mut String) -> Option<Sendlist> {
+    pub fn without_departed(&self, sender: &Session, departed: &mut String) -> Option<Sendlist> {
         let mut copy = Sendlist { errors: self.errors.clone(), typed: self.typed.clone(), ..Sendlist::default() };
         let mut changed = false;
 
         for session in &self.sessions {
-            if session.signed_on.load() {
+            if session.signed_on() {
                 copy.sessions.push(session.clone());
             } else {
                 let name = session.name();
@@ -195,7 +195,7 @@ impl Sendlist {
     }
 
     // Enqueues message to sendlist, returns count of recipients.
-    pub fn expand(&self, who: &mut Vec<Arc<Session>>, sender: Option<&Arc<Session>>) -> usize {
+    pub fn expand(&self, who: &mut Vec<Session>, sender: Option<&Session>) -> usize {
         who.clear();
 
         for session in &self.sessions {

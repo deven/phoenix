@@ -94,7 +94,7 @@ pub struct Telnet {
     pub height: AtomicCell<i32>,                            // current screen height
     pub naws_width: AtomicCell<i32>,                        // NAWS negotiated screen width
     pub naws_height: AtomicCell<i32>,                       // NAWS negotiated screen height
-    pub session: Mutex<Option<Arc<Session>>>,               // link to session object
+    pub session: Mutex<Option<Session>>,                    // link to session object
     pub login_timeout: Mutex<Option<AbortHandle>>,          // login timeout task
     pub close_timeout: Mutex<Option<AbortHandle>>,          // close timeout task
     pub data: Mutex<Vec<char>>,                             // input data (allocated block)
@@ -261,7 +261,7 @@ impl Telnet {
         match output_type {
             OutputType::PublicMessage => {
                 // Print message header.
-                if session.signal_public.load() {
+                if session.signal_public() {
                     self.output_char(Bell);
                 }
                 let from_name = &from.name;
@@ -304,21 +304,21 @@ impl Telnet {
                         reply_sendlist.insert(0, Quote);
                         reply_sendlist.push(Quote);
                     }
-                    *session.reply_sendlist.lock() = reply_sendlist;
+                    session.set_reply_sendlist(reply_sendlist);
 
-                    if session.signal_private.load() {
+                    if session.signal_private() {
                         self.output_char(Bell);
                     }
                     if to.sessions.contains(&session) {
                         self.output("\n >> Private message from ");
                     } else {
-                        if !session.signal_private.load() && session.signal_public.load() {
+                        if !session.signal_private() && session.signal_public() {
                             self.output_char(Bell);
                         }
                         self.output("\n >> From ");
                     }
                 } else {
-                    if session.signal_public.load() {
+                    if session.signal_public() {
                         self.output_char(Bell);
                     }
                     self.output("\n -> From ");
@@ -616,13 +616,13 @@ impl Telnet {
     }
 
     // Get the session linked to this connection, if any.
-    pub fn session(&self) -> Option<Arc<Session>> {
+    pub fn session(&self) -> Option<Session> {
         self.session.lock().clone()
     }
 
     // Get the ID of the session attached to this connection, if any.
     pub fn session_id(&self) -> Option<usize> {
-        self.session().map(|session| session.id)
+        self.session().map(|session| session.id())
     }
 
     // Print and set new prompt.
@@ -1089,7 +1089,7 @@ impl Telnet {
         if self.at_start()
             && let Some(session) = self.session()
         {
-            let last_explicit = session.last_explicit.lock().clone();
+            let last_explicit = session.last_explicit();
             self.insert_string(&last_explicit);
         }
         self.insert_char(Semicolon);
@@ -1100,7 +1100,7 @@ impl Telnet {
         if self.at_start()
             && let Some(session) = self.session()
         {
-            let reply_sendlist = session.reply_sendlist.lock().clone();
+            let reply_sendlist = session.reply_sendlist();
             self.insert_string(&reply_sendlist);
         }
         self.insert_char(Colon);

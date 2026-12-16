@@ -597,7 +597,7 @@ impl DepermitNotify {
             is_explicit: flag,
             public: d.public.load(),
             removed: who.map(|who| who.name_obj()),
-            removed_session: who.map(|who| who.id),
+            removed_session: who.map(|who| who.id()),
         })
     }
 }
@@ -657,7 +657,7 @@ impl AppointNotify {
             discussion: d.clone(),
             appointer: s1.name_obj(),
             appointee: s2.name_obj(),
-            appointee_session: s2.id,
+            appointee_session: s2.id(),
         })
     }
 }
@@ -700,7 +700,7 @@ impl UnappointNotify {
             discussion: d.clone(),
             unappointer: s1.name_obj(),
             unappointee: s2.name_obj(),
-            unappointee_session: s2.id,
+            unappointee_session: s2.id(),
         })
     }
 }

@@ -28,7 +28,7 @@ pub struct Discussion {
     pub public: AtomicCell<bool>,
     pub destroyed: AtomicCell<bool>, // Has discussion been destroyed?
     pub creator: Option<Arc<Name>>,
-    pub members: Mutex<Vec<Arc<Session>>>,
+    pub members: Mutex<Vec<Session>>,
     pub moderators: Mutex<Vec<Arc<Name>>>,
     pub allowed: Mutex<Vec<Arc<Name>>>,
     pub denied: Mutex<Vec<Arc<Name>>>,
@@ -45,7 +45,7 @@ impl PartialEq for Discussion {
 }
 
 impl Discussion {
-    pub fn new(s: Option<&Arc<Session>>, name: &str, title: &str, ispublic: bool) -> Arc<Self> {
+    pub fn new(s: Option<&Session>, name: &str, title: &str, ispublic: bool) -> Arc<Self> {
         let discussion = Discussion {
             name: name.to_string(),
             title: title.to_string(),
@@ -68,7 +68,7 @@ impl Discussion {
     }
 
     // Get a copy of the set of members.
-    pub fn members(&self) -> Vec<Arc<Session>> {
+    pub fn members(&self) -> Vec<Session> {
         self.members.lock().clone()
     }
 
@@ -101,7 +101,7 @@ impl Discussion {
         true
     }
 
-    pub fn enqueue_others(&self, out: Arc<dyn OutputObj>, sender: &Arc<Session>) {
+    pub fn enqueue_others(&self, out: Arc<dyn OutputObj>, sender: &Session) {
         for session in self.members() {
             if session != *sender {
                 session.enqueue(out.clone());
@@ -109,7 +109,7 @@ impl Discussion {
         }
     }
 
-    pub fn destroy(self: &Arc<Self>, session: &Arc<Session>) {
+    pub fn destroy(self: &Arc<Self>, session: &Session) {
         let disc = &self.name;
 
         if self.is_creator(session) || self.is_moderator(session).is_some() {
@@ -122,7 +122,7 @@ impl Discussion {
         }
     }
 
-    pub fn join(self: &Arc<Self>, session: &Arc<Session>) {
+    pub fn join(self: &Arc<Self>, session: &Session) {
         let disc = &self.name;
 
         if self.members.lock().contains(session) {
@@ -136,12 +136,12 @@ impl Discussion {
         }
     }
 
-    pub fn quit(self: &Arc<Self>, session: &Arc<Session>) {
+    pub fn quit(self: &Arc<Self>, session: &Session) {
         let disc = &self.name;
 
         if self.members.lock().contains(session) {
             self.members.lock().retain(|member| member != session);
-            if session.signed_on.load() {
+            if session.signed_on() {
                 self.enqueue_others(QuitNotify::new(self, session, 0), session);
                 session.output(&format!("You are no longer a member of discussion {disc}.\n"));
             }
@@ -150,7 +150,7 @@ impl Discussion {
         }
     }
 
-    pub fn permit(self: &Arc<Self>, session: &Arc<Session>, args: &str) {
+    pub fn permit(self: &Arc<Self>, session: &Session, args: &str) {
         let disc = &self.name;
 
         if self.is_creator(session) || self.is_moderator(session).is_some() {
@@ -215,14 +215,14 @@ impl Discussion {
 
     // Remove a depermitted member, notifying the members (including the removed
     // member).
-    fn remove_member(self: &Arc<Self>, session: &Arc<Session>, s: &Arc<Session>) {
+    fn remove_member(self: &Arc<Self>, session: &Session, s: &Session) {
         self.enqueue_others(DepermitNotify::new(self, session, false, Some(s), 0), session);
         self.members.lock().retain(|member| member != s);
         let (name, disc) = (s.name(), &self.name);
         session.output(&format!("You have depermitted and removed {name} from discussion {disc}.\n"));
     }
 
-    pub fn depermit(self: &Arc<Self>, session: &Arc<Session>, args: &str) {
+    pub fn depermit(self: &Arc<Self>, session: &Session, args: &str) {
         let disc = &self.name;
 
         if self.is_creator(session) || self.is_moderator(session).is_some() {
@@ -307,10 +307,10 @@ impl Discussion {
         }
     }
 
-    pub fn appoint(self: &Arc<Self>, session: &Arc<Session>, args: &str) {
+    pub fn appoint(self: &Arc<Self>, session: &Session, args: &str) {
         let disc = &self.name;
 
-        if self.is_creator(session) || self.is_moderator(session).is_some() || session.privilege.load() >= 50 {
+        if self.is_creator(session) || self.is_moderator(session).is_some() || session.priv_level() >= 50 {
             // Parse names the same way as /send, and process each name.
             let mut names = String::new();
             let mut count = 0;
@@ -348,7 +348,7 @@ impl Discussion {
         }
     }
 
-    pub fn unappoint(self: &Arc<Self>, session: &Arc<Session>, args: &str) {
+    pub fn unappoint(self: &Arc<Self>, session: &Session, args: &str) {
         let disc = &self.name;
 
         if self.is_creator(session) || self.is_moderator(session).is_some() {

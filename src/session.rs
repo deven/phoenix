@@ -25,7 +25,7 @@ use crate::telnet::{TELNET_ENABLED, Telnet};
 use crate::timestamp::Timestamp;
 use crate::user::{User, verify_password};
 use crossbeam_utils::atomic::AtomicCell;
-use parking_lot::Mutex;
+use parking_lot::{Mutex, MutexGuard};
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, LazyLock};
 
@@ -52,10 +52,10 @@ pub enum LoginState {
 
 // Session and/or discussion found to match a sendlist string, each with the
 // set of sessions or discussions which matched it.
-pub type Sendable = (Option<Arc<Session>>, Vec<Arc<Session>>, Option<Arc<Discussion>>, Vec<Arc<Discussion>>);
+pub type Sendable = (Option<Session>, Vec<Session>, Option<Arc<Discussion>>, Vec<Arc<Discussion>>);
 
-static INITS: Mutex<Vec<Arc<Session>>> = Mutex::new(Vec::new()); // List of sessions initializing.
-static SESSIONS: Mutex<Vec<Arc<Session>>> = Mutex::new(Vec::new()); // List of signed-on sessions.
+static INITS: Mutex<Vec<Session>> = Mutex::new(Vec::new()); // List of sessions initializing.
+static SESSIONS: Mutex<Vec<Session>> = Mutex::new(Vec::new()); // List of signed-on sessions.
 static DISCUSSIONS: Mutex<Vec<Arc<Discussion>>> = Mutex::new(Vec::new()); // List of active discussions.
 
 // default session-level system variables
@@ -63,15 +63,19 @@ pub static DEFAULTS: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(||
 
 static SESSION_COUNTER: AtomicCell<usize> = AtomicCell::new(1); // Next session ID.
 
+// Session handle.  (This is cheap to clone; all clones refer to the same session.)
+#[derive(Clone, Debug)]
+pub struct Session(pub Arc<SessionInner>);
+
 // Data about a particular session.
 #[derive(Debug)]
-pub struct Session {
+pub struct SessionInner {
     pub id: usize,                                      // session ID, unique while the server runs
     pub user: Mutex<Option<Arc<User>>>,                 // user this session belongs to
     pub telnet: Mutex<Option<Arc<Telnet>>>,             // telnet connection for this session
     pub login_state: AtomicCell<LoginState>,            // login state, for input processor
     pub lines: Mutex<VecDeque<String>>,                 // unprocessed input lines
-    pub output: Mutex<OutputBuffer>,                    // temporary output buffer
+    pub output_buffer: Mutex<OutputBuffer>,             // temporary output buffer
     pub pending: OutputStream,                          // pending output stream
     pub user_vars: Mutex<HashMap<String, String>>,      // session-level user variables
     pub sys_vars: Mutex<HashMap<String, String>>,       // session-level system variables
@@ -83,7 +87,7 @@ pub struct Session {
     pub signed_on: AtomicCell<bool>,                    // Session signed on?
     pub closing: AtomicCell<bool>,                      // Session closing?
     pub attempts: AtomicCell<i32>,                      // login attempts
-    pub privilege: AtomicCell<i32>,                     // current privilege level
+    pub priv_level: AtomicCell<i32>,                    // current privilege level
     pub name: Mutex<String>,                            // current user name (pseudo)
     pub blurb: Mutex<String>,                           // current user blurb
     pub name_obj: Mutex<Option<Arc<Name>>>,             // current name object
@@ -98,7 +102,7 @@ pub struct Session {
 // Sessions are compared by identity.
 impl PartialEq for Session {
     fn eq(&self, other: &Self) -> bool {
-        std::ptr::eq(self, other)
+        Arc::ptr_eq(&self.0, &other.0)
     }
 }
 
@@ -106,17 +110,17 @@ impl Session {
     pub const MAX_LOGIN_ATTEMPTS: i32 = 3; // maximum login attempts allowed
 
     // constructor
-    pub fn new(t: &Arc<Telnet>) -> Arc<Self> {
+    pub fn new(t: &Arc<Telnet>) -> Self {
         if DEFAULTS.lock().is_empty() {
             Self::init_defaults(); // Initialize defaults if not done.
         }
-        let session = Arc::new(Session {
+        let session = Session(Arc::new(SessionInner {
             id: SESSION_COUNTER.fetch_add(1), // Assign unique session ID.
             user: Mutex::new(None),
             telnet: Mutex::new(Some(t.clone())),                // Save Telnet pointer.
             login_state: AtomicCell::new(LoginState::PreLogin), // No input function.
             lines: Mutex::new(VecDeque::new()),                 // No pending input lines.
-            output: Mutex::new(OutputBuffer::new()),
+            output_buffer: Mutex::new(OutputBuffer::new()),
             pending: OutputStream::new(),
             user_vars: Mutex::new(HashMap::new()),
             sys_vars: Mutex::new(HashMap::new()),
@@ -127,8 +131,8 @@ impl Session {
             signal_private: AtomicCell::new(true),  // Default private signal on.
             signed_on: AtomicCell::new(false),      // Not signed on yet.
             closing: AtomicCell::new(false),
-            attempts: AtomicCell::new(0),  // No login attempts yet.
-            privilege: AtomicCell::new(0), // No privileges yet.
+            attempts: AtomicCell::new(0),   // No login attempts yet.
+            priv_level: AtomicCell::new(0), // No privileges yet.
             name: Mutex::new(String::new()),
             blurb: Mutex::new(String::new()),
             name_obj: Mutex::new(None),
@@ -139,7 +143,7 @@ impl Session {
             reply_sendlist: Mutex::new(String::new()),
             // Set default /oops text.
             oops_text: Mutex::new(String::from("Oops!  Sorry, that last message was intended for someone else...")),
-        });
+        }));
         INITS.lock().push(session.clone()); // Add session to initializing list.
         session
     }
@@ -150,12 +154,12 @@ impl Session {
     }
 
     // Get a copy of the list of sessions initializing.
-    pub fn inits() -> Vec<Arc<Session>> {
+    pub fn inits() -> Vec<Session> {
         INITS.lock().clone()
     }
 
     // Get a copy of the list of signed-on sessions.
-    pub fn sessions() -> Vec<Arc<Session>> {
+    pub fn sessions() -> Vec<Session> {
         SESSIONS.lock().clone()
     }
 
@@ -164,9 +168,223 @@ impl Session {
         DISCUSSIONS.lock().clone()
     }
 
+    pub fn id(&self) -> usize {
+        self.0.id
+    }
+
     // Get the user this session belongs to, if any.
     pub fn user(&self) -> Option<Arc<User>> {
-        self.user.lock().clone()
+        self.0.user.lock().clone()
+    }
+
+    pub fn set_user(&self, value: Option<Arc<User>>) {
+        *self.0.user.lock() = value;
+    }
+
+    // Get the telnet connection for this session, if attached.
+    pub fn telnet(&self) -> Option<Arc<Telnet>> {
+        self.0.telnet.lock().clone()
+    }
+
+    pub fn set_telnet(&self, value: Option<Arc<Telnet>>) {
+        *self.0.telnet.lock() = value;
+    }
+
+    pub fn login_state(&self) -> LoginState {
+        self.0.login_state.load()
+    }
+
+    pub fn set_login_state(&self, value: LoginState) {
+        self.0.login_state.store(value);
+    }
+
+    // Get the unprocessed input lines.
+    pub fn lines(&self) -> MutexGuard<'_, VecDeque<String>> {
+        self.0.lines.lock()
+    }
+
+    // Get the temporary output buffer.
+    pub fn output_buffer(&self) -> MutexGuard<'_, OutputBuffer> {
+        self.0.output_buffer.lock()
+    }
+
+    pub fn get_user_var(&self, key: impl AsRef<str>) -> Option<String> {
+        self.0.user_vars.lock().get(key.as_ref()).cloned()
+    }
+
+    pub fn set_user_var(&self, key: impl Into<String>, value: impl Into<String>) {
+        self.0.user_vars.lock().insert(key.into(), value.into());
+    }
+
+    pub fn remove_user_var(&self, key: impl AsRef<str>) -> Option<String> {
+        self.0.user_vars.lock().remove(key.as_ref())
+    }
+
+    pub fn clear_user_vars(&self) {
+        self.0.user_vars.lock().clear();
+    }
+
+    pub fn get_sys_var(&self, key: impl AsRef<str>) -> Option<String> {
+        self.0.sys_vars.lock().get(key.as_ref()).cloned()
+    }
+
+    pub fn set_sys_var(&self, key: impl Into<String>, value: impl Into<String>) {
+        self.0.sys_vars.lock().insert(key.into(), value.into());
+    }
+
+    pub fn remove_sys_var(&self, key: impl AsRef<str>) -> Option<String> {
+        self.0.sys_vars.lock().remove(key.as_ref())
+    }
+
+    pub fn clear_sys_vars(&self) {
+        self.0.sys_vars.lock().clear();
+    }
+
+    pub fn login_time(&self) -> Timestamp {
+        self.0.login_time.load()
+    }
+
+    pub fn set_login_time(&self, value: Timestamp) {
+        self.0.login_time.store(value);
+    }
+
+    pub fn idle_since(&self) -> Timestamp {
+        self.0.idle_since.load()
+    }
+
+    pub fn set_idle_since(&self, value: Timestamp) {
+        self.0.idle_since.store(value);
+    }
+
+    pub fn away(&self) -> AwayState {
+        self.0.away.load()
+    }
+
+    pub fn set_away(&self, value: AwayState) {
+        self.0.away.store(value);
+    }
+
+    pub fn signal_public(&self) -> bool {
+        self.0.signal_public.load()
+    }
+
+    pub fn set_signal_public(&self, value: bool) {
+        self.0.signal_public.store(value);
+    }
+
+    pub fn signal_private(&self) -> bool {
+        self.0.signal_private.load()
+    }
+
+    pub fn set_signal_private(&self, value: bool) {
+        self.0.signal_private.store(value);
+    }
+
+    pub fn signed_on(&self) -> bool {
+        self.0.signed_on.load()
+    }
+
+    pub fn set_signed_on(&self, value: bool) {
+        self.0.signed_on.store(value);
+    }
+
+    pub fn closing(&self) -> bool {
+        self.0.closing.load()
+    }
+
+    pub fn set_closing(&self, value: bool) {
+        self.0.closing.store(value);
+    }
+
+    pub fn attempts(&self) -> i32 {
+        self.0.attempts.load()
+    }
+
+    pub fn set_attempts(&self, value: i32) {
+        self.0.attempts.store(value);
+    }
+
+    pub fn increment_attempts(&self) -> i32 {
+        self.0.attempts.fetch_add(1) + 1
+    }
+
+    pub fn priv_level(&self) -> i32 {
+        self.0.priv_level.load()
+    }
+
+    pub fn set_priv_level(&self, value: i32) {
+        self.0.priv_level.store(value);
+    }
+
+    // Get the current user name. (pseudo)
+    pub fn name(&self) -> String {
+        self.0.name.lock().clone()
+    }
+
+    pub fn set_name(&self, value: impl Into<String>) {
+        *self.0.name.lock() = value.into();
+    }
+
+    // Get the current user blurb.
+    pub fn blurb(&self) -> String {
+        self.0.blurb.lock().clone()
+    }
+
+    // Get the current name object.  (Only valid once the blurb has been set.)
+    pub fn name_obj(&self) -> Arc<Name> {
+        self.0.name_obj.lock().clone().expect("session has no name object")
+    }
+
+    pub fn set_name_obj(&self, value: Arc<Name>) {
+        *self.0.name_obj.lock() = Some(value);
+    }
+
+    pub fn last_message(&self) -> Option<Arc<Message>> {
+        self.0.last_message.lock().clone()
+    }
+
+    pub fn set_last_message(&self, value: Option<Arc<Message>>) {
+        *self.0.last_message.lock() = value;
+    }
+
+    pub fn default_sendlist(&self) -> Option<Arc<Sendlist>> {
+        self.0.default_sendlist.lock().clone()
+    }
+
+    pub fn set_default_sendlist(&self, value: Option<Arc<Sendlist>>) {
+        *self.0.default_sendlist.lock() = value;
+    }
+
+    pub fn last_sendlist(&self) -> Option<Arc<Sendlist>> {
+        self.0.last_sendlist.lock().clone()
+    }
+
+    pub fn set_last_sendlist(&self, value: Option<Arc<Sendlist>>) {
+        *self.0.last_sendlist.lock() = value;
+    }
+
+    pub fn last_explicit(&self) -> String {
+        self.0.last_explicit.lock().clone()
+    }
+
+    pub fn set_last_explicit(&self, value: impl Into<String>) {
+        *self.0.last_explicit.lock() = value.into();
+    }
+
+    pub fn reply_sendlist(&self) -> String {
+        self.0.reply_sendlist.lock().clone()
+    }
+
+    pub fn set_reply_sendlist(&self, sendlist: impl Into<String>) {
+        *self.0.reply_sendlist.lock() = sendlist.into();
+    }
+
+    pub fn oops_text(&self) -> String {
+        self.0.oops_text.lock().clone()
+    }
+
+    pub fn set_oops_text(&self, value: impl Into<String>) {
+        *self.0.oops_text.lock() = value.into();
     }
 
     // Get the account name of the user this session belongs to.
@@ -181,21 +399,6 @@ impl Session {
         format!("{name} ({user_name})")
     }
 
-    // Get the telnet connection for this session, if attached.
-    pub fn telnet(&self) -> Option<Arc<Telnet>> {
-        self.telnet.lock().clone()
-    }
-
-    // Get the current user name. (pseudo)
-    pub fn name(&self) -> String {
-        self.name.lock().clone()
-    }
-
-    // Get the current user blurb.
-    pub fn blurb(&self) -> String {
-        self.blurb.lock().clone()
-    }
-
     // Get the current user name with the blurb.
     pub fn name_blurb(&self) -> String {
         let name = self.name();
@@ -203,21 +406,16 @@ impl Session {
         name + &blurb
     }
 
-    // Get the current name object.  (Only valid once the blurb has been set.)
-    pub fn name_obj(&self) -> Arc<Name> {
-        self.name_obj.lock().clone().expect("session has no name object")
-    }
-
     // Close a detached session if its user has been removed from the password
     // file, since it could never be reattached.  (This is done after the current
     // event has been handled.  Check again, in case the user was restored in the
     // meantime.)
-    pub fn removed_user_event(self: &Arc<Self>) {
+    pub fn removed_user_event(&self) {
         let Ok(runtime) = tokio::runtime::Handle::try_current() else { return };
         let session = self.clone();
         runtime.spawn(async move {
             let _server = SERVER.lock();
-            if session.signed_on.load() && session.telnet().is_none() && session.user().is_some_and(|user| user.removed()) {
+            if session.signed_on() && session.telnet().is_none() && session.user().is_some_and(|user| user.removed()) {
                 let who = session.name_user();
                 log!("Closing detached session {who}; account removed.");
                 session.close(true);
@@ -227,14 +425,14 @@ impl Session {
     }
 
     // Close session.
-    pub fn close(self: &Arc<Self>, drain: bool) {
+    pub fn close(&self, drain: bool) {
         INITS.lock().retain(|session| session != self);
         SESSIONS.lock().retain(|session| session != self);
 
-        if self.signed_on.load() {
+        if self.signed_on() {
             self.notify_exit(); // Notify and log exit if signed on.
         }
-        self.signed_on.store(false);
+        self.set_signed_on(false);
 
         // Quit all discussions. (silently)
         for d in Self::discussions() {
@@ -244,28 +442,28 @@ impl Session {
         }
 
         // Close connection if attached.
-        let telnet = self.telnet.lock().take();
+        let telnet = self.0.telnet.lock().take();
         if let Some(t) = telnet {
             t.close(drain);
         }
 
         // Disassociate from user.
-        let user = self.user.lock().take();
+        let user = self.0.user.lock().take();
         if let Some(user) = user {
             user.sessions.lock().retain(|session| session != self);
         }
 
         // Release saved messages, sendlists and pending output, which could
         // refer to other sessions (and to this one), forming reference cycles.
-        *self.last_message.lock() = None;
-        *self.default_sendlist.lock() = None;
-        *self.last_sendlist.lock() = None;
-        self.pending.reset();
+        self.set_last_message(None);
+        self.set_default_sendlist(None);
+        self.set_last_sendlist(None);
+        self.0.pending.reset();
     }
 
     // Transfer session to telnet connection.
-    pub fn transfer(self: &Arc<Self>, t: &Arc<Telnet>) {
-        let Some(old) = self.telnet.lock().replace(t.clone()) else { return };
+    pub fn transfer(&self, t: &Arc<Telnet>) {
+        let Some(old) = self.0.telnet.lock().replace(t.clone()) else { return };
         *t.session.lock() = Some(self.clone());
         *old.session.lock() = None;
         t.login_sequence_finished();
@@ -276,28 +474,28 @@ impl Session {
         old.output("*** This session has been transferred to a new connection. ***\n");
         old.close(true);
         self.enqueue_others(TransferNotify::new(self.name_obj(), 0));
-        self.pending.attach(Some(t.as_ref()));
+        self.0.pending.attach(Some(t.as_ref()));
         self.output("*** End of reviewed output. ***\n");
         self.enqueue_output();
     }
 
     // Attach session to telnet connection.
-    pub fn attach(self: &Arc<Self>, t: &Arc<Telnet>) {
-        *self.telnet.lock() = Some(t.clone());
+    pub fn attach(&self, t: &Arc<Telnet>) {
+        self.set_telnet(Some(t.clone()));
         *t.session.lock() = Some(self.clone());
         t.login_sequence_finished();
         let who = self.name_user();
         let fd = t.fd.load();
         log!("Attach: {who} on fd {fd}.");
         self.enqueue_others(AttachNotify::new(self.name_obj(), 0));
-        self.pending.attach(Some(t.as_ref()));
+        self.0.pending.attach(Some(t.as_ref()));
         self.output("*** End of reviewed output. ***\n");
         self.enqueue_output();
     }
 
     // Detach session from specified telnet connection.
-    pub fn detach(self: &Arc<Self>, t: &Telnet, intentional: bool) {
-        if self.signed_on.load() && self.privilege.load() > 0 {
+    pub fn detach(&self, t: &Telnet, intentional: bool) {
+        if self.signed_on() && self.priv_level() > 0 {
             if self.telnet().is_some_and(|telnet| std::ptr::eq(Arc::as_ptr(&telnet), t)) && self.user().is_some_and(|user| user.removed()) {
                 // The session could never be reattached, so close it instead.
                 self.close(true);
@@ -310,7 +508,7 @@ impl Session {
                     log!("Detach: {who} on fd {fd}. (accidental)");
                 }
                 self.enqueue_others(DetachNotify::new(self.name_obj(), intentional, 0));
-                *self.telnet.lock() = None;
+                self.set_telnet(None);
             }
         } else {
             self.close(true);
@@ -318,13 +516,13 @@ impl Session {
     }
 
     // Initialize login sequence, starting with the login prompt.
-    pub fn init_login_sequence(self: &Arc<Self>) {
-        self.set_login_state(LoginState::AwaitingLogin, Some("login: "));
+    pub fn init_login_sequence(&self) {
+        self.switch_login_state(LoginState::AwaitingLogin, Some("login: "));
     }
 
     // Set login state and prompt.
-    pub fn set_login_state(self: &Arc<Self>, state: LoginState, prompt: Option<&str>) {
-        self.login_state.store(state);
+    pub fn switch_login_state(&self, state: LoginState, prompt: Option<&str>) {
+        self.set_login_state(state);
 
         if let Some(prompt) = prompt
             && let Some(telnet) = self.telnet()
@@ -338,22 +536,22 @@ impl Session {
 
     // Process lines as long as we still have a state which takes input and
     // the session is still connected.
-    pub fn process_pending_lines(self: &Arc<Self>) {
-        while self.login_state.load() != LoginState::PreLogin && self.telnet().is_some() {
-            let Some(line) = self.lines.lock().pop_front() else { break };
+    pub fn process_pending_lines(&self) {
+        while self.login_state() != LoginState::PreLogin && self.telnet().is_some() {
+            let Some(line) = self.lines().pop_front() else { break };
             self.dispatch_input(&line);
         }
     }
 
     // Process an input line.
-    pub fn handle_input(self: &Arc<Self>, line: &str) {
-        self.pending.dequeue(); // Dequeue all acknowledged output.
+    pub fn handle_input(&self, line: &str) {
+        self.0.pending.dequeue(); // Dequeue all acknowledged output.
         self.dispatch_input(line);
     }
 
     // Call the input line processor for the current login state.
-    fn dispatch_input(self: &Arc<Self>, line: &str) {
-        match self.login_state.load() {
+    fn dispatch_input(&self, line: &str) {
+        match self.login_state() {
             LoginState::PreLogin => {
                 // Not ready for input yet, save input line for later.
                 self.save_input_line(line);
@@ -371,7 +569,7 @@ impl Session {
 
     // Save input line.
     pub fn save_input_line(&self, line: &str) {
-        self.lines.lock().push_back(line.to_string());
+        self.lines().push_back(line.to_string());
     }
 
     // Remove a discussion from the user's list of discussions.
@@ -391,12 +589,12 @@ impl Session {
 
     // queue output byte
     pub fn output_char(&self, byte: char) {
-        self.output.lock().out(&[byte as u8]);
+        self.output_buffer().out(&[byte as u8]);
     }
 
     // queue output data
     pub fn output(&self, buf: &str) {
-        let mut output = self.output.lock();
+        let mut output = self.output_buffer();
         for byte in buf.chars() {
             output.out(&[byte as u8]);
         }
@@ -417,20 +615,20 @@ impl Session {
 
     // Enqueue output buffer.
     pub fn enqueue_output(&self) {
-        let buf = self.output.lock().get_data();
+        let buf = self.output_buffer().get_data();
         if let Some(buf) = buf {
-            self.pending.enqueue(self.telnet().as_deref(), Text::new(buf));
+            self.0.pending.enqueue(self.telnet().as_deref(), Text::new(buf));
         }
     }
 
     // Enqueue output buffer and object.
     pub fn enqueue(&self, out: Arc<dyn OutputObj>) {
         self.enqueue_output();
-        self.pending.enqueue(self.telnet().as_deref(), out);
+        self.0.pending.enqueue(self.telnet().as_deref(), out);
     }
 
     // Enqueue output to others.
-    pub fn enqueue_others(self: &Arc<Self>, out: Arc<dyn OutputObj>) {
+    pub fn enqueue_others(&self, out: Arc<dyn OutputObj>) {
         for session in Self::sessions() {
             if session != *self {
                 session.enqueue(out.clone());
@@ -440,16 +638,16 @@ impl Session {
 
     // Output acknowledgement.
     pub fn acknowledge_output(&self) {
-        self.pending.acknowledge();
+        self.0.pending.acknowledge();
     }
 
     // Output next output block.
     pub fn output_next(&self, telnet: &Telnet) -> bool {
-        self.pending.send_next(Some(telnet))
+        self.0.pending.send_next(Some(telnet))
     }
 
     // Find sessions/discussions matching sendlist string.
-    pub fn find_sendable(self: &Arc<Self>, sendlist: &str, member: bool, exact: bool, do_sessions: bool, do_discussions: bool) -> Sendable {
+    pub fn find_sendable(&self, sendlist: &str, member: bool, exact: bool, do_sessions: bool, do_discussions: bool) -> Sendable {
         let mut sessionmatches = Vec::new();
         let mut discussionmatches = Vec::new();
         let mut count = 0;
@@ -520,19 +718,19 @@ impl Session {
     }
 
     // Find sessions matching sendlist string.
-    pub fn find_session(self: &Arc<Self>, sendlist: &str) -> (Option<Arc<Session>>, Vec<Arc<Session>>) {
+    pub fn find_session(&self, sendlist: &str) -> (Option<Session>, Vec<Session>) {
         let (session, matches, _, _) = self.find_sendable(sendlist, false, false, true, false);
         (session, matches)
     }
 
     // Find discussions matching sendlist string.
-    pub fn find_discussion(self: &Arc<Self>, sendlist: &str, member: bool) -> (Option<Arc<Discussion>>, Vec<Arc<Discussion>>) {
+    pub fn find_discussion(&self, sendlist: &str, member: bool) -> (Option<Arc<Discussion>>, Vec<Arc<Discussion>>) {
         let (_, _, discussion, matches) = self.find_sendable(sendlist, member, false, false, true);
         (discussion, matches)
     }
 
     // Print a set of sessions.
-    pub fn print_sessions(&self, sessions: &[Arc<Session>]) {
+    pub fn print_sessions(&self, sessions: &[Session]) {
         for (i, session) in sessions.iter().enumerate() {
             if i > 0 {
                 self.output(", ");
@@ -552,7 +750,7 @@ impl Session {
     }
 
     // Print sessions matching sendlist string.
-    pub fn session_matches(&self, name: &str, matches: &[Arc<Session>]) {
+    pub fn session_matches(&self, name: &str, matches: &[Session]) {
         let tmp = name.replace(UnquotedUnderscore, "_");
 
         if !matches.is_empty() {
@@ -629,7 +827,7 @@ impl Session {
     }
 
     // Process login prompt response.
-    pub fn handle_login_input(self: &Arc<Self>, input: &str) {
+    pub fn handle_login_input(&self, input: &str) {
         let Some(telnet) = self.telnet() else { return };
         let mut line = input;
 
@@ -640,7 +838,7 @@ impl Session {
 
         if !line.is_empty() {
             User::update_all(); // Update user accounts.
-            *self.user.lock() = User::get_user(line);
+            self.set_user(User::get_user(line));
         } else {
             telnet.prompt("login: ");
             return;
@@ -655,16 +853,16 @@ impl Session {
             }
 
             telnet.do_echo.store(false); // Disable echoing.
-            self.set_login_state(LoginState::AwaitingPassword, Some("Password: ")); // Password prompt.
+            self.switch_login_state(LoginState::AwaitingPassword, Some("Password: ")); // Password prompt.
         } else {
             // No password required. (guest account)
             self.print_reserved_names();
-            self.set_login_state(LoginState::AwaitingName, Some("Enter name: ")); // Name prompt.
+            self.switch_login_state(LoginState::AwaitingName, Some("Enter name: ")); // Name prompt.
         }
     }
 
     // Process password prompt response.
-    pub fn handle_password_input(self: &Arc<Self>, line: &str) {
+    pub fn handle_password_input(&self, line: &str) {
         let Some(telnet) = self.telnet() else { return };
 
         telnet.output_char(Newline); // Send newline.
@@ -674,46 +872,46 @@ impl Session {
 
         // Look up account again, in case it was changed or removed.
         if let Some(user) = self.user() {
-            *self.user.lock() = User::get_user(&user.user);
+            self.set_user(User::get_user(&user.user));
         }
 
         // Check against encrypted password.
         if !self.user().is_some_and(|user| verify_password(line, &user.password.lock())) {
             telnet.output("Login incorrect.\n");
-            self.attempts.store(self.attempts.load() + 1);
-            if self.attempts.load() >= Self::MAX_LOGIN_ATTEMPTS {
+            let attempts = self.increment_attempts();
+            if attempts >= Self::MAX_LOGIN_ATTEMPTS {
                 self.close(true);
                 return;
             }
 
-            self.set_login_state(LoginState::AwaitingLogin, Some("login: ")); // Login prompt.
-            *self.user.lock() = None;
+            self.switch_login_state(LoginState::AwaitingLogin, Some("login: ")); // Login prompt.
+            self.set_user(None);
             return;
         }
 
         self.print_reserved_names();
-        self.set_login_state(LoginState::AwaitingName, Some("Enter name: ")); // Name prompt.
+        self.switch_login_state(LoginState::AwaitingName, Some("Enter name: ")); // Name prompt.
     }
 
     // Check name availability.
-    pub fn check_name_availability(self: &Arc<Self>, name: &str, double_check: bool, transferring: bool) -> bool {
+    pub fn check_name_availability(&self, name: &str, double_check: bool, transferring: bool) -> bool {
         let (Some(user), Some(telnet)) = (self.user(), self.telnet()) else { return false };
 
         if name.eq_ignore_ascii_case("me") {
             self.output("The keyword \"me\" is reserved.  Choose another name.\n");
-            self.set_login_state(LoginState::AwaitingName, Some("Enter name: ")); // Name prompt.
+            self.switch_login_state(LoginState::AwaitingName, Some("Enter name: ")); // Name prompt.
             return false;
         }
 
         if name.eq_ignore_ascii_case("default") {
             self.output("The keyword \"default\" is reserved.  Choose another name.\n");
-            self.set_login_state(LoginState::AwaitingName, Some("Enter name: ")); // Name prompt.
+            self.switch_login_state(LoginState::AwaitingName, Some("Enter name: ")); // Name prompt.
             return false;
         }
 
         if name.eq_ignore_ascii_case("A") {
             self.output("\"A\" is a reserved discussion name.  Choose another name.\n");
-            self.set_login_state(LoginState::AwaitingName, Some("Enter name: ")); // Name prompt.
+            self.switch_login_state(LoginState::AwaitingName, Some("Enter name: ")); // Name prompt.
             return false;
         }
 
@@ -722,7 +920,7 @@ impl Session {
         {
             let now = if double_check { " now" } else { "" };
             telnet.output(&format!("\"{reserved}\" is{now} a reserved name.  Choose another.\n"));
-            self.set_login_state(LoginState::AwaitingName, Some("Enter name: ")); // Name prompt.
+            self.switch_login_state(LoginState::AwaitingName, Some("Enter name: ")); // Name prompt.
             return false;
         }
 
@@ -733,24 +931,24 @@ impl Session {
                         if transferring {
                             telnet.output("Transferring active session...\n");
                             session.transfer(&telnet);
-                            *self.telnet.lock() = None;
+                            self.set_telnet(None);
                             self.close(true);
                         } else {
                             let now = if double_check { " now" } else { "" };
                             telnet.output(&format!("You are{now} attached elsewhere under that name.\n"));
-                            self.set_login_state(LoginState::AwaitingTransferConfirmation, Some("Transfer active session? [no] "));
+                            self.switch_login_state(LoginState::AwaitingTransferConfirmation, Some("Transfer active session? [no] "));
                         }
                     } else {
                         telnet.output("Attaching to detached session...\n");
                         session.attach(&telnet);
-                        *self.telnet.lock() = None;
+                        self.set_telnet(None);
                         self.close(true);
                     }
                 } else {
                     let found_name = session.name();
                     let already = if double_check { "now" } else { "already" };
                     telnet.output(&format!("The name \"{found_name}\" is {already} in use.  Choose another.\n"));
-                    self.set_login_state(LoginState::AwaitingName, Some("Enter name: "));
+                    self.switch_login_state(LoginState::AwaitingName, Some("Enter name: "));
                 }
 
                 false
@@ -759,7 +957,7 @@ impl Session {
                 let already = if double_check { "now" } else { "already" };
                 let found_name = &discussion.name;
                 self.output(&format!("There is {already} a discussion named \"{found_name}\".  Choose another name.\n"));
-                self.set_login_state(LoginState::AwaitingName, Some("Enter name: "));
+                self.switch_login_state(LoginState::AwaitingName, Some("Enter name: "));
 
                 false
             }
@@ -768,7 +966,7 @@ impl Session {
     }
 
     // Process name prompt response.
-    pub fn handle_name_input(self: &Arc<Self>, line: &str) {
+    pub fn handle_name_input(&self, line: &str) {
         let (Some(user), Some(telnet)) = (self.user(), self.telnet()) else { return };
         let mut line = line;
 
@@ -777,39 +975,39 @@ impl Session {
             // blank line
             let reserved = user.reserved.lock().first().cloned();
             if let Some(reserved) = reserved {
-                *self.name.lock() = reserved;
+                self.set_name(reserved);
             } else {
                 telnet.prompt("Enter name: ");
                 return;
             }
         } else {
-            *self.name.lock() = line.to_string(); // Save user's name.
+            self.set_name(line); // Save user's name.
         }
 
         if self.check_name_availability(&self.name(), false, false) {
-            self.set_login_state(LoginState::AwaitingBlurb, Some("Enter blurb: "));
+            self.switch_login_state(LoginState::AwaitingBlurb, Some("Enter blurb: "));
         }
     }
 
     // Process transfer prompt response.
-    pub fn handle_transfer_input(self: &Arc<Self>, input: &str) {
+    pub fn handle_transfer_input(&self, input: &str) {
         let Some(telnet) = self.telnet() else { return };
         let mut line = input;
 
         if !match_(&mut line, "yes", 1) {
             telnet.output("Session not transferred.\n");
-            self.set_login_state(LoginState::AwaitingName, Some("Enter name: "));
+            self.switch_login_state(LoginState::AwaitingName, Some("Enter name: "));
             return;
         }
 
         if self.check_name_availability(&self.name(), true, true) {
             telnet.output("(That session is now gone.)\n");
-            self.set_login_state(LoginState::AwaitingBlurb, Some("Enter blurb: "));
+            self.switch_login_state(LoginState::AwaitingBlurb, Some("Enter blurb: "));
         }
     }
 
     // Process blurb prompt response.
-    pub fn handle_blurb_input(self: &Arc<Self>, input: &str) {
+    pub fn handle_blurb_input(&self, input: &str) {
         let (Some(user), Some(telnet)) = (self.user(), self.telnet()) else { return };
         let mut line = input.to_string();
 
@@ -823,8 +1021,8 @@ impl Session {
 
         telnet.login_sequence_finished();
 
-        self.signed_on.store(true); // Session is signed on.
-        self.privilege.store(user.privilege.load()); // Initialize privilege level from User.
+        self.set_signed_on(true); // Session is signed on.
+        self.set_priv_level(user.privilege.load()); // Initialize privilege level from User.
         SESSIONS.lock().insert(0, self.clone()); // Add session to signed-on list.
         user.add_session(self); // Add session to user list.
         INITS.lock().retain(|session| session != self); // Remove session from initializing list.
@@ -845,11 +1043,11 @@ impl Session {
 
         telnet.history.lock().clear(); // Reset input history.
 
-        self.set_login_state(LoginState::LoggedIn, None); // Set normal input routine.
+        self.switch_login_state(LoginState::LoggedIn, None); // Set normal input routine.
     }
 
     // Process normal input.
-    pub fn process_input(self: &Arc<Self>, input: &str) {
+    pub fn process_input(&self, input: &str) {
         let mut line = input;
 
         // XXX Make ! normal for average users?  normal if not a valid command?
@@ -857,7 +1055,7 @@ impl Session {
             trim(&mut line);
             // XXX add !priv command?
             // XXX do individual privilege levels for each !command?
-            if self.privilege.load() < 50 {
+            if self.priv_level() < 50 {
                 self.output("Sorry, all !commands are privileged.\n");
                 return;
             }
@@ -946,7 +1144,7 @@ impl Session {
     }
 
     // Notify other users of entry and log.
-    pub fn notify_entry(self: &Arc<Self>) {
+    pub fn notify_entry(&self) {
         let who = self.name_user();
         if let Some(telnet) = self.telnet() {
             let fd = telnet.fd.load();
@@ -955,13 +1153,13 @@ impl Session {
             log!("Enter: {who}, detached.");
         }
         let now = Timestamp::now();
-        self.login_time.store(now);
-        self.idle_since.store(now);
+        self.set_login_time(now);
+        self.set_idle_since(now);
         self.enqueue_others(EntryNotify::new(self.name_obj(), now.time()));
     }
 
     // Notify other users of exit and log.
-    pub fn notify_exit(self: &Arc<Self>) {
+    pub fn notify_exit(&self) {
         let who = self.name_user();
         if let Some(telnet) = self.telnet() {
             let fd = telnet.fd.load();
@@ -977,7 +1175,7 @@ impl Session {
         let mut format = 0; // 0 = verbose, 1 = both, 2 = terse.
 
         // Determine time format to use.
-        let time_format = self.sys_vars.lock().get("time_format").cloned();
+        let time_format = self.get_sys_var("time_format");
         let time_format = time_format.or_else(|| DEFAULTS.lock().get("time_format").cloned()).unwrap_or_default();
 
         if time_format == "verbose" {
@@ -1046,7 +1244,7 @@ impl Session {
     // Reset/return idle time, maybe report.
     pub fn reset_idle(&self, min: i32) -> i32 {
         let now = Timestamp::now();
-        let idle = ((now - self.idle_since.load()) / 60) as i32;
+        let idle = ((now - self.idle_since()) / 60) as i32;
 
         if min != 0 && idle >= min {
             self.output("[You were idle for");
@@ -1054,7 +1252,7 @@ impl Session {
             self.output(".]\n");
         }
 
-        self.idle_since.store(now);
+        self.set_idle_since(now);
         idle
     }
 
@@ -1064,7 +1262,7 @@ impl Session {
         let args = args.as_bytes();
         let mut pos = 0;
         let (mut days, mut hours) = (Some(0), Some(0));
-        let mut idle = ((now - self.idle_since.load()) / 60) as i32;
+        let mut idle = ((now - self.idle_since()) / 60) as i32;
 
         let skip_space = |pos: &mut usize| {
             while *pos < args.len() && isspace(args[*pos] as char) {
@@ -1124,47 +1322,47 @@ impl Session {
             return;
         }
 
-        if when < self.login_time.load().time() && self.privilege.load() < 50 {
+        if when < self.login_time().time() && self.priv_level() < 50 {
             self.output("Sorry, you can't be idle longer than you've been signed on.\n");
             return;
         } else {
-            self.idle_since.store(Timestamp::new(when));
-            if self.idle_since.load() < self.login_time.load() {
-                self.login_time.store(self.idle_since.load());
+            self.set_idle_since(Timestamp::new(when));
+            if self.idle_since() < self.login_time() {
+                self.set_login_time(self.idle_since());
             }
         }
 
-        if idle != 0 && i64::from(idle) != (now - self.idle_since.load()) / 60 {
+        if idle != 0 && i64::from(idle) != (now - self.idle_since()) / 60 {
             self.output("[You were idle for");
             self.print_time_long(idle);
             self.output(".]\n");
         }
 
-        if i64::from(idle) == (now - self.idle_since.load()) / 60 {
+        if i64::from(idle) == (now - self.idle_since()) / 60 {
             self.output("Your idle time is still");
             self.print_time_long(idle);
             self.output(".\n");
         } else {
-            idle = ((now - self.idle_since.load()) / 60) as i32;
+            idle = ((now - self.idle_since()) / 60) as i32;
             if idle != 0 {
                 self.output("Your idle time has been set to");
                 self.print_time_long(idle);
                 self.output(".\n");
             } else {
                 self.output("Your idle time has been reset.\n");
-                self.idle_since.store(now);
+                self.set_idle_since(now);
             }
         }
     }
 
     // Set a new blurb.
-    pub fn set_blurb(self: &Arc<Self>, newblurb: Option<&str>) {
+    pub fn set_blurb(&self, newblurb: Option<&str>) {
         self.reset_idle(10);
-        *self.blurb.lock() = match newblurb {
+        *self.0.blurb.lock() = match newblurb {
             Some(newblurb) => format!(" [{newblurb}]"),
             None => String::new(),
         };
-        *self.name_obj.lock() = Some(Name::new(self, &self.name(), &self.blurb()));
+        self.set_name_obj(Name::new(self, &self.name(), &self.blurb()));
     }
 
     // Parse a number of seconds for !restart or !down, defaulting to 30 seconds.
@@ -1248,7 +1446,7 @@ impl Session {
     }
 
     // Do !nuke command.
-    pub fn do_nuke(self: &Arc<Self>, args: &str) {
+    pub fn do_nuke(&self, args: &str) {
         let (drain, args) = match args.strip_prefix('!') {
             Some(args) => (false, args),
             None => (true, args),
@@ -1298,7 +1496,7 @@ impl Session {
     }
 
     // Do /bye command.
-    pub fn do_bye(self: &Arc<Self>, _args: &str) {
+    pub fn do_bye(&self, _args: &str) {
         self.close(true); // Close session.
     }
 
@@ -1314,7 +1512,7 @@ impl Session {
         };
 
         if var.starts_with(DollarSign) {
-            self.user_vars.lock().insert(var.to_string(), args.to_string());
+            self.set_user_var(var.to_string(), args.to_string());
         } else if match_(&mut var, "echo", 0) {
             // Check for "on" or "off" value for echo.
             let value = getword(&mut args, Null);
@@ -1338,13 +1536,13 @@ impl Session {
             self.set_idle(args);
         } else if match_(&mut var, "time_format", 0) {
             if match_(&mut args, "verbose", 0) {
-                self.sys_vars.lock().insert(String::from("time_format"), String::from("verbose"));
+                self.set_sys_var(String::from("time_format"), String::from("verbose"));
             } else if match_(&mut args, "both", 0) {
-                self.sys_vars.lock().insert(String::from("time_format"), String::from("both"));
+                self.set_sys_var(String::from("time_format"), String::from("both"));
             } else if match_(&mut args, "terse", 0) {
-                self.sys_vars.lock().insert(String::from("time_format"), String::from("terse"));
+                self.set_sys_var(String::from("time_format"), String::from("terse"));
             } else if match_(&mut args, "default", 0) {
-                self.sys_vars.lock().remove("time_format");
+                self.remove_sys_var("time_format");
             } else {
                 self.output("Usage: /set time_format [terse|verbose|both|default]\n");
             }
@@ -1374,7 +1572,7 @@ impl Session {
 
         while let Some(mut var) = getword(&mut args, Comma) {
             if var.starts_with(DollarSign) {
-                let value = self.user_vars.lock().get(var).cloned();
+                let value = self.get_user_var(var);
                 if let Some(value) = value {
                     self.output(&format!("{var} = \"{value}\"\n"));
                 } else {
@@ -1393,11 +1591,11 @@ impl Session {
                 let now = Timestamp::now();
 
                 self.output("Your idle time is");
-                self.print_time_long(((now - self.idle_since.load()) / 60) as i32);
+                self.print_time_long(((now - self.idle_since()) / 60) as i32);
                 self.output(".\n");
             } else if match_(&mut var, "time_format", 0) {
                 self.output("Your time format is ");
-                let mut time_format = self.sys_vars.lock().get("time_format").cloned();
+                let mut time_format = self.get_sys_var("time_format");
                 if time_format.is_none() {
                     time_format = DEFAULTS.lock().get("time_format").cloned();
                     self.output("the default: ");
@@ -1446,9 +1644,9 @@ impl Session {
 
     // Do /detach command.
     pub fn do_detach(&self, _args: &str) {
-        if self.privilege.load() > 0 && self.user().is_some_and(|user| user.removed()) {
+        if self.priv_level() > 0 && self.user().is_some_and(|user| user.removed()) {
             self.output("Your account has been removed, so you cannot detach.  Use /bye to sign off.\n");
-        } else if self.privilege.load() > 0 {
+        } else if self.priv_level() > 0 {
             self.reset_idle(10);
             self.output("You have been detached.\n");
             self.enqueue_output();
@@ -1465,7 +1663,7 @@ impl Session {
         let (mut here, mut away, mut busy, mut gone, mut attached, mut detached, mut total) = (0, 0, 0, 0, 0, 0, 0);
 
         for s in Self::sessions() {
-            match s.away.load() {
+            match s.away() {
                 AwayState::Here => here += 1,
                 AwayState::Away => away += 1,
                 AwayState::Busy => busy += 1,
@@ -1537,7 +1735,7 @@ impl Session {
     }
 
     // Get sessions for /who arguments.
-    pub fn get_who_set(self: &Arc<Self>, args: &str, who: &mut Vec<Arc<Session>>, errors: &mut String, msg: &mut String) -> bool {
+    pub fn get_who_set(&self, args: &str, who: &mut Vec<Session>, errors: &mut String, msg: &mut String) -> bool {
         let mut args = args;
         let mut send = String::new();
         let now = Timestamp::now();
@@ -1616,9 +1814,9 @@ impl Session {
         sendlist.expand(who, None);
 
         for s in Self::sessions() {
-            let idle = ((now - s.idle_since.load()) / 60) as i32;
+            let idle = ((now - s.idle_since()) / 60) as i32;
             let telnet = s.telnet().is_some();
-            let away_state = s.away.load();
+            let away_state = s.away();
             let is_active =
                 (away_state == AwayState::Here && (idle < if telnet { 60 } else { 10 })) || (away_state == AwayState::Away && telnet && (idle < 10));
             if (here && away_state == AwayState::Here)
@@ -1631,8 +1829,8 @@ impl Session {
                 || (inactive && !is_active)
                 || (doidle && idle >= 10)
                 || (unidle && idle < 10)
-                || (privileged && s.privilege.load() >= 50)
-                || (guests && s.privilege.load() == 0)
+                || (privileged && s.priv_level() >= 50)
+                || (guests && s.priv_level() == 0)
                 || everyone
             {
                 who.add(s);
@@ -1710,7 +1908,7 @@ impl Session {
     }
 
     // Do /who command.
-    pub fn do_who(self: &Arc<Self>, args: &str) {
+    pub fn do_who(&self, args: &str) {
         let mut who = Vec::new();
         let (mut errors, mut msg) = (String::new(), String::new());
         let now = Timestamp::now();
@@ -1723,12 +1921,12 @@ impl Session {
 
         // Scan users for long idle times.
         for session in &who {
-            let days = ((now - session.idle_since.load()) / 86400) as i32;
+            let days = ((now - session.idle_since()) / 86400) as i32;
             if days == 0 {
                 continue;
             }
             let mut i = days.to_string().len();
-            if session.telnet().is_none() || (now - session.login_time.load()) >= 31536000 {
+            if session.telnet().is_none() || (now - session.login_time()) >= 31536000 {
                 i += 1;
             }
             if i > extend {
@@ -1756,7 +1954,7 @@ impl Session {
                 self.output(&format!("{tmp:<33.33} "));
             }
             if telnet {
-                let login_time = session.login_time.load();
+                let login_time = session.login_time();
                 if (now - login_time) < 86400 {
                     self.output(&login_time.date(11, 8));
                 } else if (now - login_time) < 31536000 {
@@ -1770,7 +1968,7 @@ impl Session {
             } else {
                 self.output("detached");
             }
-            let idle = ((now - session.idle_since.load()) / 60) as i32;
+            let idle = ((now - session.idle_since()) / 60) as i32;
             if idle != 0 {
                 let mut hours = idle / 60;
                 let minutes = idle - hours * 60;
@@ -1789,7 +1987,7 @@ impl Session {
                 let width = extend + 8;
                 self.output(&format!("{pad:width$}"));
             }
-            match session.away.load() {
+            match session.away() {
                 AwayState::Here => self.output("Here\n"),
                 AwayState::Away => self.output("Away\n"),
                 AwayState::Busy => self.output("Busy\n"),
@@ -1808,13 +2006,13 @@ impl Session {
     }
 
     // Do /why command.
-    pub fn do_why(self: &Arc<Self>, args: &str) {
+    pub fn do_why(&self, args: &str) {
         let mut who = Vec::new();
         let (mut errors, mut msg) = (String::new(), String::new());
         let now = Timestamp::now();
         let mut extend = 0;
 
-        if self.privilege.load() < 50 {
+        if self.priv_level() < 50 {
             self.output("Why not?\n");
             return;
         }
@@ -1826,12 +2024,12 @@ impl Session {
 
         // Scan users for long idle times.
         for session in &who {
-            let days = ((now - session.idle_since.load()) / 86400) as i32;
+            let days = ((now - session.idle_since()) / 86400) as i32;
             if days == 0 {
                 continue;
             }
             let mut i = days.to_string().len();
-            if (now - session.login_time.load()) >= 31536000 {
+            if (now - session.login_time()) >= 31536000 {
                 i += 1;
             }
             if i > extend {
@@ -1860,7 +2058,7 @@ impl Session {
             let tmp = session.name_blurb();
             let plus = if length(&tmp) > 32 { '+' } else { ' ' };
             self.output(&format!("{tmp:<32.32}{plus} "));
-            let login_time = session.login_time.load();
+            let login_time = session.login_time();
             if (now - login_time) < 86400 {
                 self.output(&login_time.date(11, 8));
             } else if (now - login_time) < 31536000 {
@@ -1871,7 +2069,7 @@ impl Session {
                 self.output(&login_time.date(4, 4));
                 self.output(&login_time.date(20, 4));
             }
-            let idle = ((now - session.idle_since.load()) / 60) as i32;
+            let idle = ((now - session.idle_since()) / 60) as i32;
             if idle != 0 {
                 let mut hours = idle / 60;
                 let minutes = idle - hours * 60;
@@ -1890,7 +2088,7 @@ impl Session {
                 let width = extend + 8;
                 self.output(&format!("{pad:width$}"));
             }
-            match session.away.load() {
+            match session.away() {
                 AwayState::Here => self.output("Here  "),
                 AwayState::Away => self.output("Away  "),
                 AwayState::Busy => self.output("Busy  "),
@@ -1905,8 +2103,8 @@ impl Session {
                 self.output("-- ");
             }
             let user_privilege = session.user().map(|user| user.privilege.load());
-            self.output(if Some(session.privilege.load()) == user_privilege { " " } else { "*" });
-            let privilege = session.privilege.load();
+            self.output(if Some(session.priv_level()) == user_privilege { " " } else { "*" });
+            let privilege = session.priv_level();
             self.output(&format!("{privilege:4}\n"));
         }
         self.output(&msg);
@@ -1917,7 +2115,7 @@ impl Session {
     }
 
     // Do /idle command.
-    pub fn do_idle(self: &Arc<Self>, args: &str) {
+    pub fn do_idle(&self, args: &str) {
         let mut who = Vec::new();
         let (mut errors, mut msg) = (String::new(), String::new());
         let now = Timestamp::now();
@@ -1951,7 +2149,7 @@ impl Session {
             let tmp = session.name_blurb();
             let plus = if length(&tmp) > 32 { '+' } else { ' ' };
             self.output(&format!("{tmp:<32.32}{plus}"));
-            let idle = ((now - session.idle_since.load()) / 60) as i32;
+            let idle = ((now - session.idle_since()) / 60) as i32;
             if idle != 0 {
                 let mut hours = idle / 60;
                 let minutes = idle - hours * 60;
@@ -1983,7 +2181,7 @@ impl Session {
     }
 
     // Do /what command.
-    pub fn do_what(self: &Arc<Self>, args: &str) {
+    pub fn do_what(&self, args: &str) {
         let mut slist = String::new();
         parse_sendlist(args, &mut slist); // Parse names the same way as /send.
 
@@ -2084,59 +2282,59 @@ impl Session {
         let mut args = args;
 
         if match_(&mut args, "on", 2) {
-            self.signal_public.store(true);
-            self.signal_private.store(true);
+            self.set_signal_public(true);
+            self.set_signal_private(true);
             self.output("All signals are now on.\n");
         } else if match_(&mut args, "off", 2) {
-            self.signal_public.store(false);
-            self.signal_private.store(false);
+            self.set_signal_public(false);
+            self.set_signal_private(false);
             self.output("All signals are now off.\n");
         } else if match_(&mut args, "public", 2) {
             if match_(&mut args, "on", 2) {
-                self.signal_public.store(true);
+                self.set_signal_public(true);
                 self.output("Signals for public messages are now on.\n");
             } else if match_(&mut args, "off", 2) {
-                self.signal_public.store(false);
+                self.set_signal_public(false);
                 self.output("Signals for public messages are now off.\n");
             } else if !args.is_empty() {
                 self.output("Usage: /signal public [on|off]\n");
             } else {
-                let on = if self.signal_public.load() { "on" } else { "off" };
+                let on = if self.signal_public() { "on" } else { "off" };
                 self.output(&format!("Signals are {on} for public messages.\n"));
             }
         } else if match_(&mut args, "private", 2) {
             if match_(&mut args, "on", 2) {
-                self.signal_private.store(true);
+                self.set_signal_private(true);
                 self.output("Signals for private messages are now on.\n");
             } else if match_(&mut args, "off", 2) {
-                self.signal_private.store(false);
+                self.set_signal_private(false);
                 self.output("Signals for private messages are now off.\n");
             } else if !args.is_empty() {
                 self.output("Usage: /signal private [on|off]\n");
             } else {
-                let on = if self.signal_private.load() { "on" } else { "off" };
+                let on = if self.signal_private() { "on" } else { "off" };
                 self.output(&format!("Signals are {on} for private messages.\n"));
             }
         } else if !args.is_empty() {
             self.output("Usage: /signal [public|private] [on|off]\n");
-        } else if self.signal_public.load() == self.signal_private.load() {
-            let on = if self.signal_public.load() { "on" } else { "off" };
+        } else if self.signal_public() == self.signal_private() {
+            let on = if self.signal_public() { "on" } else { "off" };
             self.output(&format!("Signals are {on} for both public and private messages.\n"));
         } else {
-            let pub_on = if self.signal_public.load() { "on" } else { "off" };
-            let priv_on = if self.signal_private.load() { "on" } else { "off" };
+            let pub_on = if self.signal_public() { "on" } else { "off" };
+            let priv_on = if self.signal_private() { "on" } else { "off" };
             self.output(&format!("Signals are {pub_on} for public messages and {priv_on} for private messages.\n"));
         }
     }
 
     // Do /send command.
     #[allow(non_upper_case_globals)]
-    pub fn do_send(self: &Arc<Self>, args: &str) {
+    pub fn do_send(&self, args: &str) {
         let mut slist = String::new();
 
         if args.is_empty() {
             // Display current sendlist.
-            if self.default_sendlist.lock().is_some() {
+            if self.default_sendlist().is_some() {
                 self.output("You are sending to ");
             } else {
                 self.output("You have no default sendlist.\n");
@@ -2144,7 +2342,7 @@ impl Session {
             }
         } else if args.eq_ignore_ascii_case("off") {
             // Turn sendlist off.
-            *self.default_sendlist.lock() = None;
+            self.set_default_sendlist(None);
             self.output("Your default sendlist has been turned off.\n");
             return;
         } else {
@@ -2159,10 +2357,10 @@ impl Session {
                 self.output("Your default sendlist is unchanged.\n");
                 return;
             }
-            *self.default_sendlist.lock() = Some(sendlist);
+            self.set_default_sendlist(Some(sendlist));
             self.output("You are now sending to ");
         }
-        let default_sendlist = self.default_sendlist.lock().clone();
+        let default_sendlist = self.default_sendlist();
         if let Some(default_sendlist) = default_sendlist {
             if !default_sendlist.sessions.is_empty() {
                 self.print_sessions(&default_sendlist.sessions);
@@ -2179,12 +2377,12 @@ impl Session {
     }
 
     // Do /blurb command (or blurb set on entry).
-    pub fn do_blurb(self: &Arc<Self>, start: &str, entry: bool) {
+    pub fn do_blurb(&self, start: &str, entry: bool) {
         let start = start.trim_start_matches(isspace);
         if !start.is_empty() {
             let blurb = start.trim_end_matches(isspace);
             if blurb.eq_ignore_ascii_case("off") {
-                if entry || !self.blurb.lock().is_empty() {
+                if entry || !self.blurb().is_empty() {
                     self.set_blurb(None);
                     if !entry {
                         self.output("Your blurb has been turned off.\n");
@@ -2203,7 +2401,7 @@ impl Session {
             }
         } else if entry {
             self.set_blurb(None);
-        } else if !self.blurb.lock().is_empty() {
+        } else if !self.blurb().is_empty() {
             let blurb = self.blurb();
             self.output(&format!("Your blurb is currently set to{blurb}.\n"));
         } else {
@@ -2212,50 +2410,50 @@ impl Session {
     }
 
     // Do /here command.
-    pub fn do_here(self: &Arc<Self>, args: &str) {
+    pub fn do_here(&self, args: &str) {
         self.reset_idle(10);
         let args = args.trim_start_matches(Space);
         if !args.is_empty() {
             self.do_blurb(args, false);
         }
         self.output("You are now \"here\".\n");
-        self.away.store(AwayState::Here);
+        self.set_away(AwayState::Here);
         self.enqueue_others(HereNotify::new(self.name_obj(), 0));
     }
 
     // Do /away command.
-    pub fn do_away(self: &Arc<Self>, args: &str) {
+    pub fn do_away(&self, args: &str) {
         self.reset_idle(10);
         let args = args.trim_start_matches(Space);
         if !args.is_empty() {
             self.do_blurb(args, false);
         }
         self.output("You are now \"away\".\n");
-        self.away.store(AwayState::Away);
+        self.set_away(AwayState::Away);
         self.enqueue_others(AwayNotify::new(self.name_obj(), 0));
     }
 
     // Do /busy command.
-    pub fn do_busy(self: &Arc<Self>, args: &str) {
+    pub fn do_busy(&self, args: &str) {
         self.reset_idle(10);
         let args = args.trim_start_matches(Space);
         if !args.is_empty() {
             self.do_blurb(args, false);
         }
         self.output("You are now \"busy\".\n");
-        self.away.store(AwayState::Busy);
+        self.set_away(AwayState::Busy);
         self.enqueue_others(BusyNotify::new(self.name_obj(), 0));
     }
 
     // Do /gone command.
-    pub fn do_gone(self: &Arc<Self>, args: &str) {
+    pub fn do_gone(&self, args: &str) {
         self.reset_idle(10);
         let args = args.trim_start_matches(Space);
         if !args.is_empty() {
             self.do_blurb(args, false);
         }
         self.output("You are now \"gone\".\n");
-        self.away.store(AwayState::Gone);
+        self.set_away(AwayState::Gone);
         self.enqueue_others(GoneNotify::new(self.name_obj(), 0));
     }
 
@@ -2267,7 +2465,7 @@ impl Session {
     }
 
     // Do /create command.
-    pub fn do_create(self: &Arc<Self>, args: &str) {
+    pub fn do_create(&self, args: &str) {
         let Some(user) = self.user() else { return };
         let mut args = args;
         let mut public = true;
@@ -2321,7 +2519,7 @@ impl Session {
     }
 
     // Do /destroy command.
-    pub fn do_destroy(self: &Arc<Self>, args: &str) {
+    pub fn do_destroy(&self, args: &str) {
         let mut args = args;
 
         if args.is_empty() {
@@ -2350,7 +2548,7 @@ impl Session {
     }
 
     // Do /join command.
-    pub fn do_join(self: &Arc<Self>, args: &str) {
+    pub fn do_join(&self, args: &str) {
         let mut args = args;
 
         if args.is_empty() {
@@ -2376,7 +2574,7 @@ impl Session {
     }
 
     // Do /quit command.
-    pub fn do_quit(self: &Arc<Self>, args: &str) {
+    pub fn do_quit(&self, args: &str) {
         let mut args = args;
 
         if args.is_empty() {
@@ -2405,7 +2603,7 @@ impl Session {
     }
 
     // Do /permit command.
-    pub fn do_permit(self: &Arc<Self>, args: &str) {
+    pub fn do_permit(&self, args: &str) {
         let mut args = args;
 
         let name = getword(&mut args, Null).unwrap_or_default();
@@ -2424,7 +2622,7 @@ impl Session {
     }
 
     // Do /depermit command.
-    pub fn do_depermit(self: &Arc<Self>, args: &str) {
+    pub fn do_depermit(&self, args: &str) {
         let mut args = args;
 
         let name = getword(&mut args, Null).unwrap_or_default();
@@ -2443,7 +2641,7 @@ impl Session {
     }
 
     // Do /appoint command.
-    pub fn do_appoint(self: &Arc<Self>, args: &str) {
+    pub fn do_appoint(&self, args: &str) {
         let mut args = args;
 
         let name = getword(&mut args, Null).unwrap_or_default();
@@ -2462,7 +2660,7 @@ impl Session {
     }
 
     // Do /unappoint command.
-    pub fn do_unappoint(self: &Arc<Self>, args: &str) {
+    pub fn do_unappoint(&self, args: &str) {
         let mut args = args;
 
         let name = getword(&mut args, Null).unwrap_or_default();
@@ -2481,7 +2679,7 @@ impl Session {
     }
 
     // Do /rename command.
-    pub fn do_rename(self: &Arc<Self>, args: &str) {
+    pub fn do_rename(&self, args: &str) {
         let Some(user) = self.user() else { return };
         let args = args.trim_matches(isspace);
 
@@ -2524,18 +2722,18 @@ impl Session {
         }
         self.enqueue_others(RenameNotify::new(&self.name(), args, 0));
         self.output(&format!("You have changed your name to \"{args}\".\n"));
-        *self.name.lock() = args.to_string();
-        *self.name_obj.lock() = Some(Name::new(self, &self.name(), &self.blurb()));
+        self.set_name(args);
+        self.set_name_obj(Name::new(self, &self.name(), &self.blurb()));
     }
 
     // Do /also command.
-    pub fn do_also(self: &Arc<Self>, args: &str) {
+    pub fn do_also(&self, args: &str) {
         if args.is_empty() {
             self.output("Usage: /also <sendlist>\n");
             return;
         }
 
-        let last_message = self.last_message.lock().clone();
+        let last_message = self.last_message();
         let Some(last_message) = last_message else {
             self.output("You have no previous message to resend.\n");
             return;
@@ -2549,7 +2747,7 @@ impl Session {
     }
 
     // Do /oops command.
-    pub fn do_oops(self: &Arc<Self>, args: &str) {
+    pub fn do_oops(&self, args: &str) {
         let mut args = args;
 
         if args.is_empty() {
@@ -2557,14 +2755,14 @@ impl Session {
         } else if match_(&mut args, "text", 0) {
             trim(&mut args);
             if !args.is_empty() {
-                *self.oops_text.lock() = args.to_string();
+                self.set_oops_text(args);
                 self.output(&format!("Your /oops text is now \"{args}\".\n"));
             } else {
-                let oops_text = self.oops_text.lock().clone();
+                let oops_text = self.oops_text();
                 self.output(&format!("Your /oops text is currently \"{oops_text}\".\n"));
             }
         } else {
-            let last_message = self.last_message.lock().clone();
+            let last_message = self.last_message();
             let Some(last_message) = last_message else {
                 self.output("You have no previous message to resend.\n");
                 return;
@@ -2574,7 +2772,7 @@ impl Session {
             parse_sendlist(args, &mut slist);
 
             let sendlist = Arc::new(Sendlist::new(self, &slist, false, true, true));
-            let oops_text = self.oops_text.lock().clone();
+            let oops_text = self.oops_text();
             let mut recipients = Vec::new();
 
             // Don't send the /oops text unless the message can be resent.
@@ -2589,7 +2787,7 @@ impl Session {
 
             self.send_message(&last_message.to, &oops_text);
             self.send_message(&sendlist, &last_message.text);
-            *self.last_sendlist.lock() = Some(sendlist);
+            self.set_last_sendlist(Some(sendlist));
         }
     }
 
@@ -2974,12 +3172,12 @@ impl Session {
     }
 
     // Do message send.
-    pub fn do_message(self: &Arc<Self>, line: &str) {
+    pub fn do_message(&self, line: &str) {
         let mut sendlist = None;
         let mut send = String::new();
         let mut is_explicit = false; // Assume implicit sendlist.
 
-        let line = message_start(line, &mut send, &mut self.last_explicit.lock(), &mut is_explicit);
+        let line = message_start(line, &mut send, &mut self.0.last_explicit.lock(), &mut is_explicit);
 
         // Remove trailing whitespace.  (Only a single leading space is removed,
         // by message_start().)
@@ -2987,7 +3185,7 @@ impl Session {
 
         // Use last sendlist if none specified.
         if send.is_empty() {
-            sendlist = self.last_sendlist.lock().clone();
+            sendlist = self.last_sendlist();
             if sendlist.is_none() {
                 self.output("\x07\x07You have no previous sendlist. (message not sent)\n");
                 return;
@@ -2996,7 +3194,7 @@ impl Session {
 
         // Use default sendlist if indicated.
         if send.eq_ignore_ascii_case("default") {
-            sendlist = self.default_sendlist.lock().clone();
+            sendlist = self.default_sendlist();
             if sendlist.is_none() {
                 self.output("\x07\x07You have no default sendlist. (message not sent)\n");
                 return;
@@ -3007,14 +3205,14 @@ impl Session {
 
         // Save last sendlist if explicit.
         if is_explicit {
-            *self.last_sendlist.lock() = Some(sendlist.clone());
+            self.set_last_sendlist(Some(sendlist.clone()));
         }
 
         self.send_message(&sendlist, line);
     }
 
     // Send message to sendlist.
-    pub fn send_message(self: &Arc<Self>, sendlist: &Arc<Sendlist>, msg: &str) {
+    pub fn send_message(&self, sendlist: &Arc<Sendlist>, msg: &str) {
         let mut recipients = Vec::new();
         let now = Timestamp::now();
         let mut departed = String::new();
@@ -3027,7 +3225,7 @@ impl Session {
         let remaining = sendlist.without_departed(self, &mut departed).map(Arc::new);
         if let Some(remaining) = &remaining {
             let empty = remaining.sessions.is_empty() && remaining.discussions.is_empty();
-            for saved in [&self.default_sendlist, &self.last_sendlist] {
+            for saved in [&self.0.default_sendlist, &self.0.last_sendlist] {
                 let mut saved = saved.lock();
                 if saved.as_ref().is_some_and(|saved| Arc::ptr_eq(saved, sendlist)) {
                     *saved = (!empty).then(|| remaining.clone());
@@ -3047,9 +3245,9 @@ impl Session {
             return;
         }
 
-        if self.away.load() == AwayState::Gone {
+        if self.away() == AwayState::Gone {
             self.output("[Warning: you are listed as \"gone\".]\n");
-        } else if self.away.load() == AwayState::Busy && (now - self.idle_since.load()) >= 600 {
+        } else if self.away() == AwayState::Busy && (now - self.idle_since()) >= 600 {
             self.output_char(Bell);
             self.output("[Warning: you are still listed as \"busy\".]\n");
         }
@@ -3072,17 +3270,17 @@ impl Session {
                 flag = true;
                 self.output("detached");
             }
-            if session.away.load() != AwayState::Here {
+            if session.away() != AwayState::Here {
                 self.output(if flag { ", " } else { " (" });
                 flag = true;
-                match session.away.load() {
+                match session.away() {
                     AwayState::Here => {}
                     AwayState::Away => self.output("\"away\""),
                     AwayState::Busy => self.output("\"busy\""),
                     AwayState::Gone => self.output("\"gone\""),
                 }
             }
-            let idle = ((now - session.idle_since.load()) / 60) as i32;
+            let idle = ((now - session.idle_since()) / 60) as i32;
             if idle != 0 {
                 self.output(if flag { ", " } else { " (" });
                 flag = true;
@@ -3133,7 +3331,7 @@ impl Session {
         }
 
         let last_message = Message::new(OutputType::PrivateMessage, self.name_obj(), sendlist.clone(), msg);
-        *self.last_message.lock() = Some(last_message.clone());
+        self.set_last_message(Some(last_message.clone()));
         for session in recipients {
             session.enqueue(last_message.clone());
         }

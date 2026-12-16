@@ -25,12 +25,12 @@ static REMOVED: Mutex<Vec<Arc<User>>> = Mutex::new(Vec::new()); // Users removed
 // Data about a particular user.
 #[derive(Debug)]
 pub struct User {
-    pub sessions: Mutex<Vec<Arc<Session>>>, // sessions for this user
-    pub user: String,                       // account name
-    pub password: Mutex<String>,            // password for this account
-    pub reserved: Mutex<Vec<String>>,       // reserved user names (pseudos)
-    pub blurb: Mutex<String>,               // default blurb
-    pub privilege: AtomicCell<i32>,         // privilege level
+    pub sessions: Mutex<Vec<Session>>, // sessions for this user
+    pub user: String,                  // account name
+    pub password: Mutex<String>,       // password for this account
+    pub reserved: Mutex<Vec<String>>,  // reserved user names (pseudos)
+    pub blurb: Mutex<String>,          // default blurb
+    pub privilege: AtomicCell<i32>,    // privilege level
 }
 
 // Users are compared by identity.
@@ -170,7 +170,7 @@ impl User {
         !USERS.lock().iter().any(|u| **u == *self)
     }
 
-    pub fn add_session(&self, s: &Arc<Session>) {
+    pub fn add_session(&self, s: &Session) {
         self.sessions.lock().push(s.clone());
     }
 }
