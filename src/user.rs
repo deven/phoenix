@@ -21,7 +21,13 @@ use std::os::unix::fs::MetadataExt;
 use std::sync::atomic::{AtomicI32, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock};
 
-// The users in the system.
+// List of users in system, in the order they appear in the "passwd" file.
+pub static USERS: LazyLock<AtomicVector<User>> = LazyLock::new(AtomicVector::empty);
+
+// Users removed from password file.
+pub static REMOVED: LazyLock<AtomicVector<User>> = LazyLock::new(AtomicVector::empty);
+
+// The user manager, which reads the users from the "passwd" file.
 pub static USER_MANAGER: LazyLock<UserManager> = LazyLock::new(UserManager::new);
 
 static USER_COUNTER: AtomicUsize = AtomicUsize::new(1); // Next user ID.
@@ -157,7 +163,7 @@ impl User {
     // Check if the user has been removed from the password file.
     pub fn removed(&self) -> bool {
         USER_MANAGER.update_all(); // Update user accounts.
-        !USER_MANAGER.0.users.snapshot().contains(self)
+        !USERS.snapshot().contains(self)
     }
 
     // Find the reserved name (if any) of this user which matches the given name.
@@ -174,38 +180,32 @@ pub struct UserManager(pub Arc<UserManagerInner>);
 
 #[derive(Debug)]
 pub struct UserManagerInner {
-    pub users: AtomicVector<User>,   // List of users in system.
-    pub removed: AtomicVector<User>, // Users removed from password file.
-    pub last_update: AtomicI64,      // When the password file read last was modified.
+    pub last_update: AtomicI64, // When the password file read last was modified.
 }
 
 impl UserManager {
     pub fn new() -> Self {
-        UserManager(Arc::new(UserManagerInner { users: AtomicVector::empty(), removed: AtomicVector::empty(), last_update: AtomicI64::new(0) }))
+        UserManager(Arc::new(UserManagerInner { last_update: AtomicI64::new(0) }))
     }
 
     pub fn get_user(&self, login: &str) -> Option<User> {
-        let users = self.0.users.snapshot();
-        users.iter().find(|u| u.username() == login).cloned()
+        USERS.snapshot().iter().find(|u| u.username() == login).cloned()
     }
 
     pub fn update(&self, login: &str, pass: Option<&str>, names: Option<&str>, defblurb: Option<&str>, p: i32) -> User {
         let u = self.get_user(login).unwrap_or_else(|| {
-            // Reuse the user object if the user was removed from the password
-            // file and then restored, so existing sessions still refer to the
-            // same user.
-            let mut removed = self.0.removed.snapshot();
-            let u = match removed.iter().position(|u| u.username() == login) {
-                Some(pos) => {
-                    let u = removed.remove(pos);
-                    self.0.removed.set(removed);
-                    u
+            // Reuse the user object if the user was removed from the password file and then restored, so existing
+            // sessions still refer to the same user.
+            let u = match REMOVED.snapshot().iter().find(|u| u.username() == login) {
+                Some(u) => {
+                    REMOVED.set(REMOVED.snapshot().into_iter().filter(|other| other != u).collect());
+                    u.clone()
                 }
                 None => User::new(login, pass, names, defblurb, p),
             };
-            let mut users = self.0.users.snapshot();
+            let mut users = USERS.snapshot();
             users.push_back(u.clone());
-            self.0.users.set(users);
+            USERS.set(users);
             u
         });
         u.set_password(pass.map(Text::new));
@@ -245,21 +245,21 @@ impl UserManager {
             found.extend(self.get_user("guest"));
 
             // Remove any users no longer in the password file.
-            let (users, gone) = self.0.users.snapshot().into_iter().partition::<Vec<_>, _>(|u| found.contains(u));
-            let mut removed = self.0.removed.snapshot();
-            self.0.users.set(users.into_iter().collect());
+            let (users, gone): (Vec<User>, Vec<User>) = USERS.snapshot().into_iter().partition(|u| found.contains(u));
+            USERS.set(users.into_iter().collect());
             for g in gone {
-                // Close any detached sessions, which could never be reattached.
-                // (Not immediately, since sessions may be in use by the caller.)
+                let mut removed = REMOVED.snapshot();
+                removed.push_back(g.clone());
+                REMOVED.set(removed);
+
+                // Close any detached sessions, which could never be reattached.  (Not immediately, since sessions may
+                // be in use by the caller.)
                 for s in g.sessions().iter().filter(|s| s.telnet().is_none()) {
                     s.removed_user_event();
                 }
-                removed.push_back(g);
             }
-            self.0.removed.set(removed);
 
-            // Save modification time, unless the file could still be modified
-            // again within the same second.
+            // Save modification time, unless the file could still be modified again within the same second.
             self.0.last_update.store(if mtime < Timestamp::now().time() { mtime } else { 0 }, Ordering::Relaxed);
         }
 
@@ -272,7 +272,7 @@ impl UserManager {
     pub fn find_reserved(&self, name: &str) -> Option<(Text, User)> {
         self.update_all(); // Update user accounts.
 
-        let users = self.0.users.snapshot();
+        let users = USERS.snapshot();
         for u in users.iter() {
             if let Some(reserved) = u.find_reserved(name) {
                 return Some((reserved, u.clone()));
