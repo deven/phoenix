@@ -696,44 +696,45 @@ impl Session {
             return false;
         }
 
-        let (session, _, discussion, _) = self.find_sendable(name, false, true, true, true);
-        if let Some(session) = session {
-            if session.user().is_some_and(|u| u == user) && user.privilege.load() > 0 {
-                if session.telnet().is_some() {
-                    if transferring {
-                        telnet.output("Transferring active session...\n");
-                        session.transfer(&telnet);
+        match self.find_sendable(name, false, true, true, true) {
+            (Some(session), _, _, _) => {
+                if session.user().is_some_and(|u| u == user) && user.privilege.load() > 0 {
+                    if session.telnet().is_some() {
+                        if transferring {
+                            telnet.output("Transferring active session...\n");
+                            session.transfer(&telnet);
+                            *self.telnet.lock() = None;
+                            self.close(true);
+                        } else {
+                            let now = if double_check { " now" } else { "" };
+                            telnet.output(&format!("You are{now} attached elsewhere under that name.\n"));
+                            self.set_login_state(LoginState::AwaitingTransferConfirmation, Some("Transfer active session? [no] "));
+                        }
+                    } else {
+                        telnet.output("Attaching to detached session...\n");
+                        session.attach(&telnet);
                         *self.telnet.lock() = None;
                         self.close(true);
-                    } else {
-                        let now = if double_check { " now" } else { "" };
-                        telnet.output(&format!("You are{now} attached elsewhere under that name.\n"));
-                        self.set_login_state(LoginState::AwaitingTransferConfirmation, Some("Transfer active session? [no] "));
                     }
-                    return false;
                 } else {
-                    telnet.output("Attaching to detached session...\n");
-                    session.attach(&telnet);
-                    *self.telnet.lock() = None;
-                    self.close(true);
-                    return false;
+                    let found_name = session.name();
+                    let already = if double_check { "now" } else { "already" };
+                    telnet.output(&format!("The name \"{found_name}\" is {already} in use.  Choose another.\n"));
+                    self.set_login_state(LoginState::AwaitingName, Some("Enter name: "));
                 }
-            } else {
-                let found_name = session.name();
-                let already = if double_check { "now" } else { "already" };
-                telnet.output(&format!("The name \"{found_name}\" is {already} in use.  Choose another.\n"));
-                self.set_login_state(LoginState::AwaitingName, Some("Enter name: "));
-                return false;
-            }
-        } else if let Some(discussion) = discussion {
-            let already = if double_check { "now" } else { "already" };
-            let found_name = &discussion.name;
-            self.output(&format!("There is {already} a discussion named \"{found_name}\".  Choose another name.\n"));
-            self.set_login_state(LoginState::AwaitingName, Some("Enter name: "));
-            return false;
-        }
 
-        true
+                false
+            }
+            (_, _, Some(discussion), _) => {
+                let already = if double_check { "now" } else { "already" };
+                let found_name = &discussion.name;
+                self.output(&format!("There is {already} a discussion named \"{found_name}\".  Choose another name.\n"));
+                self.set_login_state(LoginState::AwaitingName, Some("Enter name: "));
+
+                false
+            }
+            _ => true,
+        }
     }
 
     // Process name prompt response.
@@ -804,8 +805,7 @@ impl Session {
         self.output("\n\nWelcome to Phoenix.  Type \"/help\" for a list of commands.\n\n");
 
         // Make sure discussion A exists.
-        let (session, _, discussion, _) = self.find_sendable("A", false, true, false, true);
-        if session.is_none() && discussion.is_none() {
+        if let (None, _, None, _) = self.find_sendable("A", false, true, false, true) {
             // Silently create the discussion, with logging. (no creator)
             let discussion = Discussion::new(None, "A", "General Discussion", true);
             DISCUSSIONS.lock().insert(0, discussion);
@@ -1233,39 +1233,41 @@ impl Session {
         parse_sendlist(args, &mut target);
         let target = target.trim_matches(isspace);
 
-        let (session, matches) = self.find_session(target);
-        if let Some(session) = session {
-            let who = session.name_user();
-            let name = session.name();
-            let by_who = self.name_user();
-            let by_name = self.name_blurb();
+        match self.find_session(target) {
+            (Some(session), _) => {
+                let who = session.name_user();
+                let name = session.name();
+                let by_who = self.name_user();
+                let by_name = self.name_blurb();
 
-            // Nuke target session.  // XXX Should require confirmation!
-            if drain {
-                self.output(&format!("\"{name}\" has been nuked.\n"));
-            } else {
-                self.output(&format!("\"{name}\" has been nuked immediately.\n"));
-            }
+                // Nuke target session.  // XXX Should require confirmation!
+                if drain {
+                    self.output(&format!("\"{name}\" has been nuked.\n"));
+                } else {
+                    self.output(&format!("\"{name}\" has been nuked immediately.\n"));
+                }
 
-            let telnet = session.telnet();
-            if let Some(telnet) = telnet {
-                let fd = telnet.fd.load();
-                log!("{who} on fd {fd} has been nuked by {by_who}.");
-                telnet.undraw_input();
-                telnet.output(&format!("\x07\x07\x07*** You have been nuked by {by_name}. ***\n"));
-                telnet.redraw_input();
-                // Detach the session (unintentionally), notifying others, or
-                // close the session if it can't be detached, then close the
-                // connection.
-                session.detach(&telnet, false);
-                telnet.close(drain);
-            } else {
-                log!("{who}, detached, has been nuked by {by_who}.");
-                session.close(true);
+                let telnet = session.telnet();
+                if let Some(telnet) = telnet {
+                    let fd = telnet.fd.load();
+                    log!("{who} on fd {fd} has been nuked by {by_who}.");
+                    telnet.undraw_input();
+                    telnet.output(&format!("\x07\x07\x07*** You have been nuked by {by_name}. ***\n"));
+                    telnet.redraw_input();
+                    // Detach the session (unintentionally), notifying others,
+                    // or close the session if it can't be detached, then close
+                    // the connection.
+                    session.detach(&telnet, false);
+                    telnet.close(drain);
+                } else {
+                    log!("{who}, detached, has been nuked by {by_who}.");
+                    session.close(true);
+                }
             }
-        } else {
-            self.output("\x07\x07");
-            self.session_matches(target, &matches);
+            (_, matches) => {
+                self.output("\x07\x07");
+                self.session_matches(target, &matches);
+            }
         }
     }
 
@@ -2271,15 +2273,18 @@ impl Session {
             self.output(&format!("\"{reserved}\" is {a} reserved name. (not created)\n"));
             return;
         }
-        let (session, _, discussion, _) = self.find_sendable(name, false, true, true, true);
-        if let Some(session) = session {
-            let found_name = session.name();
-            self.output(&format!("There is already someone named \"{found_name}\". (not created)\n"));
-            return;
-        } else if let Some(discussion) = discussion {
-            let found_name = &discussion.name;
-            self.output(&format!("There is already a discussion named \"{found_name}\". (not created)\n"));
-            return;
+        match self.find_sendable(name, false, true, true, true) {
+            (Some(session), _, _, _) => {
+                let found_name = session.name();
+                self.output(&format!("There is already someone named \"{found_name}\". (not created)\n"));
+                return;
+            }
+            (_, _, Some(discussion), _) => {
+                let found_name = &discussion.name;
+                self.output(&format!("There is already a discussion named \"{found_name}\". (not created)\n"));
+                return;
+            }
+            _ => {}
         }
         let discussion = Discussion::new(Some(self), name, args, public);
         DISCUSSIONS.lock().push(discussion.clone());
@@ -2301,17 +2306,15 @@ impl Session {
         // Process each discussion name, skipping empty names.
         let mut count = 0;
         while !args.is_empty() {
-            if let Some(name) = getword(&mut args, Comma) {
-                let (discussion, matches) = self.find_discussion(name, false);
-                count += 1;
+            let Some(name) = getword(&mut args, Comma) else { continue };
+            count += 1;
 
-                if let Some(discussion) = discussion {
-                    discussion.destroy(self);
-                } else if let (Some(discussion), _) = self.find_discussion(name, true) {
-                    discussion.destroy(self);
-                } else {
-                    self.discussion_matches(name, &matches);
-                }
+            match self.find_discussion(name, false) {
+                (Some(discussion), _) => discussion.destroy(self),
+                (_, matches) => match self.find_discussion(name, true) {
+                    (Some(discussion), _) => discussion.destroy(self),
+                    _ => self.discussion_matches(name, &matches),
+                },
             }
         }
 
@@ -2332,15 +2335,12 @@ impl Session {
         // Process each discussion name, skipping empty names.
         let mut count = 0;
         while !args.is_empty() {
-            if let Some(name) = getword(&mut args, Comma) {
-                let (discussion, matches) = self.find_discussion(name, false);
-                count += 1;
+            let Some(name) = getword(&mut args, Comma) else { continue };
+            count += 1;
 
-                if let Some(discussion) = discussion {
-                    discussion.join(self);
-                } else {
-                    self.discussion_matches(name, &matches);
-                }
+            match self.find_discussion(name, false) {
+                (Some(discussion), _) => discussion.join(self),
+                (_, matches) => self.discussion_matches(name, &matches),
             }
         }
 
@@ -2361,17 +2361,15 @@ impl Session {
         // Process each discussion name, skipping empty names.
         let mut count = 0;
         while !args.is_empty() {
-            if let Some(name) = getword(&mut args, Comma) {
-                let (discussion, matches) = self.find_discussion(name, false);
-                count += 1;
+            let Some(name) = getword(&mut args, Comma) else { continue };
+            count += 1;
 
-                if let Some(discussion) = discussion {
-                    discussion.quit(self);
-                } else if let (Some(discussion), _) = self.find_discussion(name, true) {
-                    discussion.quit(self);
-                } else {
-                    self.discussion_matches(name, &matches);
-                }
+            match self.find_discussion(name, false) {
+                (Some(discussion), _) => discussion.quit(self),
+                (_, matches) => match self.find_discussion(name, true) {
+                    (Some(discussion), _) => discussion.quit(self),
+                    _ => self.discussion_matches(name, &matches),
+                },
             }
         }
 
@@ -2389,14 +2387,13 @@ impl Session {
             self.output("Usage: /permit <disc> <person>[,<person>...]\n");
             return;
         }
-        let (discussion, matches) = self.find_discussion(name, false);
 
-        if let Some(discussion) = discussion {
-            discussion.permit(self, args);
-        } else if let (Some(discussion), _) = self.find_discussion(name, true) {
-            discussion.permit(self, args);
-        } else {
-            self.discussion_matches(name, &matches);
+        match self.find_discussion(name, false) {
+            (Some(discussion), _) => discussion.permit(self, args),
+            (_, matches) => match self.find_discussion(name, true) {
+                (Some(discussion), _) => discussion.permit(self, args),
+                _ => self.discussion_matches(name, &matches),
+            },
         }
     }
 
@@ -2409,14 +2406,13 @@ impl Session {
             self.output("Usage: /depermit <disc> <person>[,<person>...]\n");
             return;
         }
-        let (discussion, matches) = self.find_discussion(name, false);
 
-        if let Some(discussion) = discussion {
-            discussion.depermit(self, args);
-        } else if let (Some(discussion), _) = self.find_discussion(name, true) {
-            discussion.depermit(self, args);
-        } else {
-            self.discussion_matches(name, &matches);
+        match self.find_discussion(name, false) {
+            (Some(discussion), _) => discussion.depermit(self, args),
+            (_, matches) => match self.find_discussion(name, true) {
+                (Some(discussion), _) => discussion.depermit(self, args),
+                _ => self.discussion_matches(name, &matches),
+            },
         }
     }
 
@@ -2429,14 +2425,13 @@ impl Session {
             self.output("Usage: /appoint <disc> <person>[,<person>...]\n");
             return;
         }
-        let (discussion, matches) = self.find_discussion(name, false);
 
-        if let Some(discussion) = discussion {
-            discussion.appoint(self, args);
-        } else if let (Some(discussion), _) = self.find_discussion(name, true) {
-            discussion.appoint(self, args);
-        } else {
-            self.discussion_matches(name, &matches);
+        match self.find_discussion(name, false) {
+            (Some(discussion), _) => discussion.appoint(self, args),
+            (_, matches) => match self.find_discussion(name, true) {
+                (Some(discussion), _) => discussion.appoint(self, args),
+                _ => self.discussion_matches(name, &matches),
+            },
         }
     }
 
@@ -2449,14 +2444,13 @@ impl Session {
             self.output("Usage: /unappoint <disc> <person>[,<person>...]\n");
             return;
         }
-        let (discussion, matches) = self.find_discussion(name, false);
 
-        if let Some(discussion) = discussion {
-            discussion.unappoint(self, args);
-        } else if let (Some(discussion), _) = self.find_discussion(name, true) {
-            discussion.unappoint(self, args);
-        } else {
-            self.discussion_matches(name, &matches);
+        match self.find_discussion(name, false) {
+            (Some(discussion), _) => discussion.unappoint(self, args),
+            (_, matches) => match self.find_discussion(name, true) {
+                (Some(discussion), _) => discussion.unappoint(self, args),
+                _ => self.discussion_matches(name, &matches),
+            },
         }
     }
 
@@ -2487,16 +2481,19 @@ impl Session {
             self.output(&format!("\"{reserved}\" is a reserved name.  (name unchanged)\n"));
             return;
         }
-        let (session, _, discussion, _) = self.find_sendable(args, false, true, true, true);
-        if let Some(session) = session {
-            if session != *self {
-                self.output("That name is already in use.  (name unchanged)\n");
+        match self.find_sendable(args, false, true, true, true) {
+            (Some(session), _, _, _) => {
+                if session != *self {
+                    self.output("That name is already in use.  (name unchanged)\n");
+                    return;
+                }
+            }
+            (_, _, Some(discussion), _) => {
+                let found_name = &discussion.name;
+                self.output(&format!("There is already a discussion named \"{found_name}\". (name unchanged)\n"));
                 return;
             }
-        } else if let Some(discussion) = discussion {
-            let found_name = &discussion.name;
-            self.output(&format!("There is already a discussion named \"{found_name}\". (name unchanged)\n"));
-            return;
+            _ => {}
         }
         self.enqueue_others(RenameNotify::new(&self.name(), args, 0));
         self.output(&format!("You have changed your name to \"{args}\".\n"));
