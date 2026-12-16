@@ -119,6 +119,8 @@ impl From<u8> for LoginState {
 // set of sessions or discussions which matched it.
 pub type Sendable = (Option<Session>, Vec<Session>, Option<Discussion>, Vec<Discussion>);
 
+pub const REPORT_IDLE_DEFAULT: i32 = 10; // Report idle time of this many minutes or more.
+
 pub static SESSION_COUNTER: AtomicUsize = AtomicUsize::new(1); // Next session ID.
 static INITS: LazyLock<AtomicVector<Session>> = LazyLock::new(AtomicVector::empty); // List of sessions initializing.
 static SESSIONS: LazyLock<AtomicVector<Session>> = LazyLock::new(AtomicVector::empty); // List of signed-on sessions.
@@ -1785,7 +1787,7 @@ impl Session {
         if self.priv_level() > 0 && self.user().is_some_and(|user| user.removed()) {
             self.output("Your account has been removed, so you cannot detach.  Use /bye to sign off.\n");
         } else if self.priv_level() > 0 {
-            self.reset_idle(10);
+            self.reset_idle(REPORT_IDLE_DEFAULT);
             self.output("You have been detached.\n");
             self.enqueue_output();
             if let Some(telnet) = self.telnet() {
@@ -2518,7 +2520,7 @@ impl Session {
             let blurb = start.trim_end_matches(isspace);
             if blurb.eq_ignore_ascii_case("off") {
                 if entry || self.has_blurb() {
-                    self.reset_idle(10);
+                    self.reset_idle(REPORT_IDLE_DEFAULT);
                     self.remove_blurb();
                     if !entry {
                         self.output("Your blurb has been turned off.\n");
@@ -2529,14 +2531,14 @@ impl Session {
             } else {
                 let quoted = blurb.len() > 1 && blurb.starts_with('"') && blurb.ends_with('"');
                 let bracketed = blurb.starts_with('[') && blurb.ends_with(']');
-                self.reset_idle(10);
+                self.reset_idle(REPORT_IDLE_DEFAULT);
                 self.set_blurb(Some(Text::new(if quoted || bracketed { &blurb[1..blurb.len() - 1] } else { blurb })));
                 if !entry && let Some(blurb) = self.blurb() {
                     self.output(&format!("Your blurb has been set to [{blurb}].\n"));
                 }
             }
         } else if entry {
-            self.reset_idle(10);
+            self.reset_idle(REPORT_IDLE_DEFAULT);
             self.remove_blurb();
         } else if let Some(blurb) = self.blurb() {
             self.output(&format!("Your blurb is currently set to [{blurb}].\n"));
@@ -2547,7 +2549,7 @@ impl Session {
 
     // Do /here command.
     pub fn do_here(&self, args: &str) {
-        self.reset_idle(10);
+        self.reset_idle(REPORT_IDLE_DEFAULT);
         let args = args.trim_start_matches(SPACE);
         if !args.is_empty() {
             self.do_blurb(args, false);
@@ -2559,7 +2561,7 @@ impl Session {
 
     // Do /away command.
     pub fn do_away(&self, args: &str) {
-        self.reset_idle(10);
+        self.reset_idle(REPORT_IDLE_DEFAULT);
         let args = args.trim_start_matches(SPACE);
         if !args.is_empty() {
             self.do_blurb(args, false);
@@ -2571,7 +2573,7 @@ impl Session {
 
     // Do /busy command.
     pub fn do_busy(&self, args: &str) {
-        self.reset_idle(10);
+        self.reset_idle(REPORT_IDLE_DEFAULT);
         let args = args.trim_start_matches(SPACE);
         if !args.is_empty() {
             self.do_blurb(args, false);
@@ -2583,7 +2585,7 @@ impl Session {
 
     // Do /gone command.
     pub fn do_gone(&self, args: &str) {
-        self.reset_idle(10);
+        self.reset_idle(REPORT_IDLE_DEFAULT);
         let args = args.trim_start_matches(SPACE);
         if !args.is_empty() {
             self.do_blurb(args, false);
@@ -3392,7 +3394,7 @@ impl Session {
             self.output("[Warning: you are still listed as \"busy\".]\n");
         }
 
-        self.reset_idle(10);
+        self.reset_idle(REPORT_IDLE_DEFAULT);
 
         self.output("(message sent to ");
         let mut first = true;
