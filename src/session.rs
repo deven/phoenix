@@ -10,6 +10,7 @@
 use crate::VERSION;
 use crate::constants::*;
 use crate::discussion::Discussion;
+use crate::format_text;
 use crate::name::Name;
 use crate::outbuf::OutputBuffer;
 use crate::output::*;
@@ -441,10 +442,10 @@ impl Session {
     }
 
     // Get the current user name with the account name, as used in the log.
-    pub fn name_user(&self) -> String {
+    pub fn name_user(&self) -> Text {
         let name = self.name_only();
         let user_name = self.user_name();
-        format!("{name} ({user_name})")
+        format_text!("{name} ({user_name})")
     }
 
     // Close a detached session if its user has been removed from the password
@@ -1422,7 +1423,7 @@ impl Session {
 
         if args == "!" {
             Self::announce(&format!("*** {name} has restarted Phoenix! ***\n"));
-            self.server().schedule_restart(&who, None);
+            self.server().schedule_restart(who, None);
         } else if match_(&mut args, "cancel", 0) {
             match self.server().cancel_shutdown() {
                 Some(false) => {
@@ -1441,7 +1442,7 @@ impl Session {
                 return;
             };
             Self::announce(&format!("*** {name} has restarted Phoenix! ***\n"));
-            self.server().schedule_restart(&who, Some(seconds));
+            self.server().schedule_restart(who, Some(seconds));
         }
     }
 
@@ -1453,7 +1454,7 @@ impl Session {
 
         if args == "!" {
             Self::announce(&format!("*** {name} has shut down Phoenix! ***\n"));
-            self.server().schedule_shutdown(&who, None);
+            self.server().schedule_shutdown(who, None);
         } else if match_(&mut args, "cancel", 0) {
             match self.server().cancel_shutdown() {
                 Some(false) => {
@@ -1472,7 +1473,7 @@ impl Session {
                 return;
             };
             Self::announce(&format!("*** {name} has shut down Phoenix! ***\n"));
-            self.server().schedule_shutdown(&who, Some(seconds));
+            self.server().schedule_shutdown(who, Some(seconds));
         }
     }
 

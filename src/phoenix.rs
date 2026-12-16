@@ -8,6 +8,7 @@
 //
 
 use crate::VERSION;
+use crate::format_text;
 use crate::server::Server;
 use crate::session::Session;
 use crate::string::{isspace, latin1, scan_int, strerror};
@@ -179,8 +180,8 @@ pub fn quit(server: &Server, sig: i32) {
     if server.shutdown_handle().is_some() {
         log!("Additional shutdown signal {sig} received.");
     } else {
-        let signal = format!("signal {sig}");
-        server.schedule_shutdown(&signal, Some(5));
+        let signal = format_text!("signal {sig}");
+        server.schedule_shutdown(signal, Some(5));
     }
 }
 

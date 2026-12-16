@@ -10,6 +10,7 @@
 use crate::phoenix::{SERVER, SERVER_PATH, close_log, crash, duration, error, log, quit, warn};
 use crate::session::Session;
 use crate::telnet::Telnet;
+use crate::text::Text;
 use crossbeam_utils::atomic::AtomicCell;
 use parking_lot::Mutex;
 use socket2::{Domain, SockAddr, Socket, Type};
@@ -253,12 +254,12 @@ impl Server {
     }
 
     // Schedule a server restart, immediately if no time is given.
-    pub fn schedule_restart(&self, who: &str, seconds: Option<i64>) {
+    pub fn schedule_restart(&self, who: Text, seconds: Option<i64>) {
         self.schedule_shutdown_or_restart(who, seconds, true);
     }
 
     // Schedule a server shutdown, immediately if no time is given.
-    pub fn schedule_shutdown(&self, who: &str, seconds: Option<i64>) {
+    pub fn schedule_shutdown(&self, who: Text, seconds: Option<i64>) {
         self.schedule_shutdown_or_restart(who, seconds, false);
     }
 
@@ -273,7 +274,7 @@ impl Server {
     }
 
     // Schedule a server shutdown or restart, immediately if no time is given.
-    pub fn schedule_shutdown_or_restart(&self, who: &str, seconds: Option<i64>, restart: bool) {
+    pub fn schedule_shutdown_or_restart(&self, who: Text, seconds: Option<i64>, restart: bool) {
         // Cancel any existing shutdown.
         self.cancel_shutdown();
 
