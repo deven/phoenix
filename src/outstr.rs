@@ -15,8 +15,8 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 #[derive(Debug)]
-struct OutputStreamObject {
-    output: Option<Arc<dyn OutputObj>>,
+pub struct OutputStreamObject {
+    pub output: Option<Arc<dyn OutputObj>>,
 }
 
 impl OutputStreamObject {
@@ -28,9 +28,9 @@ impl OutputStreamObject {
 
 #[derive(Debug)]
 pub struct OutputStream {
-    queue: Mutex<VecDeque<OutputStreamObject>>, // queue of output objects
-    acknowledged: AtomicCell<usize>,            // count of acknowledged objects in queue
-    sent: AtomicCell<usize>,                    // count of sent objects in queue
+    pub queue: Mutex<VecDeque<OutputStreamObject>>, // queue of output objects
+    pub acknowledged: AtomicCell<usize>,            // count of acknowledged objects in queue
+    pub sent: AtomicCell<usize>,                    // count of sent objects in queue
 }
 
 impl OutputStream {

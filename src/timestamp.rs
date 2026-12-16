@@ -12,7 +12,7 @@ use std::ops::Sub;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Timestamp {
-    time: i64,
+    pub time: i64,
 }
 
 impl Timestamp {

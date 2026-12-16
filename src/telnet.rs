@@ -88,9 +88,9 @@ static COUNT: AtomicCell<i32> = AtomicCell::new(0); // Count of telnet connectio
 // for select() by the C++ FDTable class.)
 #[derive(Debug)]
 pub struct Select {
-    read: AtomicCell<bool>,  // selected for reading?
-    write: AtomicCell<bool>, // selected for writing?
-    changed: Notify,         // notified when selection changes
+    pub read: AtomicCell<bool>,  // selected for reading?
+    pub write: AtomicCell<bool>, // selected for writing?
+    pub changed: Notify,         // notified when selection changes
 }
 
 impl Select {
@@ -154,8 +154,8 @@ impl Eq for Telnet {}
 pub struct TelnetInner {
     pub server: Server,                                     // server this connection belongs to
     pub fd: AtomicCell<RawFd>,                              // file descriptor
-    select: Select,                                         // I/O events selected
-    stream: Mutex<Option<Arc<TcpStream>>>,                  // TCP connection
+    pub select: Select,                                     // I/O events selected
+    pub stream: Mutex<Option<Arc<TcpStream>>>,              // TCP connection
     pub width: AtomicCell<i32>,                             // current screen width
     pub height: AtomicCell<i32>,                            // current screen height
     pub naws_width: AtomicCell<i32>,                        // NAWS negotiated screen width

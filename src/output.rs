@@ -76,8 +76,8 @@ pub trait OutputObj: Debug + Send + Sync {
 
 #[derive(Debug)]
 pub struct TextOutput {
-    base: OutputBase,
-    text: String,
+    pub base: OutputBase,
+    pub text: String,
 }
 
 impl TextOutput {
@@ -98,7 +98,7 @@ impl OutputObj for TextOutput {
 
 #[derive(Debug)]
 pub struct Message {
-    base: OutputBase,
+    pub base: OutputBase,
     pub from: Name,
     pub to: Arc<Sendlist>,
     pub text: Text,
@@ -122,8 +122,8 @@ impl OutputObj for Message {
 
 #[derive(Debug)]
 pub struct EntryNotify {
-    base: OutputBase,
-    name: Name,
+    pub base: OutputBase,
+    pub name: Name,
 }
 
 impl EntryNotify {
@@ -146,8 +146,8 @@ impl OutputObj for EntryNotify {
 
 #[derive(Debug)]
 pub struct ExitNotify {
-    base: OutputBase,
-    name: Name,
+    pub base: OutputBase,
+    pub name: Name,
 }
 
 impl ExitNotify {
@@ -170,8 +170,8 @@ impl OutputObj for ExitNotify {
 
 #[derive(Debug)]
 pub struct TransferNotify {
-    base: OutputBase,
-    name: Name,
+    pub base: OutputBase,
+    pub name: Name,
 }
 
 impl TransferNotify {
@@ -194,8 +194,8 @@ impl OutputObj for TransferNotify {
 
 #[derive(Debug)]
 pub struct AttachNotify {
-    base: OutputBase,
-    name: Name,
+    pub base: OutputBase,
+    pub name: Name,
 }
 
 impl AttachNotify {
@@ -218,9 +218,9 @@ impl OutputObj for AttachNotify {
 
 #[derive(Debug)]
 pub struct DetachNotify {
-    base: OutputBase,
-    name: Name,
-    intentional: bool,
+    pub base: OutputBase,
+    pub name: Name,
+    pub intentional: bool,
 }
 
 impl DetachNotify {
@@ -247,8 +247,8 @@ impl OutputObj for DetachNotify {
 
 #[derive(Debug)]
 pub struct HereNotify {
-    base: OutputBase,
-    name: Name,
+    pub base: OutputBase,
+    pub name: Name,
 }
 
 impl HereNotify {
@@ -271,8 +271,8 @@ impl OutputObj for HereNotify {
 
 #[derive(Debug)]
 pub struct AwayNotify {
-    base: OutputBase,
-    name: Name,
+    pub base: OutputBase,
+    pub name: Name,
 }
 
 impl AwayNotify {
@@ -295,8 +295,8 @@ impl OutputObj for AwayNotify {
 
 #[derive(Debug)]
 pub struct BusyNotify {
-    base: OutputBase,
-    name: Name,
+    pub base: OutputBase,
+    pub name: Name,
 }
 
 impl BusyNotify {
@@ -319,8 +319,8 @@ impl OutputObj for BusyNotify {
 
 #[derive(Debug)]
 pub struct GoneNotify {
-    base: OutputBase,
-    name: Name,
+    pub base: OutputBase,
+    pub name: Name,
 }
 
 impl GoneNotify {
@@ -343,9 +343,9 @@ impl OutputObj for GoneNotify {
 
 #[derive(Debug)]
 pub struct CreateNotify {
-    base: OutputBase,
-    discussion: Discussion,
-    public: bool, // Was discussion public at the time?
+    pub base: OutputBase,
+    pub discussion: Discussion,
+    pub public: bool, // Was discussion public at the time?
 }
 
 impl CreateNotify {
@@ -377,9 +377,9 @@ impl OutputObj for CreateNotify {
 
 #[derive(Debug)]
 pub struct DestroyNotify {
-    base: OutputBase,
-    discussion: Discussion,
-    name: Name,
+    pub base: OutputBase,
+    pub discussion: Discussion,
+    pub name: Name,
 }
 
 impl DestroyNotify {
@@ -407,9 +407,9 @@ impl OutputObj for DestroyNotify {
 
 #[derive(Debug)]
 pub struct JoinNotify {
-    base: OutputBase,
-    discussion: Discussion,
-    name: Name,
+    pub base: OutputBase,
+    pub discussion: Discussion,
+    pub name: Name,
 }
 
 impl JoinNotify {
@@ -433,9 +433,9 @@ impl OutputObj for JoinNotify {
 
 #[derive(Debug)]
 pub struct QuitNotify {
-    base: OutputBase,
-    discussion: Discussion,
-    name: Name,
+    pub base: OutputBase,
+    pub discussion: Discussion,
+    pub name: Name,
 }
 
 impl QuitNotify {
@@ -459,9 +459,9 @@ impl OutputObj for QuitNotify {
 
 #[derive(Debug)]
 pub struct PublicNotify {
-    base: OutputBase,
-    discussion: Discussion,
-    name: Name,
+    pub base: OutputBase,
+    pub discussion: Discussion,
+    pub name: Name,
 }
 
 impl PublicNotify {
@@ -485,9 +485,9 @@ impl OutputObj for PublicNotify {
 
 #[derive(Debug)]
 pub struct PrivateNotify {
-    base: OutputBase,
-    discussion: Discussion,
-    name: Name,
+    pub base: OutputBase,
+    pub discussion: Discussion,
+    pub name: Name,
 }
 
 impl PrivateNotify {
@@ -515,11 +515,11 @@ impl OutputObj for PrivateNotify {
 
 #[derive(Debug)]
 pub struct PermitNotify {
-    base: OutputBase,
-    discussion: Discussion,
-    name: Name,
-    is_explicit: bool,
-    public: bool, // Was discussion public at the time?
+    pub base: OutputBase,
+    pub discussion: Discussion,
+    pub name: Name,
+    pub is_explicit: bool,
+    pub public: bool, // Was discussion public at the time?
 }
 
 impl PermitNotify {
@@ -560,13 +560,13 @@ impl OutputObj for PermitNotify {
 
 #[derive(Debug)]
 pub struct DepermitNotify {
-    base: OutputBase,
-    discussion: Discussion,
-    name: Name,
-    is_explicit: bool,
-    public: bool, // Was discussion public at the time?
-    removed: Option<Name>,
-    removed_session: Option<Session>, // Session removed, if any.
+    pub base: OutputBase,
+    pub discussion: Discussion,
+    pub name: Name,
+    pub is_explicit: bool,
+    pub public: bool, // Was discussion public at the time?
+    pub removed: Option<Name>,
+    pub removed_session: Option<Session>, // Session removed, if any.
 }
 
 impl DepermitNotify {
@@ -619,11 +619,11 @@ impl OutputObj for DepermitNotify {
 
 #[derive(Debug)]
 pub struct AppointNotify {
-    base: OutputBase,
-    discussion: Discussion,
-    appointer: Name,
-    appointee: Name,
-    appointee_session: Session, // Session appointed.
+    pub base: OutputBase,
+    pub discussion: Discussion,
+    pub appointer: Name,
+    pub appointee: Name,
+    pub appointee_session: Session, // Session appointed.
 }
 
 impl AppointNotify {
@@ -654,11 +654,11 @@ impl OutputObj for AppointNotify {
 
 #[derive(Debug)]
 pub struct UnappointNotify {
-    base: OutputBase,
-    discussion: Discussion,
-    unappointer: Name,
-    unappointee: Name,
-    unappointee_session: Session, // Session unappointed.
+    pub base: OutputBase,
+    pub discussion: Discussion,
+    pub unappointer: Name,
+    pub unappointee: Name,
+    pub unappointee_session: Session, // Session unappointed.
 }
 
 impl UnappointNotify {
@@ -689,9 +689,9 @@ impl OutputObj for UnappointNotify {
 
 #[derive(Debug)]
 pub struct RenameNotify {
-    base: OutputBase,
-    oldname: Text,
-    newname: Text,
+    pub base: OutputBase,
+    pub oldname: Text,
+    pub newname: Text,
 }
 
 impl RenameNotify {

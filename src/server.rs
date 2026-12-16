@@ -34,13 +34,13 @@ pub struct Server(pub Arc<ServerInner>);
 // Data about the server.
 #[derive(Debug)]
 pub struct ServerInner {
-    pub port: i32,                                   // TCP port the server listens on
-    pub debug: AtomicCell<bool>,                     // Running in the foreground?
-    listener: Mutex<Option<std::net::TcpListener>>,  // Listening socket (until the server runs).
-    connections: Mutex<BTreeMap<RawFd, Telnet>>,     // Open telnet connections, by file descriptor.
-    ready: Notify,                                   // Notified after an event is handled.
-    pub shutdown_handle: Mutex<Option<AbortHandle>>, // Handle of shutdown or restart task, if any.
-    pub restarting: AtomicCell<bool>,                // Is the server restarting, not shutting down?
+    pub port: i32,                                      // TCP port the server listens on
+    pub debug: AtomicCell<bool>,                        // Running in the foreground?
+    pub listener: Mutex<Option<std::net::TcpListener>>, // Listening socket (until the server runs).
+    pub connections: Mutex<BTreeMap<RawFd, Telnet>>,    // Open telnet connections, by file descriptor.
+    pub ready: Notify,                                  // Notified after an event is handled.
+    pub shutdown_handle: Mutex<Option<AbortHandle>>,    // Handle of shutdown or restart task, if any.
+    pub restarting: AtomicCell<bool>,                   // Is the server restarting, not shutting down?
 }
 
 // Time between the final warning and the shutdown or restart.

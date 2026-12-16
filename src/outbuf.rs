@@ -14,7 +14,7 @@ use std::collections::VecDeque;
 // Output buffer consisting of a queue of output blocks.
 #[derive(Debug)]
 pub struct OutputBuffer {
-    blocks: VecDeque<Block>,
+    pub blocks: VecDeque<Block>,
 }
 
 impl OutputBuffer {
