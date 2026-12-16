@@ -470,12 +470,19 @@ fn fold_char(c: char) -> String {
 // original went, so that a match in the folded string can be found in the
 // original.  (Folding can change the length: "\u{df}" folds to "ss".)
 struct Folded {
-    text: String,                // The folded string.
-    bounds: Vec<(usize, usize)>, // Each character boundary: (in folded, in original).
+    text: String, // The folded string.
+
+    // Each character boundary: (in folded, in original).  None if the
+    // original is ASCII: then every position is a boundary, and nothing moved.
+    bounds: Option<Vec<(usize, usize)>>,
 }
 
 impl Folded {
     fn new(s: &str) -> Self {
+        if s.is_ascii() {
+            return Folded { text: s.to_ascii_lowercase(), bounds: None };
+        }
+
         let mut text = String::with_capacity(s.len());
         let mut bounds = Vec::with_capacity(s.len() + 1);
 
@@ -488,37 +495,73 @@ impl Folded {
             }
         }
         bounds.push((text.len(), s.len()));
-        Folded { text, bounds }
+        Folded { text, bounds: Some(bounds) }
     }
 
     // Map a position in the folded string to the original, if it is at a
     // character boundary of the original.
     fn original(&self, folded: usize) -> Option<usize> {
-        let index = self.bounds.binary_search_by_key(&folded, |&(folded, _)| folded).ok()?;
-        Some(self.bounds[index].1)
+        match &self.bounds {
+            None => Some(folded),
+            Some(bounds) => {
+                let index = bounds.binary_search_by_key(&folded, |&(folded, _)| folded).ok()?;
+                Some(bounds[index].1)
+            }
+        }
+    }
+
+    // Every character boundary of the original string.
+    fn boundaries(&self) -> Box<dyn DoubleEndedIterator<Item = usize> + '_> {
+        match &self.bounds {
+            None => Box::new(0..=self.text.len()),
+            Some(bounds) => Box::new(bounds.iter().map(|&(_, pos)| pos)),
+        }
+    }
+
+    // The first match of a folded pattern at or after a position in the
+    // folded string, as a range of the original string, with the position
+    // in the folded string where the match ends.
+    fn next_match(&self, pat: &str, mut from: usize) -> Option<(Range<usize>, usize)> {
+        while let Some(found) = self.text[from..].find(pat) {
+            let start = from + found;
+            let end = start + pat.len();
+            if let (Some(a), Some(b)) = (self.original(start), self.original(end)) {
+                return Some((a..b, end));
+            }
+            // Not on character boundaries of the original; look further on.
+            from = start + self.text[start..].chars().next().map_or(1, char::len_utf8);
+        }
+        None
+    }
+
+    // The last match of a folded pattern which ends at or before a position
+    // in the folded string, as a range of the original string, with the
+    // position in the folded string where the match starts.
+    fn prev_match(&self, pat: &str, mut to: usize) -> Option<(Range<usize>, usize)> {
+        while let Some(start) = self.text[..to].rfind(pat) {
+            let end = start + pat.len();
+            if let (Some(a), Some(b)) = (self.original(start), self.original(end)) {
+                return Some((a..b, start));
+            }
+            // Not on character boundaries of the original; look further back.
+            to = end - self.text[..end].chars().next_back().map_or(1, char::len_utf8);
+        }
+        None
     }
 
     // All matches of a folded pattern, as ranges of the original string: from
     // the left, not overlapping.  (An empty pattern matches at every
     // character boundary, as it does for str.)
     fn matches(&self, pat: &str) -> Vec<Range<usize>> {
-        let mut ranges = Vec::new();
-
         if pat.is_empty() {
-            return self.bounds.iter().map(|&(_, pos)| pos..pos).collect();
+            return self.boundaries().map(|pos| pos..pos).collect();
         }
 
+        let mut ranges = Vec::new();
         let mut from = 0;
-        while let Some(found) = self.text[from..].find(pat) {
-            let start = from + found;
-            let end = start + pat.len();
-            if let (Some(a), Some(b)) = (self.original(start), self.original(end)) {
-                ranges.push(a..b);
-                from = end;
-            } else {
-                // Not on character boundaries of the original; look further on.
-                from = start + self.text[start..].chars().next().map_or(1, char::len_utf8);
-            }
+        while let Some((found, end)) = self.next_match(pat, from) {
+            ranges.push(found);
+            from = end;
         }
         ranges
     }
@@ -526,22 +569,15 @@ impl Folded {
     // All matches of a folded pattern, as ranges of the original string: from
     // the right, not overlapping.
     fn rmatches(&self, pat: &str) -> Vec<Range<usize>> {
-        let mut ranges = Vec::new();
-
         if pat.is_empty() {
-            return self.bounds.iter().rev().map(|&(_, pos)| pos..pos).collect();
+            return self.boundaries().rev().map(|pos| pos..pos).collect();
         }
 
+        let mut ranges = Vec::new();
         let mut to = self.text.len();
-        while let Some(start) = self.text[..to].rfind(pat) {
-            let end = start + pat.len();
-            if let (Some(a), Some(b)) = (self.original(start), self.original(end)) {
-                ranges.push(a..b);
-                to = start;
-            } else {
-                // Not on character boundaries of the original; look further back.
-                to = end - self.text[..end].chars().next_back().map_or(1, char::len_utf8);
-            }
+        while let Some((found, start)) = self.prev_match(pat, to) {
+            ranges.push(found);
+            to = start;
         }
         ranges
     }
@@ -829,6 +865,11 @@ impl TextStr {
     fn prefix_len(&self, matcher: &mut Matcher) -> Option<usize> {
         match matcher {
             Matcher::Text(pat) => {
+                // If the text is ASCII as far as the pattern goes, nothing
+                // there moves when it is folded: compare the bytes.
+                if let Some(start) = self.0.as_bytes().get(..pat.len()).filter(|start| start.is_ascii()) {
+                    return start.eq_ignore_ascii_case(pat.as_bytes()).then_some(pat.len());
+                }
                 let folded = Folded::new(&self.0);
                 if folded.text.starts_with(pat.as_str()) { folded.original(pat.len()) } else { None }
             }
@@ -840,6 +881,12 @@ impl TextStr {
     fn suffix_start(&self, matcher: &mut Matcher) -> Option<usize> {
         match matcher {
             Matcher::Text(pat) => {
+                // If the end of the text is ASCII as far as the pattern
+                // goes, nothing there moves when it is folded.
+                let start = self.len().checked_sub(pat.len());
+                if let Some(end) = start.and_then(|start| self.0.as_bytes().get(start..)).filter(|end| end.is_ascii()) {
+                    return if end.eq_ignore_ascii_case(pat.as_bytes()) { start } else { None };
+                }
                 let folded = Folded::new(&self.0);
                 if folded.text.ends_with(pat.as_str()) { folded.original(folded.text.len() - pat.len()) } else { None }
             }
@@ -864,12 +911,23 @@ impl TextStr {
 
     /// Finds the byte index of the first match of the pattern.
     pub fn find<'p>(&self, pat: impl TextPattern<'p>) -> Option<usize> {
-        self.match_ranges(&mut pat.into_matcher()).first().map(|found| found.start)
+        match pat.into_matcher() {
+            Matcher::Text(pat) if pat.is_empty() => Some(0),
+            Matcher::Text(pat) => Folded::new(&self.0).next_match(&pat, 0).map(|(found, _)| found.start),
+            Matcher::Char(mut test) => self.0.char_indices().find(|&(_, c)| test(c)).map(|(pos, _)| pos),
+        }
     }
 
     /// Finds the byte index of the last match of the pattern.
     pub fn rfind<'p>(&self, pat: impl TextPattern<'p>) -> Option<usize> {
-        self.rmatch_ranges(&mut pat.into_matcher()).first().map(|found| found.start)
+        match pat.into_matcher() {
+            Matcher::Text(pat) if pat.is_empty() => Some(self.len()),
+            Matcher::Text(pat) => {
+                let folded = Folded::new(&self.0);
+                folded.prev_match(&pat, folded.text.len()).map(|(found, _)| found.start)
+            }
+            Matcher::Char(mut test) => self.0.char_indices().rev().find(|&(_, c)| test(c)).map(|(pos, _)| pos),
+        }
     }
 
     /// Splits this text at each match of the pattern.
