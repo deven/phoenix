@@ -181,8 +181,8 @@ pub fn quit(server: &Server, sig: i32) {
 }
 
 // Get system uptime, if available.
-pub fn system_uptime() -> i32 {
-    fs::read_to_string("/proc/uptime").ok().and_then(|uptime| scan_int(&uptime)).unwrap_or(0)
+pub fn system_uptime() -> i64 {
+    fs::read_to_string("/proc/uptime").ok().and_then(|uptime| scan_int(&uptime)).map_or(0, i64::from)
 }
 
 pub fn trim(input: &mut &str) {

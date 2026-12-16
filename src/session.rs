@@ -118,7 +118,7 @@ impl From<u8> for LoginState {
 // matched it.
 pub type Sendable = (Option<Session>, Vec<Session>, Option<Discussion>, Vec<Discussion>);
 
-pub const REPORT_IDLE_DEFAULT: i32 = 10; // Report idle time of this many minutes or more.
+pub const REPORT_IDLE_DEFAULT: i64 = 10; // Report idle time of this many minutes or more.
 
 pub static SESSION_COUNTER: AtomicUsize = AtomicUsize::new(1); // Next session ID.
 static INITS: LazyLock<AtomicVector<Session>> = LazyLock::new(AtomicVector::empty); // List of sessions initializing.
@@ -1295,7 +1295,7 @@ impl Session {
     }
 
     // Print time value, long format.
-    pub fn print_time_long(&self, minutes: i32) {
+    pub fn print_time_long(&self, minutes: i64) {
         let mut format = 0; // 0 = verbose, 1 = both, 2 = terse.
 
         // Determine time format to use.
@@ -1366,9 +1366,9 @@ impl Session {
     }
 
     // Reset/return idle time, maybe report.
-    pub fn reset_idle(&self, min: i32) -> i32 {
+    pub fn reset_idle(&self, min: i64) -> i64 {
         let now = Timestamp::now();
-        let idle = ((now - self.idle_since()) / 60) as i32;
+        let idle = (now - self.idle_since()) / 60;
 
         if min != 0 && idle >= min {
             self.output("[You were idle for");
@@ -1385,25 +1385,23 @@ impl Session {
         let now = Timestamp::now();
         let args = args.as_bytes();
         let mut pos = 0;
-        let (mut days, mut hours) = (Some(0), Some(0));
-        let mut idle = ((now - self.idle_since()) / 60) as i32;
+        let (mut days, mut hours) = (0i64, 0i64);
+        let mut idle = (now - self.idle_since()) / 60;
 
         let skip_space = |pos: &mut usize| {
             while *pos < args.len() && isspace(args[*pos] as char) {
                 *pos += 1;
             }
         };
-        // Parse a number.  Returns None if the number is too large.
+        // Parse a number.  (It saturates if it is too large, as does the arithmetic below.  The C++ code limits each number
+        // to 8 digits and answers "Time specification too large." instead.)
         let get_number = |pos: &mut usize| {
             let mut num = 0i64;
             while *pos < args.len() && isdigit(args[*pos] as char) {
-                if num > 9999999 {
-                    return None; // Limit numbers to 8 digits.
-                }
-                num = num * 10 + i64::from(args[*pos] - b'0');
+                num = num.saturating_mul(10).saturating_add(i64::from(args[*pos] - b'0'));
                 *pos += 1;
             }
-            Some(num)
+            num
         };
 
         skip_space(&mut pos);
@@ -1427,47 +1425,38 @@ impl Session {
             num = get_number(&mut pos);
             skip_space(&mut pos);
         }
-        let minutes = num;
-
-        // (If a number is too large, the rest isn't looked at.)
-        let when = match (days, hours, minutes) {
-            (Some(days), Some(hours), Some(minutes)) => {
-                if pos < args.len() {
-                    // Anything else is an error.
-                    self.output("Syntax error in time specification.  Format: <d>d<hh>:<mm>\n");
-                    return;
-                }
-                now.time() - ((days * 24 + hours) * 60 + minutes) * 60
-            }
-            _ => -1,
-        };
-        if when < 0 {
-            self.output("Time specification too large.\n");
+        if pos < args.len() {
+            // Anything else is an error.
+            self.output("Syntax error in time specification.  Format: <d>d<hh>:<mm>\n");
             return;
         }
+        let minutes = num;
+        let seconds = days.saturating_mul(24).saturating_add(hours).saturating_mul(60).saturating_add(minutes).saturating_mul(60);
+        let when = now.time().saturating_sub(seconds);
 
         if when < self.login_time().time() && self.priv_level() < 50 {
             self.output("Sorry, you can't be idle longer than you've been signed on.\n");
             return;
         } else {
-            self.set_idle_since(Timestamp::new(when));
+            // No earlier than the start of 1970.  (A time of 0 would mean "now".)
+            self.set_idle_since(Timestamp::new(when.max(1)));
             if self.idle_since() < self.login_time() {
                 self.set_login_time(self.idle_since());
             }
         }
 
-        if idle != 0 && i64::from(idle) != (now - self.idle_since()) / 60 {
+        if idle != 0 && idle != (now - self.idle_since()) / 60 {
             self.output("[You were idle for");
             self.print_time_long(idle);
             self.output(".]\n");
         }
 
-        if i64::from(idle) == (now - self.idle_since()) / 60 {
+        if idle == (now - self.idle_since()) / 60 {
             self.output("Your idle time is still");
             self.print_time_long(idle);
             self.output(".\n");
         } else {
-            idle = ((now - self.idle_since()) / 60) as i32;
+            idle = (now - self.idle_since()) / 60;
             if idle != 0 {
                 self.output("Your idle time has been set to");
                 self.print_time_long(idle);
@@ -1703,7 +1692,7 @@ impl Session {
                 let now = Timestamp::now();
 
                 self.output("Your idle time is");
-                self.print_time_long(((now - self.idle_since()) / 60) as i32);
+                self.print_time_long((now - self.idle_since()) / 60);
                 self.output(".\n");
             } else if match_(&mut var, "time_format", 0) {
                 self.output("Your time format is ");
@@ -1726,7 +1715,7 @@ impl Session {
                 } else {
                     let now = Timestamp::now();
 
-                    ((now.time() - server.server_start_time()) / 60) as i32
+                    (now.time() - server.server_start_time()) / 60
                 };
 
                 self.output("This server has been running for");
@@ -1926,7 +1915,7 @@ impl Session {
         sendlist.expand(who, None);
 
         for s in Self::sessions() {
-            let idle = ((now - s.idle_since()) / 60) as i32;
+            let idle = (now - s.idle_since()) / 60;
             let telnet = s.telnet().is_some();
             let away_state = s.away();
             let is_active =
@@ -2033,7 +2022,7 @@ impl Session {
 
         // Scan users for long idle times.
         for session in &who {
-            let days = ((now - session.idle_since()) / 86400) as i32;
+            let days = (now - session.idle_since()) / 86400;
             if days == 0 {
                 continue;
             }
@@ -2076,7 +2065,7 @@ impl Session {
             } else {
                 self.output("detached");
             }
-            let idle = ((now - session.idle_since()) / 60) as i32;
+            let idle = (now - session.idle_since()) / 60;
             if idle != 0 {
                 let mut hours = idle / 60;
                 let minutes = idle - hours * 60;
@@ -2132,7 +2121,7 @@ impl Session {
 
         // Scan users for long idle times.
         for session in &who {
-            let days = ((now - session.idle_since()) / 86400) as i32;
+            let days = (now - session.idle_since()) / 86400;
             if days == 0 {
                 continue;
             }
@@ -2176,7 +2165,7 @@ impl Session {
                 self.output(&login_time.date(4, 4));
                 self.output(&login_time.date(20, 4));
             }
-            let idle = ((now - session.idle_since()) / 60) as i32;
+            let idle = (now - session.idle_since()) / 60;
             if idle != 0 {
                 let mut hours = idle / 60;
                 let minutes = idle - hours * 60;
@@ -2255,7 +2244,7 @@ impl Session {
             // The idle time follows the name without a space between.
             let tmp = session.name();
             self.output(tmp.column_display().as_str().trim_suffix(' '));
-            let idle = ((now - session.idle_since()) / 60) as i32;
+            let idle = (now - session.idle_since()) / 60;
             if idle != 0 {
                 let mut hours = idle / 60;
                 let minutes = idle - hours * 60;
@@ -2315,7 +2304,7 @@ impl Session {
 
         // Scan users for long idle times.
         for discussion in &sendlist.discussions() {
-            let days = ((now - discussion.idle_since()) / 86400) as i32;
+            let days = (now - discussion.idle_since()) / 86400;
             if days == 0 {
                 continue;
             }
@@ -2339,7 +2328,7 @@ impl Session {
             let plus = if length(disc) > 15 { '+' } else { ' ' };
             let star = if member { '*' } else { SPACE };
             self.output(&format!("{disc:<15.15}{plus}{members:3}{star} "));
-            let idle = ((now - discussion.idle_since()) / 60) as i32;
+            let idle = (now - discussion.idle_since()) / 60;
             if idle != 0 {
                 let mut hours = idle / 60;
                 let minutes = idle - hours * 60;
@@ -3459,7 +3448,7 @@ Type "/help <command>" for more information about a particular command.
                     AwayState::Gone => self.output("\"gone\""),
                 }
             }
-            let idle = ((now - session.idle_since()) / 60) as i32;
+            let idle = (now - session.idle_since()) / 60;
             if idle != 0 {
                 self.output(if flag { ", " } else { " (" });
                 flag = true;

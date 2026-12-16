@@ -45,7 +45,7 @@ pub struct ServerInner {
     pub shutdown_handle: AtomicAbortHandleOption,       // Handle of shutdown or restart task, if any.
     pub restarting: AtomicBool,                         // Is the server restarting, not shutting down?
     pub server_start_time: i64,                         // time server started
-    pub server_start_uptime: i32,                       // system uptime when server started
+    pub server_start_uptime: i64,                       // system uptime when server started
 }
 
 // Time between the final warning and the shutdown or restart.
@@ -151,7 +151,7 @@ impl Server {
     }
 
     // Get the system uptime when server started.  (0 if not available)
-    pub fn server_start_uptime(&self) -> i32 {
+    pub fn server_start_uptime(&self) -> i64 {
         self.0.server_start_uptime
     }
 
