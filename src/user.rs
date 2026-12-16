@@ -350,6 +350,7 @@ pub struct UserManagerObj {
     guests: bool,                                // is there a guest account?
     loaded: Option<FileStamp>,                   // the password file read last, unless it could change without showing it
     complete: bool,                              // was that one complete?
+    used: bool,                                  // was any file used yet?
     last_size: u64,                              // size of the password file read last
     error: Option<ErrorKind>,                    // error from reading the password file last, if any
 }
@@ -365,7 +366,18 @@ impl UserManager {
         let rx = self.0.rx.lock().take();
         if let Some(rx) = rx {
             tokio::spawn(
-                UserManagerObj { manager: self.clone(), rx, removed: HashMap::new(), guests, loaded: None, complete: false, last_size: 0, error: None }.run(),
+                UserManagerObj {
+                    manager: self.clone(),
+                    rx,
+                    removed: HashMap::new(),
+                    guests,
+                    loaded: None,
+                    complete: false,
+                    used: false,
+                    last_size: 0,
+                    error: None,
+                }
+                .run(),
             );
         }
     }
@@ -536,15 +548,21 @@ impl UserManagerObj {
 
         // If the file is empty, or ends without a newline, only a part of it was written, so it isn't used until it is complete,
         // however long that takes.  (A file with just a comment removes all accounts.)
+        //
+        // When the server starts, there are no accounts yet which could be kept.  Those which are in the file are better than
+        // none, so it is used then, unless it is empty.
         let file = file.ok().flatten().filter(|(stamp, pw)| {
             let complete = pw.ends_with(b"\n");
+            let used = complete || (!self.used && !pw.is_empty());
             if !complete {
                 let problem = if pw.is_empty() { "File is empty." } else { "Newline missing at end of file." };
-                warn!("UserManager::update_all(): passwd: {problem}  (accounts not changed)");
+                let result = if used { "accounts may be missing" } else { "accounts not changed" };
+                warn!("UserManager::update_all(): passwd: {problem}  ({result})");
                 self.loaded = Some(*stamp);
                 self.complete = false;
             }
-            complete
+            self.used |= used;
+            used
         });
         if file.is_none() && (!self.guests || self.manager.get_user("guest").is_some()) {
             return;
@@ -570,7 +588,10 @@ impl UserManagerObj {
 
             // Remember the file, unless it could still be modified again within the same second.  (Not all file systems keep
             // more precise times.)
-            self.complete = true;
+            self.complete = pw.ends_with(b"\n");
+            if !self.complete {
+                accounts.lines.clear(); // Don't write these again.
+            }
             self.last_size = stamp.size;
             self.loaded = Some(stamp).filter(|stamp| stamp.mtime.0 < Timestamp::now().time());
         } else {
@@ -611,7 +632,7 @@ pub enum UserError {
     PasswordHash(password_hash::Error), // a new password can't be hashed
     Write(io::Error),                   // the password file can't be written
     NotDamaged,                         // the password file doesn't have to be restored
-    NotRead,                            // no password file has been read, so it can't be restored
+    NotRead,                            // no complete password file has been read, so it can't be restored
     Damaged,                            // the password file is damaged or missing, so it can't be changed
     AccountChanged,                     // the account was changed or removed by someone else meanwhile
     Stopped,                            // the user manager isn't running
@@ -636,7 +657,7 @@ impl fmt::Display for UserError {
                 write!(f, "The password file can't be written: {strerror}")
             }
             Self::NotDamaged => write!(f, "The password file isn't damaged"),
-            Self::NotRead => write!(f, "No password file has been read since the server started"),
+            Self::NotRead => write!(f, "No complete password file has been read since the server started"),
             Self::Damaged => write!(f, "The password file is damaged or missing"),
             Self::AccountChanged => write!(f, "The account has been changed meanwhile"),
             Self::Stopped => write!(f, "The server is shutting down"),

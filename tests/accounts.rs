@@ -7,7 +7,7 @@
 // SPDX-License-Identifier: MIT
 //
 
-use phoenix_cmc::user::{User, UserManager};
+use phoenix_cmc::user::{User, UserError, UserManager};
 use std::fs;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 use tokio::time;
@@ -76,6 +76,24 @@ async fn accounts() {
         time::sleep(Duration::from_millis(50)).await;
     }
     assert!(manager.get_user("bob").is_none());
+
+    // When the server starts, there are no accounts yet, so even an incomplete file is used.  It isn't a copy to restore, though.
+    let manager = UserManager::new();
+    fs::write("passwd", "dave:d:Dave:0\nerin:e:Eri").unwrap();
+    manager.spawn(true);
+    manager.update_all().await;
+    assert_eq!(reserved(&manager, "dave"), Some(("Dave".to_string(), manager.get_user("dave").unwrap())));
+    assert!(manager.get_user("erin").is_none());
+    assert!(matches!(manager.restore().await, Err(UserError::NotRead)));
+
+    // After that, it isn't used while it is incomplete.
+    fs::write("passwd", "erin:e:Erin:").unwrap();
+    manager.update_all().await;
+    assert!(manager.get_user("dave").is_some());
+    fs::write("passwd", "erin:e:Erin:0\n").unwrap();
+    manager.update_all().await;
+    assert!(manager.get_user("dave").is_none());
+    assert!(manager.get_user("erin").is_some());
 
     fs::remove_dir_all(&dir).unwrap();
 }
