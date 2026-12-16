@@ -26,7 +26,7 @@ use crate::server::Server;
 use crate::set::{OrderedSet, Set};
 use crate::string::{atoi, isalpha, isdigit, isspace, length};
 use crate::terminal::Terminal;
-use crate::text::Text;
+use crate::text::{Text, fold_case};
 use crate::timestamp::Timestamp;
 use crate::user::{USER_MANAGER, User, UserError};
 use parking_lot::Mutex;
@@ -36,7 +36,6 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock};
 use tokio::sync::mpsc;
 use tracing::{Instrument, Span, info, info_span, instrument, warn};
-use unicase::UniCase;
 
 // Degrees of "away" status.
 repr_u8_enum! {
@@ -806,11 +805,11 @@ impl Session {
             _ => {}
         }
 
+        let part = fold_case(sendlist);
         if do_sessions {
             for s in directory.sessions().iter() {
-                let pos = match_name(&s.name_only(), sendlist);
-                if pos != 0 {
-                    if pos == 1 {
+                if let Some(pos) = match_name(s.name().folded(), &part) {
+                    if pos == 0 {
                         count += 1;
                         sessionlead = Some(s.clone());
                     }
@@ -821,9 +820,8 @@ impl Session {
 
         if do_discussions {
             for d in directory.discussions().iter().filter(|d| can_use(d)) {
-                let pos = match_name(&d.name(), sendlist);
-                if pos != 0 {
-                    if pos == 1 {
+                if let Some(pos) = match_name(d.folded_name(), &part) {
+                    if pos == 0 {
                         count += 1;
                         discussionlead = Some(d.clone());
                     }
@@ -3426,35 +3424,21 @@ Type "/help <command>" for more information about a particular command.
     }
 }
 
-// Fold case by the Unicode rules, as Text does when it compares.
-fn fold_case(s: &str) -> Vec<char> {
-    UniCase::new(s).to_folded_case().chars().collect()
-}
-
-// Returns position of a match within a name or 0 if not found.  (Case is folded first, so the position is in the folded
-// name; only the first position and "not found" mean anything to the caller.)
-pub fn match_name(name: &str, sendlist: &str) -> usize {
-    let name = fold_case(name);
-    let sendlist = fold_case(sendlist);
-
-    if name.is_empty() || sendlist.is_empty() {
-        return 0;
+// Find part of a name.  Returns where it starts, if it was found.  (The case of both must have been folded.)
+pub fn match_name(name: &str, part: &str) -> Option<usize> {
+    if part.is_empty() {
+        return None;
     }
-    for start in 0..name.len() {
-        let (mut p, mut q) = (start, 0);
-        while p < name.len() && q < sendlist.len() {
+    if !part.contains(UNQUOTED_UNDERSCORE) {
+        return name.find(part);
+    }
+    name.char_indices().map(|(start, _)| start).find(|&start| {
+        let mut name = name[start..].chars();
+        part.chars().all(|p| {
             // Let an unquoted underscore match a space or an underscore.
-            if !(sendlist[q] == UNQUOTED_UNDERSCORE && (name[p] == SPACE || name[p] == UNDERSCORE)) && name[p] != sendlist[q] {
-                break;
-            }
-            p += 1;
-            q += 1;
-        }
-        if q == sendlist.len() {
-            return start + 1;
-        }
-    }
-    0
+            name.next().is_some_and(|n| n == p || (p == UNQUOTED_UNDERSCORE && (n == SPACE || n == UNDERSCORE)))
+        })
+    })
 }
 
 // Find the start of message text following possible explicit sendlist.
@@ -3534,21 +3518,22 @@ mod tests {
 
     #[test]
     fn test_match_name() {
-        assert_eq!(match_name("Alice", "alice"), 1);
-        assert_eq!(match_name("Alice", "LIC"), 2);
-        assert_eq!(match_name("Alice", "bob"), 0);
-        assert_eq!(match_name("Alice", ""), 0);
-        assert_eq!(match_name("Some One", "some\u{80}one"), 1);
-        assert_eq!(match_name("Some_One", "e\u{80}o"), 4);
-        assert_eq!(match_name("SomeOne", "some\u{80}one"), 0);
+        let match_name = |name, part| match_name(&fold_case(name), &fold_case(part));
+        assert_eq!(match_name("Alice", "alice"), Some(0));
+        assert_eq!(match_name("Alice", "LIC"), Some(1));
+        assert_eq!(match_name("Alice", "bob"), None);
+        assert_eq!(match_name("Alice", ""), None);
+        assert_eq!(match_name("Some One", "some\u{80}one"), Some(0));
+        assert_eq!(match_name("Some_One", "e\u{80}o"), Some(3));
+        assert_eq!(match_name("SomeOne", "some\u{80}one"), None);
 
         // Case is folded by the Unicode rules.
-        assert_eq!(match_name("\u{c9}cole", "\u{e9}co"), 1);
-        assert_eq!(match_name("\u{e9}cole", "\u{c9}COLE"), 1);
-        assert_eq!(match_name("\u{c9}cole", "COLE"), 2);
-        assert_eq!(match_name("Stra\u{df}e", "strass"), 1);
-        assert_eq!(match_name("STRASSE", "stra\u{df}"), 1);
-        assert_eq!(match_name("\u{c9}cole", "ecole"), 0);
+        assert_eq!(match_name("\u{c9}cole", "\u{e9}co"), Some(0));
+        assert_eq!(match_name("\u{e9}cole", "\u{c9}COLE"), Some(0));
+        assert_eq!(match_name("\u{c9}cole", "COLE"), Some(2)); // (The accented letter takes two bytes.)
+        assert_eq!(match_name("Stra\u{df}e", "strass"), Some(0));
+        assert_eq!(match_name("STRASSE", "stra\u{df}"), Some(0));
+        assert_eq!(match_name("\u{c9}cole", "ecole"), None);
     }
 
     fn start(line: &str) -> (String, String, String, bool) {

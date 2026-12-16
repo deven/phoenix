@@ -783,7 +783,7 @@ macro_rules! format_text {
 }
 
 // Fold the case of a string by the Unicode rules, as Text does to compare.
-fn fold_case(s: &str) -> String {
+pub fn fold_case(s: &str) -> String {
     UniCase::new(s).to_folded_case()
 }
 

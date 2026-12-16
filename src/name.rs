@@ -9,7 +9,7 @@
 
 use crate::session::Session;
 use crate::string::length;
-use crate::text::{Text, TextStr};
+use crate::text::{Text, TextStr, fold_case};
 use crate::user::{USER_MANAGER, User};
 use std::borrow::Borrow;
 use std::fmt;
@@ -31,6 +31,7 @@ pub struct NameInner {
     pub session_id: usize,      // ID of session this name refers to.  (0 if none.)
     pub reserved: bool,         // Is this one of the user's reserved names?
     pub name: Text,             // Name alone.
+    pub folded: String,         // Name alone with its case folded, to search it.
     pub blurb: Option<Text>,    // Blurb alone, if any.
     pub name_blurb: Text,       // Name with the blurb, e.g. "Name [blurb]".
     pub column_display: Text,   // Name with the blurb, formatted for a column.
@@ -68,9 +69,10 @@ impl Name {
             (name_blurb, name, None)
         };
 
+        let folded = fold_case(&name);
         let column_display = Self::format_column_display(name_blurb.as_str());
 
-        Name(Arc::new(NameInner { user_id, session_id, reserved, name, blurb, name_blurb, column_display }))
+        Name(Arc::new(NameInner { user_id, session_id, reserved, name, folded, blurb, name_blurb, column_display }))
     }
 
     // Check if this name refers to the same session as the given session (regardless of renaming), or to another
@@ -101,6 +103,11 @@ impl Name {
     // Get just the name without the blurb.
     pub fn name(&self) -> &Text {
         &self.0.name
+    }
+
+    // Get just the name with its case folded.
+    pub fn folded(&self) -> &str {
+        &self.0.folded
     }
 
     // Get just the blurb, if any.

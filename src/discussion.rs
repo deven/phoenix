@@ -16,7 +16,7 @@ use crate::sendlist::parse_sendlist;
 use crate::session::Session;
 use crate::string::isspace;
 use crate::terminal::Terminal;
-use crate::text::Text;
+use crate::text::{Text, fold_case};
 use crate::timestamp::Timestamp;
 use parking_lot::Mutex;
 use std::sync::Arc;
@@ -74,7 +74,8 @@ pub struct DiscussionInner {
     pub id: usize,                                                 // discussion ID, unique while the server runs
     pub tx: mpsc::UnboundedSender<DiscussionMsg>,                  // mailbox of this discussion
     pub rx: Mutex<Option<mpsc::UnboundedReceiver<DiscussionMsg>>>, // receiver for the mailbox, until the task starts
-    pub name: AtomicText,                                          // name of discussion
+    pub name: Text,                                                // name of discussion
+    pub folded_name: String,                                       // the same with its case folded, to search it
     pub title: AtomicText,                                         // title of discussion
     pub is_public: AtomicBool,                                     // public discussion?
     pub destroyed: AtomicBool,                                     // Has discussion been destroyed?
@@ -135,7 +136,8 @@ impl Discussion {
             id,
             tx,
             rx: Mutex::new(Some(rx)),
-            name: AtomicText::new(Text::new(name)),
+            name: Text::new(name),
+            folded_name: fold_case(name),
             title: AtomicText::new(Text::new(title)),
             is_public: AtomicBool::new(ispublic),
             destroyed: AtomicBool::new(false),
@@ -154,11 +156,11 @@ impl Discussion {
     }
 
     pub fn name(&self) -> Text {
-        self.0.name.snapshot()
+        self.0.name.clone()
     }
 
-    pub fn set_name(&self, value: Text) {
-        self.0.name.set(value);
+    pub fn folded_name(&self) -> &str {
+        &self.0.folded_name
     }
 
     pub fn title(&self) -> Text {
