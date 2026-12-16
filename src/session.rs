@@ -8,6 +8,9 @@
 //
 
 use crate::VERSION;
+use crate::atomic::{
+    AtomicAwayState, AtomicHashMap, AtomicLoginState, AtomicName, AtomicTelnetOption, AtomicText, AtomicTimestamp, AtomicUserOption, AtomicVector,
+};
 use crate::constants::*;
 use crate::discussion::Discussion;
 use crate::format_text;
@@ -24,9 +27,10 @@ use crate::telnet::{TELNET_ENABLED, Telnet};
 use crate::text::Text;
 use crate::timestamp::Timestamp;
 use crate::user::{USER_MANAGER, User, verify_password};
-use crossbeam_utils::atomic::AtomicCell;
+use arc_swap::ArcSwap;
 use parking_lot::{Mutex, MutexGuard};
 use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock};
 use unicase::UniCase;
 
@@ -114,17 +118,17 @@ impl From<u8> for LoginState {
 // set of sessions or discussions which matched it.
 pub type Sendable = (Option<Session>, Vec<Session>, Option<Discussion>, Vec<Discussion>);
 
-pub static SESSION_COUNTER: AtomicCell<usize> = AtomicCell::new(1); // Next session ID.
-static INITS: Mutex<Vec<Session>> = Mutex::new(Vec::new()); // List of sessions initializing.
-static SESSIONS: Mutex<Vec<Session>> = Mutex::new(Vec::new()); // List of signed-on sessions.
-static DISCUSSIONS: Mutex<Vec<Discussion>> = Mutex::new(Vec::new()); // List of active discussions.
+pub static SESSION_COUNTER: AtomicUsize = AtomicUsize::new(1); // Next session ID.
+static INITS: LazyLock<AtomicVector<Session>> = LazyLock::new(AtomicVector::empty); // List of sessions initializing.
+static SESSIONS: LazyLock<AtomicVector<Session>> = LazyLock::new(AtomicVector::empty); // List of signed-on sessions.
+static DISCUSSIONS: LazyLock<AtomicVector<Discussion>> = LazyLock::new(AtomicVector::empty); // List of active discussions.
 
 // default session-level system variables
-pub static DEFAULTS: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(|| {
+pub static DEFAULTS: LazyLock<AtomicHashMap<String, String>> = LazyLock::new(|| {
     // Default session-level system variables for all users.
-    let mut map = HashMap::new();
+    let mut map = im::HashMap::new();
     map.insert(String::from("time_format"), String::from("verbose"));
-    Mutex::new(map)
+    AtomicHashMap::new(map)
 });
 
 // Session handle.  (This is cheap to clone; all clones refer to the same session.)
@@ -136,30 +140,30 @@ pub struct Session(pub Arc<SessionInner>);
 pub struct SessionInner {
     pub id: usize,                                      // session ID, unique while the server runs
     pub server: Server,                                 // server this session belongs to
-    pub user: Mutex<Option<User>>,                      // user this session belongs to
-    pub telnet: Mutex<Option<Telnet>>,                  // telnet connection for this session
-    pub login_state: AtomicCell<LoginState>,            // login state, for input processor
+    pub user: AtomicUserOption,                         // user this session belongs to
+    pub telnet: AtomicTelnetOption,                     // telnet connection for this session
+    pub login_state: AtomicLoginState,                  // login state, for input processor
     pub lines: Mutex<VecDeque<String>>,                 // unprocessed input lines
     pub output_buffer: Mutex<OutputBuffer>,             // temporary output buffer
     pub pending: OutputStream,                          // pending output stream
-    pub user_vars: Mutex<HashMap<String, String>>,      // session-level user variables
-    pub sys_vars: Mutex<HashMap<String, String>>,       // session-level system variables
-    pub login_time: AtomicCell<Timestamp>,              // time logged in
-    pub idle_since: AtomicCell<Timestamp>,              // time session has been idle since
-    pub away: AtomicCell<AwayState>,                    // here/away/busy/gone state
-    pub signal_public: AtomicCell<bool>,                // Signal for public messages?
-    pub signal_private: AtomicCell<bool>,               // Signal for private messages?
-    pub signed_on: AtomicCell<bool>,                    // Session signed on?
-    pub closing: AtomicCell<bool>,                      // Session closing?
-    pub attempts: AtomicCell<i32>,                      // login attempts
-    pub priv_level: AtomicCell<i32>,                    // current privilege level
-    pub name: Mutex<Name>,                              // current user name (pseudo) and blurb
+    pub user_vars: ArcSwap<HashMap<String, String>>,    // session-level user variables
+    pub sys_vars: ArcSwap<HashMap<String, String>>,     // session-level system variables
+    pub login_time: AtomicTimestamp,                    // time logged in
+    pub idle_since: AtomicTimestamp,                    // time session has been idle since
+    pub away: AtomicAwayState,                          // here/away/busy/gone state
+    pub signal_public: AtomicBool,                      // Signal for public messages?
+    pub signal_private: AtomicBool,                     // Signal for private messages?
+    pub signed_on: AtomicBool,                          // Session signed on?
+    pub closing: AtomicBool,                            // Session closing?
+    pub attempts: AtomicI32,                            // login attempts
+    pub priv_level: AtomicI32,                          // current privilege level
+    pub name: AtomicName,                               // current user name (pseudo) and blurb
     pub last_message: Mutex<Option<Arc<Message>>>,      // last message sent
     pub default_sendlist: Mutex<Option<Arc<Sendlist>>>, // current default sendlist
     pub last_sendlist: Mutex<Option<Arc<Sendlist>>>,    // last explicit sendlist
-    pub last_explicit: Mutex<Text>,                     // last explicit sendlist typed
-    pub reply_sendlist: Mutex<Text>,                    // last explicit sendlist typed
-    pub oops_text: Mutex<Text>,                         // /oops message text
+    pub last_explicit: AtomicText,                      // last explicit sendlist typed
+    pub reply_sendlist: AtomicText,                     // last explicit sendlist typed
+    pub oops_text: AtomicText,                          // /oops message text
 }
 
 // Sessions are compared by identity.
@@ -195,53 +199,58 @@ impl Session {
 
     // constructor
     pub fn new(server: &Server, t: &Telnet) -> Self {
-        let id = SESSION_COUNTER.fetch_add(1);
+        let id = SESSION_COUNTER.fetch_add(1, Ordering::Relaxed);
         let session = Session(Arc::new(SessionInner {
             id,
             server: server.clone(),
-            user: Mutex::new(None),
-            telnet: Mutex::new(Some(t.clone())),                // Save Telnet pointer.
-            login_state: AtomicCell::new(LoginState::PreLogin), // No input function.
-            lines: Mutex::new(VecDeque::new()),                 // No pending input lines.
+            user: AtomicUserOption::new(None),
+            telnet: AtomicTelnetOption::new(Some(t.clone())),         // Save Telnet pointer.
+            login_state: AtomicLoginState::new(LoginState::PreLogin), // No input function.
+            lines: Mutex::new(VecDeque::new()),                       // No pending input lines.
             output_buffer: Mutex::new(OutputBuffer::new()),
             pending: OutputStream::new(),
-            user_vars: Mutex::new(HashMap::new()),
-            sys_vars: Mutex::new(HashMap::new()),
-            login_time: AtomicCell::new(Timestamp::now()),
-            idle_since: AtomicCell::new(Timestamp::now()),
-            away: AtomicCell::new(AwayState::Here), // Default to "here".
-            signal_public: AtomicCell::new(true),   // Default public signal on. (for now)
-            signal_private: AtomicCell::new(true),  // Default private signal on.
-            signed_on: AtomicCell::new(false),      // Not signed on yet.
-            closing: AtomicCell::new(false),
-            attempts: AtomicCell::new(0),   // No login attempts yet.
-            priv_level: AtomicCell::new(0), // No privileges yet.
-            name: Mutex::new(Name::new("", None)),
+            user_vars: ArcSwap::new(Arc::new(HashMap::new())),
+            sys_vars: ArcSwap::new(Arc::new(HashMap::new())),
+            login_time: AtomicTimestamp::new(Timestamp::now()),
+            idle_since: AtomicTimestamp::new(Timestamp::now()),
+            away: AtomicAwayState::new(AwayState::Here), // Default to "here".
+            signal_public: AtomicBool::new(true),        // Default public signal on. (for now)
+            signal_private: AtomicBool::new(true),       // Default private signal on.
+            signed_on: AtomicBool::new(false),           // Not signed on yet.
+            closing: AtomicBool::new(false),
+            attempts: AtomicI32::new(0),   // No login attempts yet.
+            priv_level: AtomicI32::new(0), // No privileges yet.
+            name: AtomicName::new(Name::new("", None)),
             last_message: Mutex::new(None),
             default_sendlist: Mutex::new(None),
             last_sendlist: Mutex::new(None),
-            last_explicit: Mutex::new(Text::default()),
-            reply_sendlist: Mutex::new(Text::default()),
+            last_explicit: AtomicText::new(Text::default()),
+            reply_sendlist: AtomicText::new(Text::default()),
             // Set default /oops text.
-            oops_text: Mutex::new(Text::from("Oops!  Sorry, that last message was intended for someone else...")),
+            oops_text: AtomicText::new(Text::from("Oops!  Sorry, that last message was intended for someone else...")),
         }));
-        INITS.lock().push(session.clone()); // Add session to initializing list.
+
+        // Add session to initializing list.
+        let mut inits = INITS.snapshot();
+        inits.push_back(session.clone());
+        INITS.set(inits);
+
         session
     }
 
     // Get a copy of the list of sessions initializing.
     pub fn inits() -> Vec<Session> {
-        INITS.lock().clone()
+        INITS.snapshot().into_iter().collect()
     }
 
     // Get a copy of the list of signed-on sessions.
     pub fn sessions() -> Vec<Session> {
-        SESSIONS.lock().clone()
+        SESSIONS.snapshot().into_iter().collect()
     }
 
     // Get a copy of the list of active discussions.
     pub fn discussions() -> Vec<Discussion> {
-        DISCUSSIONS.lock().clone()
+        DISCUSSIONS.snapshot().into_iter().collect()
     }
 
     // Get the session ID.
@@ -256,20 +265,20 @@ impl Session {
 
     // Get the user this session belongs to, if any.
     pub fn user(&self) -> Option<User> {
-        self.0.user.lock().clone()
+        self.0.user.snapshot()
     }
 
     pub fn set_user(&self, value: Option<User>) {
-        *self.0.user.lock() = value;
+        self.0.user.set(value);
     }
 
     // Get the telnet connection for this session, if attached.
     pub fn telnet(&self) -> Option<Telnet> {
-        self.0.telnet.lock().clone()
+        self.0.telnet.snapshot()
     }
 
     pub fn set_telnet(&self, value: Option<Telnet>) {
-        *self.0.telnet.lock() = value;
+        self.0.telnet.set(value);
     }
 
     // Return a single-character detached indicator.
@@ -278,11 +287,11 @@ impl Session {
     }
 
     pub fn login_state(&self) -> LoginState {
-        self.0.login_state.load()
+        self.0.login_state.get()
     }
 
     pub fn set_login_state(&self, value: LoginState) {
-        self.0.login_state.store(value);
+        self.0.login_state.set(value);
     }
 
     // Get the unprocessed input lines.
@@ -296,116 +305,126 @@ impl Session {
     }
 
     pub fn get_user_var(&self, key: impl AsRef<str>) -> Option<String> {
-        self.0.user_vars.lock().get(key.as_ref()).cloned()
+        self.0.user_vars.load().get(key.as_ref()).cloned()
     }
 
     pub fn set_user_var(&self, key: impl Into<String>, value: impl Into<String>) {
-        self.0.user_vars.lock().insert(key.into(), value.into());
+        let mut vars = (**self.0.user_vars.load()).clone();
+        vars.insert(key.into(), value.into());
+        self.0.user_vars.store(Arc::new(vars));
     }
 
     pub fn remove_user_var(&self, key: impl AsRef<str>) -> Option<String> {
-        self.0.user_vars.lock().remove(key.as_ref())
+        let mut vars = (**self.0.user_vars.load()).clone();
+        let old = vars.remove(key.as_ref());
+        self.0.user_vars.store(Arc::new(vars));
+        old
     }
 
     pub fn clear_user_vars(&self) {
-        self.0.user_vars.lock().clear();
+        self.0.user_vars.store(Arc::new(HashMap::new()));
     }
 
     pub fn get_sys_var(&self, key: impl AsRef<str>) -> Option<String> {
-        self.0.sys_vars.lock().get(key.as_ref()).cloned()
+        self.0.sys_vars.load().get(key.as_ref()).cloned()
     }
 
     pub fn set_sys_var(&self, key: impl Into<String>, value: impl Into<String>) {
-        self.0.sys_vars.lock().insert(key.into(), value.into());
+        let mut vars = (**self.0.sys_vars.load()).clone();
+        vars.insert(key.into(), value.into());
+        self.0.sys_vars.store(Arc::new(vars));
     }
 
     pub fn remove_sys_var(&self, key: impl AsRef<str>) -> Option<String> {
-        self.0.sys_vars.lock().remove(key.as_ref())
+        let mut vars = (**self.0.sys_vars.load()).clone();
+        let old = vars.remove(key.as_ref());
+        self.0.sys_vars.store(Arc::new(vars));
+        old
     }
 
     pub fn clear_sys_vars(&self) {
-        self.0.sys_vars.lock().clear();
+        self.0.sys_vars.store(Arc::new(HashMap::new()));
     }
 
     pub fn login_time(&self) -> Timestamp {
-        self.0.login_time.load()
+        self.0.login_time.snapshot()
     }
 
     pub fn set_login_time(&self, value: Timestamp) {
-        self.0.login_time.store(value);
+        self.0.login_time.set(value);
     }
 
     pub fn idle_since(&self) -> Timestamp {
-        self.0.idle_since.load()
+        self.0.idle_since.snapshot()
     }
 
     pub fn set_idle_since(&self, value: Timestamp) {
-        self.0.idle_since.store(value);
+        self.0.idle_since.set(value);
     }
 
     pub fn away(&self) -> AwayState {
-        self.0.away.load()
+        self.0.away.get()
     }
 
     pub fn set_away(&self, value: AwayState) {
-        self.0.away.store(value);
+        self.0.away.set(value);
     }
 
     pub fn signal_public(&self) -> bool {
-        self.0.signal_public.load()
+        self.0.signal_public.load(Ordering::Relaxed)
     }
 
     pub fn set_signal_public(&self, value: bool) {
-        self.0.signal_public.store(value);
+        self.0.signal_public.store(value, Ordering::Relaxed);
     }
 
     pub fn signal_private(&self) -> bool {
-        self.0.signal_private.load()
+        self.0.signal_private.load(Ordering::Relaxed)
     }
 
     pub fn set_signal_private(&self, value: bool) {
-        self.0.signal_private.store(value);
+        self.0.signal_private.store(value, Ordering::Relaxed);
     }
 
     pub fn signed_on(&self) -> bool {
-        self.0.signed_on.load()
+        self.0.signed_on.load(Ordering::Relaxed)
     }
 
     pub fn set_signed_on(&self, value: bool) {
-        self.0.signed_on.store(value);
+        self.0.signed_on.store(value, Ordering::Relaxed);
     }
 
     pub fn closing(&self) -> bool {
-        self.0.closing.load()
+        self.0.closing.load(Ordering::Relaxed)
     }
 
     pub fn set_closing(&self, value: bool) {
-        self.0.closing.store(value);
+        self.0.closing.store(value, Ordering::Relaxed);
     }
 
     pub fn attempts(&self) -> i32 {
-        self.0.attempts.load()
+        self.0.attempts.load(Ordering::Relaxed)
     }
 
     pub fn set_attempts(&self, value: i32) {
-        self.0.attempts.store(value);
+        self.0.attempts.store(value, Ordering::Relaxed);
     }
 
     pub fn increment_attempts(&self) -> i32 {
-        self.0.attempts.fetch_add(1) + 1
+        self.0.attempts.fetch_add(1, Ordering::Relaxed) + 1
     }
 
     pub fn priv_level(&self) -> i32 {
-        self.0.priv_level.load()
+        self.0.priv_level.load(Ordering::Relaxed)
     }
 
     pub fn set_priv_level(&self, value: i32) {
-        self.0.priv_level.store(value);
+        self.0.priv_level.store(value, Ordering::Relaxed);
     }
 
     // Get the current Name object: the user name (pseudo) with the blurb.
     pub fn name(&self) -> Name {
-        self.0.name.lock().clone()
+        self.0.name.snapshot()
     }
 
     // Get the current user name (pseudo) without the blurb.
@@ -416,7 +435,7 @@ impl Session {
     // Set the current user name (pseudo), keeping the blurb.
     pub fn set_name(&self, value: impl AsRef<str>) {
         let name = self.name();
-        *self.0.name.lock() = Name::for_session(self, value, name.blurb().cloned());
+        self.0.name.set(Name::for_session(self, value, name.blurb().cloned()));
     }
 
     // Does the user have a blurb?
@@ -432,7 +451,7 @@ impl Session {
     // Set the current user blurb, keeping the name.
     pub fn set_blurb(&self, value: Option<Text>) {
         let name = self.name();
-        *self.0.name.lock() = Name::for_session(self, name.name(), value);
+        self.0.name.set(Name::for_session(self, name.name(), value));
     }
 
     // Remove the current user blurb, if any.
@@ -444,7 +463,7 @@ impl Session {
 
     // Set both name and blurb at once.
     pub fn set_name_and_blurb(&self, name: impl AsRef<str>, blurb: Option<Text>) {
-        *self.0.name.lock() = Name::for_session(self, name, blurb);
+        self.0.name.set(Name::for_session(self, name, blurb));
     }
 
     pub fn last_message(&self) -> Option<Arc<Message>> {
@@ -472,27 +491,27 @@ impl Session {
     }
 
     pub fn last_explicit(&self) -> Text {
-        self.0.last_explicit.lock().clone()
+        self.0.last_explicit.snapshot()
     }
 
     pub fn set_last_explicit(&self, value: impl Into<Text>) {
-        *self.0.last_explicit.lock() = value.into();
+        self.0.last_explicit.set(value.into());
     }
 
     pub fn reply_sendlist(&self) -> Text {
-        self.0.reply_sendlist.lock().clone()
+        self.0.reply_sendlist.snapshot()
     }
 
     pub fn set_reply_sendlist(&self, sendlist: impl Into<Text>) {
-        *self.0.reply_sendlist.lock() = sendlist.into();
+        self.0.reply_sendlist.set(sendlist.into());
     }
 
     pub fn oops_text(&self) -> Text {
-        self.0.oops_text.lock().clone()
+        self.0.oops_text.snapshot()
     }
 
     pub fn set_oops_text(&self, value: impl Into<Text>) {
-        *self.0.oops_text.lock() = value.into();
+        self.0.oops_text.set(value.into());
     }
 
     // Get the account name of the user this session belongs to.
@@ -527,8 +546,12 @@ impl Session {
 
     // Close session.
     pub fn close(&self, drain: bool) {
-        INITS.lock().retain(|session| session != self);
-        SESSIONS.lock().retain(|session| session != self);
+        let mut inits = INITS.snapshot();
+        inits.retain(|session| session != self);
+        INITS.set(inits);
+        let mut sessions = SESSIONS.snapshot();
+        sessions.retain(|session| session != self);
+        SESSIONS.set(sessions);
 
         if self.signed_on() {
             self.notify_exit(); // Notify and log exit if signed on.
@@ -543,13 +566,15 @@ impl Session {
         }
 
         // Close connection if attached.
-        let telnet = self.0.telnet.lock().take();
+        let telnet = self.telnet();
+        self.set_telnet(None);
         if let Some(t) = telnet {
             t.close(drain);
         }
 
         // Disassociate from user.
-        let user = self.0.user.lock().take();
+        let user = self.user();
+        self.set_user(None);
         if let Some(user) = user {
             user.remove_session(self);
         }
@@ -564,7 +589,9 @@ impl Session {
 
     // Transfer session to telnet connection.
     pub fn transfer(&self, t: &Telnet) {
-        let Some(old) = self.0.telnet.lock().replace(t.clone()) else { return };
+        let old = self.telnet();
+        self.set_telnet(Some(t.clone()));
+        let Some(old) = old else { return };
         t.set_session(Some(self.clone()));
         old.set_session(None);
         t.login_sequence_finished();
@@ -675,16 +702,19 @@ impl Session {
 
     // Remove a discussion from the user's list of discussions.
     pub fn remove_discussion(discussion: &Discussion) {
-        DISCUSSIONS.lock().retain(|d| d != discussion);
+        let mut discussions = DISCUSSIONS.snapshot();
+        discussions.retain(|d| d != discussion);
+        DISCUSSIONS.set(discussions);
     }
 
     // Make sure discussion A exists.
     pub fn ensure_discussion_a() {
-        let mut discussions = DISCUSSIONS.lock();
+        let mut discussions = DISCUSSIONS.snapshot();
         if !discussions.iter().any(|discussion| discussion.name() == "A") {
             // Silently create the discussion. (no creator)
             let discussion = Discussion::new(None, "A", "General Discussion", true);
-            discussions.insert(0, discussion);
+            discussions.push_front(discussion);
+            DISCUSSIONS.set(discussions);
         }
     }
 
@@ -1127,9 +1157,17 @@ impl Session {
 
         self.set_signed_on(true); // Session is signed on.
         self.set_priv_level(user.priv_level()); // Initialize privilege level from User.
-        SESSIONS.lock().insert(0, self.clone()); // Add session to signed-on list.
+        // Add session to signed-on list.
+        let mut sessions = SESSIONS.snapshot();
+        sessions.push_front(self.clone());
+        SESSIONS.set(sessions);
+
         user.add_session(self.clone()); // Add session to user list.
-        INITS.lock().retain(|session| session != self); // Remove session from initializing list.
+
+        // Remove session from initializing list.
+        let mut inits = INITS.snapshot();
+        inits.retain(|session| session != self);
+        INITS.set(inits);
 
         self.notify_entry(); // Notify other users of entry.
 
@@ -1280,7 +1318,7 @@ impl Session {
 
         // Determine time format to use.
         let time_format = self.get_sys_var("time_format");
-        let time_format = time_format.or_else(|| DEFAULTS.lock().get("time_format").cloned()).unwrap_or_default();
+        let time_format = time_format.or_else(|| DEFAULTS.get("time_format")).unwrap_or_default();
 
         if time_format == "verbose" {
             format = 0;
@@ -1565,8 +1603,7 @@ impl Session {
                     self.output(&format!("\"{name}\" has been nuked immediately.\n"));
                 }
 
-                let telnet = session.telnet();
-                if let Some(telnet) = telnet {
+                if let Some(telnet) = session.telnet() {
                     let fd = telnet.fd();
                     log!("{who} on fd {fd} has been nuked by {by_who}.");
                     telnet.undraw_input();
@@ -1691,7 +1728,7 @@ impl Session {
                 self.output("Your time format is ");
                 let mut time_format = self.get_sys_var("time_format");
                 if time_format.is_none() {
-                    time_format = DEFAULTS.lock().get("time_format").cloned();
+                    time_format = DEFAULTS.get("time_format");
                     self.output("the default: ");
                 }
                 match time_format.as_deref() {
@@ -1783,7 +1820,7 @@ impl Session {
         let attached_pct = percent(attached);
         let detached_pct = percent(detached);
         self.output(&format!(" {here:3} {here_pct:3}%   {away:3} {away_pct:3}%   {busy:3} {busy_pct:3}%   {gone:3} {gone_pct:3}%   {attached:3} {attached_pct:3}%   {detached:3} {detached_pct:3}%   {total:3} 100%\n"));
-        let disc_count = DISCUSSIONS.lock().len();
+        let disc_count = DISCUSSIONS.len();
         self.output(&format!("\nDiscussions in use: {disc_count}\n\n"));
     }
 
@@ -1838,7 +1875,7 @@ impl Session {
         msg.clear();
 
         // Check if anyone is signed on at all.
-        if SESSIONS.lock().is_empty() {
+        if SESSIONS.is_empty() {
             self.output("Nobody is signed on.\n");
             return true;
         }
@@ -1988,7 +2025,7 @@ impl Session {
         *errors = sendlist.errors.clone();
 
         if count != 0 {
-            let sessions = SESSIONS.lock().len();
+            let sessions = SESSIONS.len();
             if sessions == who.len() + 1 {
                 *msg = String::from("(There is 1 other person signed on.)\n");
             } else if sessions > who.len() {
@@ -2277,7 +2314,7 @@ impl Session {
         let mut extend = 0;
 
         // Check if any discussions exist.
-        if DISCUSSIONS.lock().is_empty() {
+        if DISCUSSIONS.is_empty() {
             self.output("No discussions currently exist.\n");
             return;
         }
@@ -2603,7 +2640,9 @@ impl Session {
             _ => {}
         }
         let discussion = Discussion::new(Some(self), name, args, public);
-        DISCUSSIONS.lock().push(discussion.clone());
+        let mut discussions = DISCUSSIONS.snapshot();
+        discussions.push_back(discussion.clone());
+        DISCUSSIONS.set(discussions);
         self.enqueue_others(CreateNotify::new(discussion.clone(), 0));
         let disc = &discussion.name();
         let title = &discussion.title();
@@ -3268,7 +3307,9 @@ impl Session {
         let mut send = String::new();
         let mut is_explicit = false; // Assume implicit sendlist.
 
-        let line = message_start(line, &mut send, &mut self.0.last_explicit.lock(), &mut is_explicit);
+        let mut last_explicit = self.last_explicit();
+        let line = message_start(line, &mut send, &mut last_explicit, &mut is_explicit);
+        self.set_last_explicit(last_explicit);
 
         // Remove trailing whitespace.  (Only a single leading space is removed,
         // by message_start().)
