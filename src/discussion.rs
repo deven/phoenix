@@ -292,7 +292,8 @@ impl Discussion {
         self.0.members.set(members);
     }
 
-    pub fn enqueue_others(&self, out: Arc<dyn OutputObj>, sender: &Session) {
+    pub fn enqueue_others(&self, out: impl Into<Output>, sender: &Session) {
+        let out: Output = out.into();
         for session in self.members() {
             if session != *sender {
                 session.enqueue(out.clone());

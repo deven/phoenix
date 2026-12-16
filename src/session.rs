@@ -9,7 +9,8 @@
 
 use crate::VERSION;
 use crate::atomic::{
-    AtomicAwayState, AtomicHashMap, AtomicLoginState, AtomicName, AtomicTelnetOption, AtomicText, AtomicTimestamp, AtomicUserOption, AtomicVector,
+    AtomicAwayState, AtomicHashMap, AtomicLoginState, AtomicMessageOption, AtomicName, AtomicTelnetOption, AtomicText, AtomicTimestamp, AtomicUserOption,
+    AtomicVector,
 };
 use crate::constants::*;
 use crate::discussion::Discussion;
@@ -158,7 +159,7 @@ pub struct SessionInner {
     pub attempts: AtomicI32,                            // login attempts
     pub priv_level: AtomicI32,                          // current privilege level
     pub name: AtomicName,                               // current user name (pseudo) and blurb
-    pub last_message: Mutex<Option<Arc<Message>>>,      // last message sent
+    pub last_message: AtomicMessageOption,              // last message sent
     pub default_sendlist: Mutex<Option<Arc<Sendlist>>>, // current default sendlist
     pub last_sendlist: Mutex<Option<Arc<Sendlist>>>,    // last explicit sendlist
     pub last_explicit: AtomicText,                      // last explicit sendlist typed
@@ -221,7 +222,7 @@ impl Session {
             attempts: AtomicI32::new(0),   // No login attempts yet.
             priv_level: AtomicI32::new(0), // No privileges yet.
             name: AtomicName::new(Name::new("", None)),
-            last_message: Mutex::new(None),
+            last_message: AtomicMessageOption::new(None),
             default_sendlist: Mutex::new(None),
             last_sendlist: Mutex::new(None),
             last_explicit: AtomicText::new(Text::default()),
@@ -466,12 +467,12 @@ impl Session {
         self.0.name.set(Name::for_session(self, name, blurb));
     }
 
-    pub fn last_message(&self) -> Option<Arc<Message>> {
-        self.0.last_message.lock().clone()
+    pub fn last_message(&self) -> Option<Message> {
+        self.0.last_message.snapshot()
     }
 
-    pub fn set_last_message(&self, value: Option<Arc<Message>>) {
-        *self.0.last_message.lock() = value;
+    pub fn set_last_message(&self, value: Option<Message>) {
+        self.0.last_message.set(value);
     }
 
     pub fn default_sendlist(&self) -> Option<Arc<Sendlist>> {
@@ -748,18 +749,19 @@ impl Session {
     pub fn enqueue_output(&self) {
         let buf = self.output_buffer().get_data();
         if let Some(buf) = buf {
-            self.0.pending.enqueue(self.telnet().as_ref(), TextOutput::new(buf));
+            self.0.pending.enqueue(self.telnet().as_ref(), TextOutput::new(buf).into());
         }
     }
 
     // Enqueue output buffer and object.
-    pub fn enqueue(&self, out: Arc<dyn OutputObj>) {
+    pub fn enqueue(&self, out: impl Into<Output>) {
         self.enqueue_output();
-        self.0.pending.enqueue(self.telnet().as_ref(), out);
+        self.0.pending.enqueue(self.telnet().as_ref(), out.into());
     }
 
     // Enqueue output to others.
-    pub fn enqueue_others(&self, out: Arc<dyn OutputObj>) {
+    pub fn enqueue_others(&self, out: impl Into<Output>) {
+        let out: Output = out.into();
         for session in Self::sessions() {
             if session != *self {
                 session.enqueue(out.clone());
@@ -2873,7 +2875,7 @@ impl Session {
         parse_sendlist(args, &mut slist);
         let sendlist = Arc::new(Sendlist::new(self, &slist, false, true, true));
 
-        self.send_message(&sendlist, &last_message.text);
+        self.send_message(&sendlist, last_message.text());
     }
 
     // Do /oops command.
@@ -2915,8 +2917,8 @@ impl Session {
                 return;
             }
 
-            self.send_message(&last_message.to, &oops_text);
-            self.send_message(&sendlist, &last_message.text);
+            self.send_message(last_message.to(), &oops_text);
+            self.send_message(&sendlist, last_message.text());
             self.set_last_sendlist(Some(sendlist));
         }
     }

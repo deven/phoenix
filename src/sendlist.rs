@@ -42,7 +42,7 @@ pub fn parse_sendlist(args: &str, slist: &mut String) {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, PartialEq)]
 pub struct Sendlist {
     pub errors: String,
     pub typed: String,

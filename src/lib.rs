@@ -26,6 +26,7 @@
 //! * the "guest-access" feature enables the guest account (on by default)
 
 #![deny(rust_2018_idioms, nonstandard_style, unused_must_use, clippy::all)]
+#![recursion_limit = "256"]
 
 pub mod atomic;
 pub mod block;

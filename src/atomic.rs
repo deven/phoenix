@@ -9,6 +9,7 @@
 
 use crate::discussion::{Discussion, DiscussionInner};
 use crate::name::{Name, NameInner};
+use crate::output::{Message, MessageInner};
 use crate::session::{AwayState, LoginState, Session, SessionInner};
 use crate::telnet::{Telnet, TelnetInner};
 use crate::text::Text;
@@ -910,6 +911,112 @@ impl From<Name> for AtomicNameOption {
     }
 }
 
+/// Lock-free atomic required Message storage using arc_swap.
+#[derive(Debug)]
+pub struct AtomicMessage(ArcSwap<MessageInner>);
+
+/// Borrow that pins the current value (no Arc clone).
+pub struct MessageBorrow(Guard<Arc<MessageInner>>);
+
+impl AsRef<MessageInner> for MessageBorrow {
+    fn as_ref(&self) -> &MessageInner {
+        &self.0
+    }
+}
+
+impl AtomicMessage {
+    pub fn new(message: Message) -> Self {
+        Self(ArcSwap::new(message.0))
+    }
+
+    /// Zero-clone, guard-backed borrow valid for this scope.
+    pub fn borrow(&self) -> MessageBorrow {
+        MessageBorrow(self.0.load())
+    }
+
+    /// Snapshot: clones the Arc (no guard to hold).
+    pub fn snapshot(&self) -> Message {
+        Message(self.0.load_full())
+    }
+
+    pub fn set(&self, message: Message) {
+        self.0.store(message.0)
+    }
+}
+
+impl From<Message> for AtomicMessage {
+    fn from(message: Message) -> Self {
+        Self::new(message)
+    }
+}
+
+/// Lock-free atomic optional Message storage using arc_swap.
+#[derive(Debug)]
+pub struct AtomicMessageOption(ArcSwapOption<MessageInner>);
+
+/// Borrow that pins the current value (no Arc clone).
+pub struct OptionMessageBorrow(Guard<Option<Arc<MessageInner>>>);
+
+impl OptionMessageBorrow {
+    pub fn as_ref(&self) -> Option<&MessageInner> {
+        self.0.as_ref().map(|arc| &**arc)
+    }
+
+    pub fn is_some(&self) -> bool {
+        self.0.is_some()
+    }
+
+    pub fn is_none(&self) -> bool {
+        self.0.is_none()
+    }
+}
+
+impl AtomicMessageOption {
+    pub fn new(message: Option<Message>) -> Self {
+        Self(ArcSwapOption::new(message.map(|m| m.0)))
+    }
+
+    /// Zero-clone, guard-backed borrow valid for this scope.
+    pub fn borrow(&self) -> OptionMessageBorrow {
+        OptionMessageBorrow(self.0.load())
+    }
+
+    /// Snapshot: clones the Arc (no guard to hold).
+    pub fn snapshot(&self) -> Option<Message> {
+        self.0.load_full().map(Message)
+    }
+
+    pub fn set(&self, message: Option<Message>) {
+        self.0.store(message.map(|m| m.0))
+    }
+
+    pub fn is_some(&self) -> bool {
+        self.0.load().is_some()
+    }
+
+    pub fn is_none(&self) -> bool {
+        self.0.load().is_none()
+    }
+}
+
+impl Default for AtomicMessageOption {
+    fn default() -> Self {
+        Self::new(None)
+    }
+}
+
+impl From<Option<Message>> for AtomicMessageOption {
+    fn from(message: Option<Message>) -> Self {
+        Self::new(message)
+    }
+}
+
+impl From<Message> for AtomicMessageOption {
+    fn from(message: Message) -> Self {
+        Self::new(Some(message))
+    }
+}
+
 /// Lock-free atomic required Session storage using arc_swap.
 #[derive(Debug)]
 pub struct AtomicSession(ArcSwap<SessionInner>);
@@ -1452,6 +1559,8 @@ const _: () = {
     assert_send_sync_static::<AtomicI64Option>();
     assert_send_sync_static::<AtomicI8Option>();
     assert_send_sync_static::<AtomicIsizeOption>();
+    assert_send_sync_static::<AtomicMessage>();
+    assert_send_sync_static::<AtomicMessageOption>();
     assert_send_sync_static::<AtomicName>();
     assert_send_sync_static::<AtomicNameOption>();
     assert_send_sync_static::<AtomicOrdMap<u8, u16>>();
@@ -1474,8 +1583,10 @@ const _: () = {
     assert_send_sync_static::<DiscussionBorrow>();
     assert_send_sync_static::<HashMapBorrow<u8, u16>>();
     assert_send_sync_static::<HashSetBorrow<u8>>();
+    assert_send_sync_static::<MessageBorrow>();
     assert_send_sync_static::<NameBorrow>();
     assert_send_sync_static::<OptionDiscussionBorrow>();
+    assert_send_sync_static::<OptionMessageBorrow>();
     assert_send_sync_static::<OptionNameBorrow>();
     assert_send_sync_static::<OptionSessionBorrow>();
     assert_send_sync_static::<OptionTelnetBorrow>();
