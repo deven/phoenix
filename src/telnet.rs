@@ -60,9 +60,8 @@ pub const TELNET_SUPPRESS_GO_AHEAD: char = '\x03';
 pub const TELNET_TIMING_MARK: char = '\x06';
 pub const TELNET_NAWS: char = '\x1f';
 
-// Telnet options are stored in a single byte each, with bit 0 representing
-// WILL or WON'T state and bit 1 representing DO or DON'T state.  The option
-// is only enabled when both bits are set.
+// Telnet options are stored in a single byte each, with bit 0 representing WILL or WON'T state and bit 1 representing
+// DO or DON'T state.  The option is only enabled when both bits are set.
 
 // Telnet option bits.
 pub const TELNET_WILL_WONT: u8 = 1;
@@ -171,8 +170,7 @@ impl TelnetSubnegotiationState {
 
 static COUNT: AtomicCell<i32> = AtomicCell::new(0); // Count of telnet connections. (global)
 
-// I/O events selected for a connection.  (This replaces the fd_set bits used
-// for select() by the C++ FDTable class.)
+// I/O events selected for a connection.  (This replaces the fd_set bits used for select() by the C++ FDTable class.)
 #[derive(Debug)]
 pub struct Select {
     pub read: AtomicCell<bool>,  // selected for reading?
@@ -275,9 +273,8 @@ pub struct TelnetInner {
     pub lbin: AtomicU8,                         // TRANSMIT-BINARY option (local)
     pub rbin: AtomicU8,                         // TRANSMIT-BINARY option (remote)
     pub naws: AtomicU8,                         // NAWS option (remote)
-    // One-shot option callbacks: call check_options() when the reply to the
-    // option's initial negotiation arrives, then disarm.  (The C++ called the
-    // function pointer and then set it to NULL.)
+    // One-shot option callbacks: call check_options() when the reply to the option's initial negotiation arrives, then
+    // disarm.  (The C++ called the function pointer and then set it to NULL.)
     pub echo_callback: AtomicBool, // ECHO callback (local)
     pub lsga_callback: AtomicBool, // SUPPRESS-GO-AHEAD callback (local)
     pub rsga_callback: AtomicBool, // SUPPRESS-GO-AHEAD callback (remote)
@@ -558,9 +555,8 @@ impl Telnet {
         }
     }
 
-    // Check the initial option negotiations and send the login prompt.  (This
-    // is the C++ Welcome() function; with "force", the options are first set
-    // as they are assumed to be for a raw TCP connection.)
+    // Check the initial option negotiations and send the login prompt.  (This is the C++ Welcome() function; with
+    // "force", the options are first set as they are assumed to be for a raw TCP connection.)
     pub fn check_options(&self, force: bool) {
         if force {
             // Assume this is a raw TCP connection.
@@ -576,8 +572,8 @@ impl Telnet {
                 "need it.)\n\n"
             ));
         } else {
-            // Make sure we're done with required initial option negotiations.
-            // Intentionally use == with bitfield mask to test both bits at once.
+            // Make sure we're done with required initial option negotiations.  Intentionally use == with bitfield mask
+            // to test both bits at once.
             if self.lbin() == TELNET_WILL_WONT {
                 return;
             }
@@ -1015,10 +1011,9 @@ impl Telnet {
         self.command(&[TELNET_IAC, TELNET_DO, TELNET_TIMING_MARK]);
         self.set_outstanding(2); // Two outstanding acknowledgements.
 
-        // Start initial options negotiations, arming each option's one-shot
-        // callback.  NAWS is requested but gets no callback, as in the C++:
-        // its reply often arrives after the required options are settled,
-        // and must not repeat the check.
+        // Start initial options negotiations, arming each option's one-shot callback.  NAWS is requested but gets no
+        // callback, as in the C++: its reply often arrives after the required options are settled, and must not repeat
+        // the check.
         self.0.lsga_callback.store(true, Ordering::Relaxed);
         self.will_lsga(); // Send IAC WILL SUPPRESS-GO-AHEAD option sequence. (local)
         self.0.rsga_callback.store(true, Ordering::Relaxed);
@@ -1135,8 +1130,8 @@ impl Telnet {
         (self.start() + self.end()) % self.width()
     }
 
-    // Get a character from the input line buffer.  (This may be past the end
-    // of the input, as in the C++ code, but not past the end of the buffer.)
+    // Get a character from the input line buffer.  (This may be past the end of the input, as in the C++ code, but not
+    // past the end of the buffer.)
     pub fn data_at(&self, pos: usize) -> char {
         self.data().get(pos).copied().unwrap_or(NULL)
     }
@@ -1215,8 +1210,8 @@ impl Telnet {
             login_timeout.abort();
         }
 
-        // The telnet reference is weak, since the connection refers to its
-        // login timeout task; if the connection is gone, there is nothing to do.
+        // The telnet reference is weak, since the connection refers to its login timeout task; if the connection is
+        // gone, there is nothing to do.
         let telnet = Arc::downgrade(&self.0);
         let server = self.server();
         let handle = tokio::spawn(async move {
@@ -1541,9 +1536,8 @@ impl Telnet {
         let free = self.free();
         self.data()[free] = NULL; // Make input line null-terminated.
 
-        // Check if initial option negotiations are pending: if no reply to
-        // any of them has arrived (every callback is still armed), assume a
-        // raw TCP connection.
+        // Check if initial option negotiations are pending: if no reply to any of them has arrived (every callback is
+        // still armed), assume a raw TCP connection.
         if self.0.echo_callback.load(Ordering::Relaxed)
             && self.0.lsga_callback.load(Ordering::Relaxed)
             && self.0.rsga_callback.load(Ordering::Relaxed)
@@ -1951,8 +1945,7 @@ impl Telnet {
                         self.resume_state();
                     }
                     TELNET_ARE_YOU_THERE => {
-                        // Are we here?  Yes!  Queue confirmation to command queue,
-                        // to be output as soon as possible.
+                        // Are we here?  Yes!  Queue confirmation to command queue, to be output as soon as possible.
                         self.command_str("\r\n[Yes]\r\n");
                         self.resume_state();
                     }
@@ -2615,18 +2608,14 @@ impl Telnet {
                 }
             }
 
-            // If the telnet TIMING-MARK option doesn't get a response from the
-            // remote end, then generate a fake acknowledge locally when the
-            // output is fully buffered by the kernel.  Some output might well
-            // get lost, but at least the data has passed from the output
-            // buffers into the kernel.  That will have to do when end-to-end
-            // synchronization can't be done.  Any telnet implementation which
-            // follows the telnet specifications is supposed to reject any and
-            // all unknown option requests that come in, so the only reason for
-            // the TIMING-MARK option to be disabled is if the remote end is
-            // really straight TCP or a very broken telnet implementation.
-            // If acknowledgements are enabled, all output is dumped to the
-            // Telnet buffers as it is queued.
+            // If the telnet TIMING-MARK option doesn't get a response from the remote end, then generate a fake
+            // acknowledge locally when the output is fully buffered by the kernel.  Some output might well get lost,
+            // but at least the data has passed from the output buffers into the kernel.  That will have to do when
+            // end-to-end synchronization can't be done.  Any telnet implementation which follows the telnet
+            // specifications is supposed to reject any and all unknown option requests that come in, so the only reason
+            // for the TIMING-MARK option to be disabled is if the remote end is really straight TCP or a very broken
+            // telnet implementation.  If acknowledgements are enabled, all output is dumped to the Telnet buffers as it
+            // is queued.
 
             if !self.acknowledge()
                 && let Some(session) = self.session()
@@ -2701,14 +2690,13 @@ impl Telnet {
 
     // Acknowledge what the client sends at once.
     //
-    // TCP may wait a while (40 ms on Linux) before it acknowledges data, in
-    // case there is output to send the acknowledgment with.  A client which
-    // doesn't set TCP_NODELAY holds back what is typed next until the last
-    // piece is acknowledged, so when nothing is echoed (a password, or a
-    // client which echoes for itself) each piece typed would wait that long.
+    // TCP may wait a while (40 ms on Linux) before it acknowledges data, in case there is output to send the
+    // acknowledgment with.  A client which doesn't set TCP_NODELAY holds back what is typed next until the last piece
+    // is acknowledged, so when nothing is echoed (a password, or a client which echoes for itself) each piece typed
+    // would wait that long.
     //
-    // TCP_QUICKACK is a Linux option, and it doesn't stay set: the kernel
-    // leaves this mode again by itself.  So this is called after every read.
+    // TCP_QUICKACK is a Linux option, and it doesn't stay set: the kernel leaves this mode again by itself.  So this is
+    // called after every read.
     #[cfg(any(target_os = "linux", target_os = "android"))]
     pub fn quick_ack(stream: &TcpStream) {
         let _ = stream.set_quickack(true);
@@ -2717,8 +2705,8 @@ impl Telnet {
     #[cfg(not(any(target_os = "linux", target_os = "android")))]
     pub fn quick_ack(_stream: &TcpStream) {}
 
-    // Spawn a task to handle the selected I/O events as they occur, until the
-    // connection is closed.  (This replaces the select() loop.)
+    // Spawn a task to handle the selected I/O events as they occur, until the connection is closed.  (This replaces the
+    // select() loop.)
     pub fn spawn(&self) {
         let Some(stream) = self.0.stream.lock().clone() else { return };
         let telnet = self.clone();

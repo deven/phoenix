@@ -68,15 +68,13 @@ impl Text {
         Self(UniCase::new(bytestring))
     }
 
-    /// Creates a `Text` from a `ByteString` which is known not to be ASCII
-    /// only, where a constant is wanted.
+    /// Creates a `Text` from a `ByteString` which is known not to be ASCII only, where a constant is wanted.
     #[inline]
     pub const fn from_bytestring_unicode(bytestring: ByteString) -> Self {
         Self(UniCase::unicode(bytestring))
     }
 
-    /// Creates a `Text` from a `ByteString` which is known to be ASCII only,
-    /// where a constant is wanted.
+    /// Creates a `Text` from a `ByteString` which is known to be ASCII only, where a constant is wanted.
     #[inline]
     pub const fn from_bytestring_ascii(bytestring: ByteString) -> Self {
         Self(UniCase::ascii(bytestring))
@@ -102,8 +100,7 @@ impl Text {
         Self(UniCase::ascii(ByteString::from_static(src)))
     }
 
-    /// Returns part of this text as a `Text` of its own, which shares the
-    /// buffer of this one; nothing is copied.
+    /// Returns part of this text as a `Text` of its own, which shares the buffer of this one; nothing is copied.
     ///
     /// The methods of `TextStr` which split or trim return a borrowed
     /// `&TextStr`.  To keep such a part after this text is gone, turn it
@@ -114,9 +111,8 @@ impl Text {
         Self(UniCase::new(self.0.slice_ref(substring)))
     }
 
-    /// Turns a part of this text, borrowed from it, into a `Text` of its own
-    /// which shares the buffer of this one.  (It panics if the string isn't
-    /// part of this text.)
+    /// Turns a part of this text, borrowed from it, into a `Text` of its own which shares the buffer of this one.  (It
+    /// panics if the string isn't part of this text.)
     #[inline]
     pub fn slice_ref(&self, subset: &str) -> Self {
         Self(UniCase::new(self.0.slice_ref(subset)))
@@ -134,8 +130,8 @@ impl Text {
         self.slice(start..self.len())
     }
 
-    /// Returns part of this text as `slice()` does, or `None` if the range
-    /// is out of bounds or doesn't fall between characters.
+    /// Returns part of this text as `slice()` does, or `None` if the range is out of bounds or doesn't fall between
+    /// characters.
     #[inline]
     pub fn get_text(&self, range: Range<usize>) -> Option<Self> {
         self.get(range).map(|part| self.slice_ref(part))
@@ -148,8 +144,7 @@ impl Text {
         self.split(pat).map(move |part| self.slice_ref(part))
     }
 
-    /// Splits this text into lines as `lines()` does, each a `Text` sharing
-    /// the buffer of this one.
+    /// Splits this text into lines as `lines()` does, each a `Text` sharing the buffer of this one.
     #[inline]
     pub fn lines_text(&self) -> impl DoubleEndedIterator<Item = Text> + '_ {
         self.lines().map(move |line| self.slice_ref(line))
@@ -179,8 +174,8 @@ impl Text {
 
     /// Joins strings of any kind into a `Text`, with a separator between them.
     ///
-    /// (The `join()` of a slice needs `Borrow<str>`, which `Text` must not
-    /// implement, since a `str` doesn't compare or hash as it does.)
+    /// (The `join()` of a slice needs `Borrow<str>`, which `Text` must not implement, since a `str` doesn't compare or
+    /// hash as it does.)
     pub fn join<I>(parts: I, separator: &str) -> Self
     where
         I: IntoIterator,
@@ -229,9 +224,8 @@ impl Default for Text {
     }
 }
 
-// Text derefs to TextStr, which derefs to str, as String derefs to str and
-// PathBuf to Path.  The methods which ignore case are those of TextStr, so
-// they work on borrowed text too; the rest are those of str.
+// Text derefs to TextStr, which derefs to str, as String derefs to str and PathBuf to Path.  The methods which ignore
+// case are those of TextStr, so they work on borrowed text too; the rest are those of str.
 impl Deref for Text {
     type Target = TextStr;
 
@@ -300,10 +294,9 @@ impl AsRef<Path> for Text {
     }
 }
 
-// Borrow implementation for HashMap lookups.  Text borrows as TextStr, which
-// hashes and compares the way Text does.  It must not borrow as str, which
-// doesn't: a map keyed by Text could then be searched with a &str, and would
-// never find anything.
+// Borrow implementation for HashMap lookups.  Text borrows as TextStr, which hashes and compares the way Text does.  It
+// must not borrow as str, which doesn't: a map keyed by Text could then be searched with a &str, and would never find
+// anything.
 impl Borrow<TextStr> for Text {
     #[inline]
     fn borrow(&self) -> &TextStr {
@@ -344,8 +337,8 @@ fn cmp_text(left: &str, right: &str) -> Ordering {
     UniCase::new(left).cmp(&UniCase::new(right))
 }
 
-// Text and TextStr compare with every kind of string, either way round, by
-// the same rules as they compare with themselves.
+// Text and TextStr compare with every kind of string, either way round, by the same rules as they compare with
+// themselves.
 macro_rules! compare_as_text {
     ($($text:ty, $other:ty;)*) => {$(
         impl PartialEq<$other> for $text {
@@ -676,8 +669,8 @@ impl<'a> From<&'a TextStr> for Cow<'a, TextStr> {
     }
 }
 
-// Addition operator for concatenation: any kind of string can be added to a
-// Text, a &Text or a &TextStr, and gives a new Text.
+// Addition operator for concatenation: any kind of string can be added to a Text, a &Text or a &TextStr, and gives a
+// new Text.
 macro_rules! add_to_text {
     ($($text:ty),*) => {$(
         impl<T: AsRef<str> + ?Sized> Add<&T> for $text {
@@ -712,8 +705,8 @@ macro_rules! add_owned_to_text {
 
 add_owned_to_text!(Text, Text; Text, String; &Text, Text; &Text, String; &TextStr, Text; &TextStr, String);
 
-// (A Text can't be added to a String: with a second kind of thing which can
-// be, `string + &other_string` no longer compiles anywhere in the crate.)
+// (A Text can't be added to a String: with a second kind of thing which can be, `string + &other_string` no longer
+// compiles anywhere in the crate.)
 impl Add<Text> for &str {
     type Output = Text;
 
@@ -800,14 +793,13 @@ fn fold_char(c: char) -> String {
     fold_case(c.encode_utf8(&mut buf))
 }
 
-// A string with its case folded, which remembers where each character of the
-// original went, so that a match in the folded string can be found in the
-// original.  (Folding can change the length: "\u{df}" folds to "ss".)
+// A string with its case folded, which remembers where each character of the original went, so that a match in the
+// folded string can be found in the original.  (Folding can change the length: "\u{df}" folds to "ss".)
 struct Folded {
     text: String, // The folded string.
 
-    // Each character boundary: (in folded, in original).  None if the
-    // original is ASCII: then every position is a boundary, and nothing moved.
+    // Each character boundary: (in folded, in original).  None if the original is ASCII: then every position is a
+    // boundary, and nothing moved.
     bounds: Option<Vec<(usize, usize)>>,
 }
 
@@ -832,8 +824,7 @@ impl Folded {
         Folded { text, bounds: Some(bounds) }
     }
 
-    // Map a position in the folded string to the original, if it is at a
-    // character boundary of the original.
+    // Map a position in the folded string to the original, if it is at a character boundary of the original.
     fn original(&self, folded: usize) -> Option<usize> {
         match &self.bounds {
             None => Some(folded),
@@ -852,9 +843,8 @@ impl Folded {
         }
     }
 
-    // The first match of a folded pattern at or after a position in the
-    // folded string, as a range of the original string, with the position
-    // in the folded string where the match ends.
+    // The first match of a folded pattern at or after a position in the folded string, as a range of the original
+    // string, with the position in the folded string where the match ends.
     fn next_match(&self, pat: &str, mut from: usize) -> Option<(Range<usize>, usize)> {
         while let Some(found) = self.text[from..].find(pat) {
             let start = from + found;
@@ -868,9 +858,8 @@ impl Folded {
         None
     }
 
-    // The last match of a folded pattern which ends at or before a position
-    // in the folded string, as a range of the original string, with the
-    // position in the folded string where the match starts.
+    // The last match of a folded pattern which ends at or before a position in the folded string, as a range of the
+    // original string, with the position in the folded string where the match starts.
     fn prev_match(&self, pat: &str, mut to: usize) -> Option<(Range<usize>, usize)> {
         while let Some(start) = self.text[..to].rfind(pat) {
             let end = start + pat.len();
@@ -883,9 +872,8 @@ impl Folded {
         None
     }
 
-    // All matches of a folded pattern, as ranges of the original string: from
-    // the left, not overlapping.  (An empty pattern matches at every
-    // character boundary, as it does for str.)
+    // All matches of a folded pattern, as ranges of the original string: from the left, not overlapping.  (An empty
+    // pattern matches at every character boundary, as it does for str.)
     fn matches(&self, pat: &str) -> Vec<Range<usize>> {
         if pat.is_empty() {
             return self.boundaries().map(|pos| pos..pos).collect();
@@ -900,8 +888,7 @@ impl Folded {
         ranges
     }
 
-    // All matches of a folded pattern, as ranges of the original string: from
-    // the right, not overlapping.
+    // All matches of a folded pattern, as ranges of the original string: from the right, not overlapping.
     fn rmatches(&self, pat: &str) -> Vec<Range<usize>> {
         if pat.is_empty() {
             return self.boundaries().rev().map(|pos| pos..pos).collect();
@@ -1030,8 +1017,8 @@ impl<'p, F: FnMut(char) -> bool + Send + Sync + 'p> TextPattern<'p> for F {
     }
 }
 
-/// An iterator over parts of a text: the pieces it was split into, or the
-/// matches found in it.  Each part is a `&TextStr`, in the text's own case.
+/// An iterator over parts of a text: the pieces it was split into, or the matches found in it.  Each part is a
+/// `&TextStr`, in the text's own case.
 #[derive(Clone, Debug)]
 pub struct Parts<'a> {
     text: &'a TextStr,
@@ -1164,8 +1151,8 @@ impl TextStr {
     /// Borrow a string as a `TextStr`.
     pub fn new<S: AsRef<str> + ?Sized>(s: &S) -> &TextStr {
         let s: &str = s.as_ref();
-        // SAFETY: TextStr is a transparent wrapper around str, so a pointer
-        // to one is a valid pointer to the other, with the same lifetime.
+        // SAFETY: TextStr is a transparent wrapper around str, so a pointer to one is a valid pointer to the other,
+        // with the same lifetime.
         unsafe { &*(s as *const str as *const TextStr) }
     }
 
@@ -1193,8 +1180,7 @@ impl TextStr {
         UniCase::new(&self.0)
     }
 
-    // All matches of a pattern in this text, as ranges of this text: from the
-    // left, not overlapping.
+    // All matches of a pattern in this text, as ranges of this text: from the left, not overlapping.
     fn match_ranges(&self, matcher: &mut Matcher<'_>) -> Vec<Range<usize>> {
         match matcher {
             Matcher::Text(pat) => Folded::new(&self.0).matches(pat),
@@ -1202,8 +1188,7 @@ impl TextStr {
         }
     }
 
-    // All matches of a pattern in this text, as ranges of this text: from the
-    // right, not overlapping.
+    // All matches of a pattern in this text, as ranges of this text: from the right, not overlapping.
     fn rmatch_ranges(&self, matcher: &mut Matcher<'_>) -> Vec<Range<usize>> {
         match matcher {
             Matcher::Text(pat) => Folded::new(&self.0).rmatches(pat),
@@ -1215,8 +1200,8 @@ impl TextStr {
     fn prefix_len(&self, matcher: &mut Matcher<'_>) -> Option<usize> {
         match matcher {
             Matcher::Text(pat) => {
-                // If the text is ASCII as far as the pattern goes, nothing
-                // there moves when it is folded: compare the bytes.
+                // If the text is ASCII as far as the pattern goes, nothing there moves when it is folded: compare the
+                // bytes.
                 if let Some(start) = self.0.as_bytes().get(..pat.len()).filter(|start| start.is_ascii()) {
                     return start.eq_ignore_ascii_case(pat.as_bytes()).then_some(pat.len());
                 }
@@ -1231,8 +1216,7 @@ impl TextStr {
     fn suffix_start(&self, matcher: &mut Matcher<'_>) -> Option<usize> {
         match matcher {
             Matcher::Text(pat) => {
-                // If the end of the text is ASCII as far as the pattern
-                // goes, nothing there moves when it is folded.
+                // If the end of the text is ASCII as far as the pattern goes, nothing there moves when it is folded.
                 let start = self.len().checked_sub(pat.len());
                 if let Some(end) = start.and_then(|start| self.0.as_bytes().get(start..)).filter(|end| end.is_ascii()) {
                     return if end.eq_ignore_ascii_case(pat.as_bytes()) { start } else { None };
@@ -1289,8 +1273,7 @@ impl TextStr {
         Parts::new(self, between(self.len(), &matches))
     }
 
-    /// Splits this text at each match of the pattern, leaving each match at
-    /// the end of its piece.
+    /// Splits this text at each match of the pattern, leaving each match at the end of its piece.
     pub fn split_inclusive<'p>(&self, pat: impl TextPattern<'p>) -> Parts<'_> {
         let mut pieces = Vec::new();
         let mut start = 0;
@@ -1312,8 +1295,7 @@ impl TextStr {
         Parts::new(self, between_rev(self.len(), &matches))
     }
 
-    /// Splits this text at each match of the pattern, without an empty piece
-    /// at the end.
+    /// Splits this text at each match of the pattern, without an empty piece at the end.
     pub fn split_terminator<'p>(&self, pat: impl TextPattern<'p>) -> Parts<'_> {
         let matches = self.match_ranges(&mut pat.into_matcher());
         let mut pieces = between(self.len(), &matches);
@@ -1323,8 +1305,7 @@ impl TextStr {
         Parts::new(self, pieces)
     }
 
-    /// Splits this text at each match of the pattern from the right, without
-    /// an empty piece at the end.
+    /// Splits this text at each match of the pattern from the right, without an empty piece at the end.
     pub fn rsplit_terminator<'p>(&self, pat: impl TextPattern<'p>) -> Parts<'_> {
         let matches = self.rmatch_ranges(&mut pat.into_matcher());
         let mut pieces = between_rev(self.len(), &matches);
@@ -1346,8 +1327,7 @@ impl TextStr {
         Parts::new(self, between(self.len(), &matches))
     }
 
-    /// Splits this text at matches of the pattern from the right into at
-    /// most `n` pieces.
+    /// Splits this text at matches of the pattern from the right into at most `n` pieces.
     pub fn rsplitn<'p>(&self, n: usize, pat: impl TextPattern<'p>) -> Parts<'_> {
         if n == 0 {
             return Parts::new(self, Vec::new());
@@ -1381,29 +1361,25 @@ impl TextStr {
         Parts::new(self, self.rmatch_ranges(&mut pat.into_matcher()))
     }
 
-    /// Returns the matches of the pattern in this text, with the byte index
-    /// of each.
+    /// Returns the matches of the pattern in this text, with the byte index of each.
     #[inline]
     pub fn match_indices<'p>(&self, pat: impl TextPattern<'p>) -> PartIndices<'_> {
         PartIndices(self.matches(pat))
     }
 
-    /// Returns the matches of the pattern in this text with the byte index of
-    /// each, from the right.
+    /// Returns the matches of the pattern in this text with the byte index of each, from the right.
     #[inline]
     pub fn rmatch_indices<'p>(&self, pat: impl TextPattern<'p>) -> PartIndices<'_> {
         PartIndices(self.rmatches(pat))
     }
 
-    /// Removes a match of the pattern from the start of this text, if there
-    /// is one.
+    /// Removes a match of the pattern from the start of this text, if there is one.
     #[inline]
     pub fn strip_prefix<'p>(&self, prefix: impl TextPattern<'p>) -> Option<&TextStr> {
         self.prefix_len(&mut prefix.into_matcher()).map(|len| &self[len..])
     }
 
-    /// Removes a match of the pattern from the end of this text, if there is
-    /// one.
+    /// Removes a match of the pattern from the end of this text, if there is one.
     #[inline]
     pub fn strip_suffix<'p>(&self, suffix: impl TextPattern<'p>) -> Option<&TextStr> {
         self.suffix_start(&mut suffix.into_matcher()).map(|start| &self[..start])
@@ -1478,8 +1454,8 @@ impl TextStr {
         Text::from(result)
     }
 
-    // The methods of str which return part of the string return a &str,
-    // which no longer ignores case.  These return a &TextStr.
+    // The methods of str which return part of the string return a &str, which no longer ignores case.  These return a
+    // &TextStr.
 
     /// Returns this text without leading and trailing whitespace.
     #[inline]
@@ -1561,8 +1537,7 @@ impl TextStr {
 
     /// Case-sensitive equality check.
     ///
-    /// Use this when you need exact matching instead of the default
-    /// case-insensitive comparison.
+    /// Use this when you need exact matching instead of the default case-insensitive comparison.
     #[inline]
     pub fn eq_exact(&self, other: &str) -> bool {
         self.as_str() == other
@@ -1594,9 +1569,8 @@ impl fmt::Display for TextStr {
 
 /// Borrows a string as a `TextStr`.
 ///
-/// A plain string is never converted to a `TextStr` by itself, so this is the
-/// short way to ask for it: to look up a string in a map keyed by `Text`, or
-/// to compare or search a string without regard to case.
+/// A plain string is never converted to a `TextStr` by itself, so this is the short way to ask for it: to look up a
+/// string in a map keyed by `Text`, or to compare or search a string without regard to case.
 ///
 /// # Examples
 /// ```
@@ -2074,8 +2048,8 @@ mod tests {
         assert_eq!(text.strip_prefix("strass").map(TextStr::as_str), Some("e"));
         assert!(text.replace("ss", "SS").eq_exact("StraSSe"));
 
-        // A match can't begin or end inside a character: "\u{df}" is "ss",
-        // but it has no first half to match a single "s".
+        // A match can't begin or end inside a character: "\u{df}" is "ss", but it has no first half to match a single
+        // "s".
         assert!(!text.starts_with("STRAS"));
         assert_eq!(text.find("s"), Some(0));
         assert_eq!(text.matches("s").count(), 1);
@@ -2129,8 +2103,7 @@ mod tests {
 
     #[test]
     fn test_exact_methods_are_still_available() {
-        // The methods of str are reached with as_str(), for an exact match
-        // or a pattern which isn't a string.
+        // The methods of str are reached with as_str(), for an exact match or a pattern which isn't a string.
         let text = Text::new("Hello World");
 
         assert!(text.contains("WORLD"));

@@ -15,8 +15,7 @@ use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::process::exit;
 
-// Longest password accepted at the prompt.  (The C code reads the password
-// into a buffer of this size.)
+// Longest password accepted at the prompt.  (The C code reads the password into a buffer of this size.)
 const PASSWORD_SIZE: usize = 256;
 
 // Print usage message.
@@ -24,8 +23,7 @@ fn usage(mut out: impl Write, program: &str) {
     let _ = writeln!(out, "Usage: {program} [<password>]");
 }
 
-// Prompt for a password without echoing it.  (Returns None if the password
-// can't be read, like getpass().)
+// Prompt for a password without echoing it.  (Returns None if the password can't be read, like getpass().)
 fn getpass(prompt: &str) -> Option<Vec<u8>> {
     rpassword::prompt_password(prompt).ok().map(String::into_bytes)
 }
@@ -56,10 +54,9 @@ pub fn main() {
         }
     }
 
-    // Use the server's preferred hashing method with a random salt.  (The C
-    // code uses the system's preferred method for crypt(), where it can.  This
-    // server checks passwords against Argon2 hashes, and still accepts those
-    // made by crypt().)
+    // Use the server's preferred hashing method with a random salt.  (The C code uses the system's preferred method for
+    // crypt(), where it can.  This server checks passwords against Argon2 hashes, and still accepts those made by
+    // crypt().)
     let interactive = password.is_none();
     let password = match password {
         Some(password) => password.as_bytes().to_vec(),
@@ -78,8 +75,7 @@ pub fn main() {
         },
     };
 
-    // (The password is hashed as the server sees it: one ISO Latin-1
-    // character for each byte.)
+    // (The password is hashed as the server sees it: one ISO Latin-1 character for each byte.)
     let Ok(hash) = hash_password(&from_latin1(&password)) else {
         eprintln!("Unable to encrypt password.");
         exit(1);

@@ -73,8 +73,7 @@ impl OutputStream {
         }
     }
 
-    // Remove an output object from the queue: that very object, as the C++
-    // compares pointers.
+    // Remove an output object from the queue: that very object, as the C++ compares pointers.
     pub fn unenqueue(&self, out: &Arc<Output>) {
         for node in self.queue.lock().iter_mut() {
             if node.output.as_ref().is_some_and(|output| Arc::ptr_eq(output, out)) {

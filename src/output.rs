@@ -32,8 +32,7 @@ pub enum OutputClass {
     NotificationClass,
 }
 
-// An output object: the common fields of the C++ OutputObj base class,
-// wrapping the data of the subclass in OutputKind.
+// An output object: the common fields of the C++ OutputObj base class, wrapping the data of the subclass in OutputKind.
 #[derive(Debug)]
 pub struct Output {
     pub time: Timestamp,  // Output timestamp.
@@ -77,9 +76,8 @@ impl Output {
         }
     }
 
-    // Output this object to a telnet connection.  (The C++ virtual output()
-    // function.)  The time is passed on because the C++ subclasses read it
-    // from the base class.
+    // Output this object to a telnet connection.  (The C++ virtual output() function.)  The time is passed on because
+    // the C++ subclasses read it from the base class.
     pub fn output(&self, telnet: &Telnet) {
         match &self.kind {
             OutputKind::Text(obj) => obj.output(&self.time, telnet),
@@ -108,9 +106,8 @@ impl Output {
     }
 }
 
-// Generate the From conversions which wrap an object in an Output, and in an
-// Arc<Output> to enqueue it.  The conversion is the moment the C++ OutputObj
-// base constructor ran, so the timestamp is set here.
+// Generate the From conversions which wrap an object in an Output, and in an Arc<Output> to enqueue it.  The conversion
+// is the moment the C++ OutputObj base constructor ran, so the timestamp is set here.
 macro_rules! output_from {
     ($variant:ident) => {
         output_from!($variant => $variant);
@@ -164,8 +161,7 @@ impl From<Message> for Arc<Output> {
     }
 }
 
-// An entry notification is given its time (the time of the sign-on), which
-// is the output's time.
+// An entry notification is given its time (the time of the sign-on), which is the output's time.
 impl From<EntryNotify> for Output {
     fn from(obj: EntryNotify) -> Self {
         Output { time: obj.time, kind: OutputKind::EntryNotify(obj) }

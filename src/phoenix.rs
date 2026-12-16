@@ -56,13 +56,11 @@ const fn parse_port(port: &str) -> i32 {
 // Global variables.
 static LOGFILE: Mutex<Option<File>> = Mutex::new(None); // log file
 
-// The C++ server is a single-threaded event loop, so each event (input or
-// output on a connection, a timed event or a signal) is handled completely
-// before the next one.  Events are handled by separate tasks here, possibly
-// on different threads, so every task holds this lock while it handles an
-// event, to keep that guarantee.  Timed events are tasks which sleep until
-// the event is due.  A task which is aborted while it waits for this lock
-// still runs when it gets the lock, so it must check that it is still wanted.
+// The C++ server is a single-threaded event loop, so each event (input or output on a connection, a timed event or a
+// signal) is handled completely before the next one.  Events are handled by separate tasks here, possibly on different
+// threads, so every task holds this lock while it handles an event, to keep that guarantee.  Timed events are tasks
+// which sleep until the event is due.  A task which is aborted while it waits for this lock still runs when it gets the
+// lock, so it must check that it is still wanted.
 pub static SERVER: Mutex<()> = Mutex::new(());
 
 // XXX Should logfile use non-blocking code instead?
@@ -338,8 +336,8 @@ pub fn main() {
             Ok(ForkResult::Child) => match unsafe { fork() } {
                 Ok(ForkResult::Child) => {
                     let _ = setsid();
-                    // Redirect the standard file descriptors to /dev/null, instead
-                    // of closing them like the C++ code, so they can't be reused.
+                    // Redirect the standard file descriptors to /dev/null, instead of closing them like the C++ code,
+                    // so they can't be reused.
                     if let Ok(null) = OpenOptions::new().read(true).write(true).open("/dev/null") {
                         let _ = dup2_stdin(&null);
                         let _ = dup2_stdout(&null);

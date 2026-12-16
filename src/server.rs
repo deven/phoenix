@@ -51,17 +51,16 @@ pub struct ServerInner {
 // Time between the final warning and the shutdown or restart.
 const FINAL_WARNING_TIME: Duration = Duration::from_secs(2);
 
-// Times remaining (in seconds) at which a scheduled shutdown or restart is
-// announced again: 5, 3, 2 and 1 minutes, then 30, 10 and 5 to 1 seconds.
+// Times remaining (in seconds) at which a scheduled shutdown or restart is announced again: 5, 3, 2 and 1 minutes, then
+// 30, 10 and 5 to 1 seconds.
 const COUNTDOWN: [u64; 11] = [300, 180, 120, 60, 30, 10, 5, 4, 3, 2, 1];
 
 impl Server {
-    // Listen on a port.  (This is done before the server runs, so that it
-    // can be done before the process forks to run in the background.)
+    // Listen on a port.  (This is done before the server runs, so that it can be done before the process forks to run
+    // in the background.)
     pub fn listen(port: i32) -> std::net::TcpListener {
-        // Backlog on socket (for listen()): the one Tokio and the standard
-        // library use.  (The C++ server used 8, which a burst of connections
-        // overflows; the ones left out have to try again a second later.)
+        // Backlog on socket (for listen()): the one Tokio and the standard library use.  (The C++ server used 8, which
+        // a burst of connections overflows; the ones left out have to try again a second later.)
         const BACKLOG: i32 = 128;
         let mut tries = 0; // number of tries so far
 
@@ -158,8 +157,8 @@ impl Server {
 
     // Open a telnet connection.
     pub fn open_telnet(&self, stream: TcpStream) {
-        // Send output as it is written, without waiting to fill a packet:
-        // the connection is interactive, and each character typed is echoed.
+        // Send output as it is written, without waiting to fill a packet: the connection is interactive, and each
+        // character typed is echoed.
         if let Err(e) = stream.set_nodelay(true) {
             warn(&e, format_args!("Server::open_telnet(): setsockopt(TCP_NODELAY)"));
         }
@@ -191,8 +190,8 @@ impl Server {
         }
     }
 
-    // Note that an event has been handled, such as I/O on a connection, so
-    // that the main loop looks at the state of the server again.
+    // Note that an event has been handled, such as I/O on a connection, so that the main loop looks at the state of the
+    // server again.
     pub fn notify(&self) {
         self.0.ready.notify_one();
     }
@@ -206,8 +205,7 @@ impl Server {
             None => crash(format_args!("Server::run(): not listening")),
         };
 
-        // Setup signal handlers.  (Signals with a handler which is never
-        // checked are effectively ignored.)
+        // Setup signal handlers.  (Signals with a handler which is never checked are effectively ignored.)
         let _sighup = handle_signal(SignalKind::hangup());
         let _sigint = handle_signal(SignalKind::interrupt());
         let _sigpipe = handle_signal(SignalKind::pipe());
@@ -313,8 +311,8 @@ impl Server {
             if let Some(seconds) = seconds {
                 let deadline = Instant::now() + Duration::from_secs(seconds);
 
-                // Count down.  (The time of the request was just announced, so
-                // it isn't announced again if it is also a countdown mark.)
+                // Count down.  (The time of the request was just announced, so it isn't announced again if it is also a
+                // countdown mark.)
                 for remaining in COUNTDOWN {
                     if remaining < seconds {
                         sleep_until(deadline - Duration::from_secs(remaining)).await;

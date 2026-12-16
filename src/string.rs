@@ -13,8 +13,8 @@
 // data.  The conversions are done at the edges: when reading from or writing
 // to a connection or a file.
 //
-// The functions here stand in for the C library functions used by the C++
-// code, which were always called in the "C" locale. (ASCII only)
+// The functions here stand in for the C library functions used by the C++ code, which were always called in the "C"
+// locale. (ASCII only)
 
 use std::io;
 

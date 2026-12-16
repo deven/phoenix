@@ -170,8 +170,8 @@ impl User {
     }
 }
 
-// User manager handle: the users in the system, which are read from the
-// password file.  (These are static members of the C++ User class.)
+// User manager handle: the users in the system, which are read from the password file.  (These are static members of
+// the C++ User class.)
 #[derive(Clone, Debug)]
 pub struct UserManager(pub Arc<UserManagerInner>);
 
@@ -213,8 +213,8 @@ impl UserManager {
 
     // Update all user entries from password file.
     pub fn update_all(&self) {
-        // Serialize passwd reloads, so that two of them can't both see a stale
-        // modification time and both add the same users.
+        // Serialize passwd reloads, so that two of them can't both see a stale modification time and both add the same
+        // users.
         let _reload_guard = self.0.update_lock.lock();
 
         // Skip update if password file is unchanged.
@@ -299,8 +299,8 @@ pub fn verify_password(input: &str, encrypted: &str) -> bool {
 
 // Legacy crypt() password verification for backward compatibility
 fn verify_crypt_password(input: &str, encrypted: &str) -> bool {
-    // This supports various crypt formats including DES, MD5, SHA-256, SHA-512,
-    // etc.  The password is checked as it was typed, in ISO Latin-1.
+    // This supports various crypt formats including DES, MD5, SHA-256, SHA-512, etc.  The password is checked as it was
+    // typed, in ISO Latin-1.
     pwhash::unix::verify(latin1(input), encrypted)
 }
 

@@ -17,12 +17,11 @@ use std::hash::{Hash, Hasher};
 use std::ops::Deref;
 use std::sync::Arc;
 
-// The name (pseudo) of a session, with its blurb if it has one.  A Name
-// never changes; a session gets a new one when its name or blurb changes.
+// The name (pseudo) of a session, with its blurb if it has one.  A Name never changes; a session gets a new one when
+// its name or blurb changes.
 //
-// Name is a handle, which is cheap to clone.  Beware that it derefs to the
-// name with the blurb, as a str: compare a Name itself (name == other), which
-// compares the names alone, and not what it derefs to (*name == other).
+// Name is a handle, which is cheap to clone.  Beware that it derefs to the name with the blurb, as a str: compare a
+// Name itself (name == other), which compares the names alone, and not what it derefs to (*name == other).
 #[derive(Clone, Debug)]
 pub struct Name(pub Arc<NameInner>);
 
@@ -155,8 +154,8 @@ impl AsRef<str> for Name {
     }
 }
 
-// Names are equal if the names alone are, ignoring case; the blurb is not
-// compared.  They are ordered and hashed by the name alone too.
+// Names are equal if the names alone are, ignoring case; the blurb is not compared.  They are ordered and hashed by the
+// name alone too.
 impl PartialEq for Name {
     fn eq(&self, other: &Self) -> bool {
         self.0.name == other.0.name
@@ -220,9 +219,8 @@ impl PartialEq<&str> for Name {
     }
 }
 
-// A set or map keyed by Name can be searched with the name alone, as a Text
-// or as borrowed text.  (Not with a str, which doesn't compare or hash as a
-// Name does.)
+// A set or map keyed by Name can be searched with the name alone, as a Text or as borrowed text.  (Not with a str,
+// which doesn't compare or hash as a Name does.)
 impl Borrow<Text> for Name {
     fn borrow(&self) -> &Text {
         &self.0.name

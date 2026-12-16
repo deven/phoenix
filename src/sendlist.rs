@@ -30,8 +30,7 @@ pub struct SendlistInner {
     pub discussions: AtomicVector<Discussion>, // in the order they were named
 }
 
-// Convert a typed sendlist to internal form, handling backslashes, quotes,
-// underscores and commas.
+// Convert a typed sendlist to internal form, handling backslashes, quotes, underscores and commas.
 pub fn parse_sendlist(args: &str, slist: &mut String) {
     let mut p = args.chars();
     while let Some(c) = p.next() {

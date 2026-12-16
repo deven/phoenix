@@ -9,9 +9,8 @@
 
 //! Lock-free atomic storage wrappers.
 //!
-//! This module provides the atomic building blocks used for all shared state in
-//! Phoenix.  Reads are wait-free (`arc_swap` pointer loads); writes swap in a
-//! complete replacement value.  Three design rules govern these types:
+//! This module provides the atomic building blocks used for all shared state in Phoenix.  Reads are wait-free
+//! (`arc_swap` pointer loads); writes swap in a complete replacement value.  Three design rules govern these types:
 //!
 //! 1. **Sentinel rule:** `Option` variants of the integer atomics encode `None`
 //!    as the maximum value of the underlying type, keeping every operation a
@@ -53,13 +52,11 @@ use tokio::task::AbortHandle;
 // Macros
 // ---------------------------------------------------------------------------
 //
-// Type names are passed to these macros explicitly (rather than synthesized by
-// identifier concatenation) so that a grep for any generated type name finds
-// its defining invocation.
+// Type names are passed to these macros explicitly (rather than synthesized by identifier concatenation) so that a grep
+// for any generated type name finds its defining invocation.
 
-/// Generate a sentinel-based `Option` wrapper around a standard atomic integer
-/// type.  `None` is encoded as the maximum value of the integer type (see the
-/// sentinel rule in the module documentation), so every operation remains a
+/// Generate a sentinel-based `Option` wrapper around a standard atomic integer type.  `None` is encoded as the maximum
+/// value of the integer type (see the sentinel rule in the module documentation), so every operation remains a
 /// single-word atomic with no additional state.
 macro_rules! atomic_sentinel {
     ($atomic:ident, $base:ident, $int:ident) => {
@@ -145,13 +142,11 @@ macro_rules! atomic_enum {
     };
 }
 
-/// Generate a lock-free wrapper around an `im` persistent collection, plus its
-/// guard-backed borrow type.  Read-modify-write operations follow the RCU rule
-/// (see module documentation); `set()` performs wholesale replacement.
+/// Generate a lock-free wrapper around an `im` persistent collection, plus its guard-backed borrow type.
+/// Read-modify-write operations follow the RCU rule (see module documentation); `set()` performs wholesale replacement.
 ///
-/// The `@core` arm generates the wrapper itself; the `@set_ops`, `@vector_ops`
-/// and `@map_ops` arms add element-level operations for set-like, list-like
-/// and map-like collections.
+/// The `@core` arm generates the wrapper itself; the `@set_ops`, `@vector_ops` and `@map_ops` arms add element-level
+/// operations for set-like, list-like and map-like collections.
 macro_rules! atomic_collection {
     (@core $atomic:ident, $borrow:ident, $coll:ident<$($g:ident),+>, [$($bounds:tt)+]) => {
         #[doc = concat!("Lock-free atomic `", stringify!($coll), "` storage using arc_swap.")]
@@ -191,9 +186,8 @@ macro_rules! atomic_collection {
                 self.0.store(Arc::new(value))
             }
 
-            /// Atomically replace the collection with a modified copy of itself,
-            /// retrying on concurrent modification (RCU).  Returns the previous
-            /// value.  The closure may be called more than once.
+            /// Atomically replace the collection with a modified copy of itself, retrying on concurrent modification
+            /// (RCU).  Returns the previous value.  The closure may be called more than once.
             pub fn rcu<F>(&self, mut f: F) -> Arc<$coll<$($g),+>>
             where
                 F: FnMut(&$coll<$($g),+>) -> $coll<$($g),+>,
@@ -598,9 +592,8 @@ atomic_sentinel!(AtomicI8Option, AtomicI8, i8);
 
 /// Lock-free atomic `Option<bool>` storage in a single `AtomicU8`.
 ///
-/// A `bool` has no spare bit pattern to serve as a sentinel, so `Option<bool>`
-/// is encoded in one `AtomicU8` instead: 0 = `Some(false)`, 1 = `Some(true)`,
-/// 2 = `None`.  This keeps every operation a single-word atomic (the earlier
+/// A `bool` has no spare bit pattern to serve as a sentinel, so `Option<bool>` is encoded in one `AtomicU8` instead:
+/// 0 = `Some(false)`, 1 = `Some(true)`, 2 = `None`.  This keeps every operation a single-word atomic (the earlier
 /// paired-`AtomicBool` representation allowed torn reads between the two words).
 #[derive(Debug)]
 #[repr(transparent)]
@@ -969,9 +962,8 @@ mod tests {
 
     #[test]
     fn test_atomic_hashmap_concurrent_inserts_are_not_lost() {
-        // Regression test for the RCU rule: concurrent read-modify-write
-        // operations must never lose updates.  (The earlier load-modify-store
-        // implementation fails this test.)
+        // Regression test for the RCU rule: concurrent read-modify-write operations must never lose updates.  (The
+        // earlier load-modify-store implementation fails this test.)
         let map: Arc<AtomicHashMap<u32, u32>> = Arc::new(AtomicHashMap::empty());
         const THREADS: u32 = 8;
         const PER_THREAD: u32 = 500;

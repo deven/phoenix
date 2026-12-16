@@ -17,8 +17,8 @@ use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::thread;
 use std::time::Duration;
 
-// Steps of a scripted session with several connections.  Data is given as
-// strings of ISO Latin-1 characters, one for each byte.
+// Steps of a scripted session with several connections.  Data is given as strings of ISO Latin-1 characters, one for
+// each byte.
 enum Step {
     Connect(&'static str),              // Open a new connection with this name.
     Send(&'static str, &'static str),   // Send data on a connection.

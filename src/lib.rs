@@ -9,12 +9,10 @@
 
 //! Phoenix CMC - Conferencing system server
 //!
-//! This is a port of the original C++ implementation of the Phoenix server.
-//! The modules correspond to the original source files, except that the C++
-//! utility classes (String, Pointer, List, Set, Hash) are replaced by types
-//! from the standard library, and the select()-based event loop is replaced
-//! by Tokio tasks.  That includes the queue of timed events (Event and
-//! EventQueue): a timed event is a task which sleeps until it is due.
+//! This is a port of the original C++ implementation of the Phoenix server.  The modules correspond to the original
+//! source files, except that the C++ utility classes (String, Pointer, List, Set, Hash) are replaced by types from the
+//! standard library, and the select()-based event loop is replaced by Tokio tasks.  That includes the queue of timed
+//! events (Event and EventQueue): a timed event is a task which sleeps until it is due.
 //!
 //! The server is configured when it is built, like the C++ server:
 //!

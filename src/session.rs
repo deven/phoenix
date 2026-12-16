@@ -114,8 +114,8 @@ impl From<u8> for LoginState {
     }
 }
 
-// Session and/or discussion found to match a sendlist string, each with the
-// set of sessions or discussions which matched it.
+// Session and/or discussion found to match a sendlist string, each with the set of sessions or discussions which
+// matched it.
 pub type Sendable = (Option<Session>, Vec<Session>, Option<Discussion>, Vec<Discussion>);
 
 pub const REPORT_IDLE_DEFAULT: i32 = 10; // Report idle time of this many minutes or more.
@@ -168,7 +168,6 @@ pub struct SessionInner {
     pub oops_text: AtomicText,                    // /oops message text
 }
 
-// Sessions are compared by identity.
 // Sessions are compared, ordered and hashed by ID.
 impl PartialEq for Session {
     fn eq(&self, other: &Self) -> bool {
@@ -521,9 +520,8 @@ impl Session {
         format_text!("{name} ({user_name})")
     }
 
-    // Close a detached session if its user has been removed from the password
-    // file, since it could never be reattached.  (This is done after the current
-    // event has been handled.  Check again, in case the user was restored in the
+    // Close a detached session if its user has been removed from the password file, since it could never be reattached.
+    // (This is done after the current event has been handled.  Check again, in case the user was restored in the
     // meantime.)
     pub fn removed_user_event(&self) {
         let Ok(runtime) = tokio::runtime::Handle::try_current() else { return };
@@ -570,8 +568,8 @@ impl Session {
             user.remove_session(self);
         }
 
-        // Release saved messages, sendlists and pending output, which could
-        // refer to other sessions (and to this one), forming reference cycles.
+        // Release saved messages, sendlists and pending output, which could refer to other sessions (and to this one),
+        // forming reference cycles.
         self.set_last_message(None);
         self.set_default_sendlist(None);
         self.set_last_sendlist(None);
@@ -653,8 +651,7 @@ impl Session {
         self.process_pending_lines();
     }
 
-    // Process lines as long as we still have a state which takes input and
-    // the session is still connected.
+    // Process lines as long as we still have a state which takes input and the session is still connected.
     pub fn process_pending_lines(&self) {
         while self.login_state() != LoginState::PreLogin && self.telnet().is_some() {
             let Some(line) = self.lines().pop_front() else { break };
@@ -1482,8 +1479,8 @@ impl Session {
         }
     }
 
-    // Parse a number of seconds for !restart or !down, defaulting to 30 seconds.
-    // Returns None if the argument isn't a positive number.
+    // Parse a number of seconds for !restart or !down, defaulting to 30 seconds.  Returns None if the argument isn't a
+    // positive number.
     pub fn parse_seconds(args: &str) -> Option<i64> {
         if args.is_empty() {
             return Some(30);
@@ -1594,9 +1591,8 @@ impl Session {
                     telnet.undraw_input();
                     telnet.output(&format!("\x07\x07\x07*** You have been nuked by {by_name}. ***\n"));
                     telnet.redraw_input();
-                    // Detach the session (unintentionally), notifying others,
-                    // or close the session if it can't be detached, then close
-                    // the connection.
+                    // Detach the session (unintentionally), notifying others, or close the session if it can't be
+                    // detached, then close the connection.
                     session.detach(&telnet, false);
                     telnet.close(drain);
                 } else {
@@ -1794,8 +1790,8 @@ impl Session {
             total += 1;
         }
 
-        // Return a count as a percentage of the total, rounded to the nearest
-        // integer.  (The C++ code would divide by zero if nobody was signed on.)
+        // Return a count as a percentage of the total, rounded to the nearest integer.  (The C++ code would divide by
+        // zero if nobody was signed on.)
         let percent = |count: i32| if total != 0 { (count * 200 + total) / (total * 2) } else { 0 };
 
         self.output("\nActive Users:\n\n  \"Here\"     \"Away\"     \"Busy\"     \"Gone\"    Attached   Detached    Total\n");
@@ -1824,8 +1820,8 @@ impl Session {
         }
     }
 
-    // Find the next comma which isn't quoted or escaped with a backslash, the
-    // same way as parse_sendlist().  Returns None if there isn't one.
+    // Find the next comma which isn't quoted or escaped with a backslash, the same way as parse_sendlist().  Returns None
+    // if there isn't one.
     pub fn find_unquoted_comma(p: &str) -> Option<usize> {
         let mut chars = p.char_indices();
         while let Some((pos, c)) = chars.next() {
@@ -1876,8 +1872,8 @@ impl Session {
                 args = &args[..mark];
             }
 
-            // Check for categorical keywords (which may be separated by spaces);
-            // anything else is treated as a name, up to the next comma.
+            // Check for categorical keywords (which may be separated by spaces); anything else is treated as a name, up
+            // to the next comma.
             while !args.is_empty() {
                 args = args.trim_start_matches(isspace); // Skip leading whitespace.
                 if args.is_empty() {
@@ -3365,8 +3361,7 @@ Type "/help <command>" for more information about a particular command.
         let line = message_start(line, &mut send, &mut last_explicit, &mut is_explicit);
         self.set_last_explicit(last_explicit);
 
-        // Remove trailing whitespace.  (Only a single leading space is removed,
-        // by message_start().)
+        // Remove trailing whitespace.  (Only a single leading space is removed, by message_start().)
         let line = line.trim_end_matches(isspace);
 
         // Use last sendlist if none specified.
@@ -3403,11 +3398,9 @@ Type "/help <command>" for more information about a particular command.
         let now = Timestamp::now();
         let mut departed = String::new();
 
-        // Remove users who have signed off, and discussions that have been
-        // destroyed or that you are no longer a member of, since the sendlist
-        // was created, also updating the default and last sendlists, so the
-        // same departures aren't reported again.  (If no recipients remain, turn
-        // off the default or last sendlist instead.)
+        // Remove users who have signed off, and discussions that have been destroyed or that you are no longer a member
+        // of, since the sendlist was created, also updating the default and last sendlists, so the same departures
+        // aren't reported again.  (If no recipients remain, turn off the default or last sendlist instead.)
         let remaining = sendlist.without_departed(self, &mut departed);
         if let Some(remaining) = &remaining {
             let empty = remaining.sessions().is_empty() && remaining.discussions().is_empty();
@@ -3530,9 +3523,8 @@ fn fold_case(s: &str) -> Vec<char> {
     UniCase::new(s).to_folded_case().chars().collect()
 }
 
-// Returns position of a match within a name or 0 if not found.  (Case is
-// folded first, so the position is in the folded name; only the first
-// position and "not found" mean anything to the caller.)
+// Returns position of a match within a name or 0 if not found.  (Case is folded first, so the position is in the folded
+// name; only the first position and "not found" mean anything to the caller.)
 pub fn match_name(name: &str, sendlist: &str) -> usize {
     let name = fold_case(name);
     let sendlist = fold_case(sendlist);
