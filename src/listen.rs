@@ -22,6 +22,7 @@ use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
 
 // Listening socket (subclass of FD).
+#[derive(Debug)]
 pub struct Listen {
     fd: AtomicCell<RawFd>,                          // file descriptor
     select: Select,                                 // I/O events selected

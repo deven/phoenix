@@ -13,6 +13,7 @@ use crate::session::Session;
 use crate::telnet::Telnet;
 use crate::timestamp::Timestamp;
 use crossbeam_utils::atomic::AtomicCell;
+use std::fmt::Debug;
 use std::os::unix::process::CommandExt;
 use std::process::Command;
 use std::sync::{Arc, Weak};
@@ -29,6 +30,7 @@ pub enum EventType {
 }
 
 // Data common to all events. (the Event base class)
+#[derive(Debug)]
 pub struct EventBase {
     event_type: EventType,       // Event type.
     time: AtomicCell<Timestamp>, // Time event is scheduled for.
@@ -47,7 +49,7 @@ impl EventBase {
     }
 }
 
-pub trait Event: Send + Sync {
+pub trait Event: Debug + Send + Sync {
     fn base(&self) -> &EventBase;
 
     // Execute event, return true to reschedule.
@@ -71,6 +73,7 @@ pub trait Event: Send + Sync {
     }
 }
 
+#[derive(Debug)]
 pub struct ShutdownEvent {
     base: EventBase,
     is_final: AtomicCell<bool>,
@@ -127,6 +130,7 @@ impl Event for ShutdownEvent {
     }
 }
 
+#[derive(Debug)]
 pub struct RestartEvent {
     base: EventBase,
     is_final: AtomicCell<bool>,
@@ -191,6 +195,7 @@ impl Event for RestartEvent {
     }
 }
 
+#[derive(Debug)]
 pub struct LoginTimeoutEvent {
     base: EventBase,
     telnet: Weak<Telnet>,
@@ -218,6 +223,7 @@ impl Event for LoginTimeoutEvent {
     }
 }
 
+#[derive(Debug)]
 pub struct CloseTimeoutEvent {
     base: EventBase,
     telnet: Weak<Telnet>,
@@ -243,6 +249,7 @@ impl Event for CloseTimeoutEvent {
     }
 }
 
+#[derive(Debug)]
 pub struct RemovedUserEvent {
     base: EventBase,
     session: Arc<Session>,

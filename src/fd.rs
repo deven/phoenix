@@ -8,6 +8,7 @@
 //
 
 use crossbeam_utils::atomic::AtomicCell;
+use std::fmt::Debug;
 use std::os::fd::RawFd;
 use std::sync::Arc;
 use tokio::io::Interest;
@@ -23,6 +24,7 @@ pub enum FDType {
 
 // I/O events selected for a particular file descriptor.  (This replaces the
 // fd_set bits used for select() by the C++ FDTable class.)
+#[derive(Debug)]
 pub struct Select {
     read: AtomicCell<bool>,  // selected for reading?
     write: AtomicCell<bool>, // selected for writing?
@@ -73,7 +75,7 @@ impl Default for Select {
 }
 
 // Data about a particular file descriptor.
-pub trait FD: Send + Sync {
+pub trait FD: Debug + Send + Sync {
     fn fd_type(&self) -> FDType; // type of file descriptor
     fn fd(&self) -> RawFd; // file descriptor
     fn select(&self) -> &Select; // I/O events selected

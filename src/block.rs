@@ -8,6 +8,7 @@
 //
 
 // Block in a data buffer.
+#[derive(Debug)]
 pub struct Block {
     pub data: usize,                         // start of data (not of allocated block)
     pub free: usize,                         // start of free area

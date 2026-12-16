@@ -21,6 +21,7 @@ use tokio::sync::Notify;
 pub static FDTABLE: FDTable = FDTable::new(); // File descriptor table.
 
 // File descriptor table.
+#[derive(Debug)]
 pub struct FDTable {
     array: Mutex<BTreeMap<RawFd, Arc<dyn FD>>>, // table of file descriptors
     unselected: Mutex<Vec<Arc<dyn FD>>>,        // file descriptors without a task yet

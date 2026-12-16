@@ -21,6 +21,7 @@ use crossbeam_utils::atomic::AtomicCell;
 use parking_lot::Mutex;
 use std::sync::Arc;
 
+#[derive(Debug)]
 pub struct Discussion {
     pub name: String,
     pub title: String,

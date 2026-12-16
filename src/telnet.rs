@@ -84,6 +84,7 @@ pub type CallbackFuncPtr = fn(&Telnet);
 static COUNT: AtomicCell<i32> = AtomicCell::new(0); // Count of telnet connections. (global)
 
 // Data about a particular telnet connection (subclass of FD).
+#[derive(Debug)]
 pub struct Telnet {
     pub fd: AtomicCell<RawFd>,                              // file descriptor
     select: Select,                                         // I/O events selected

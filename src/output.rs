@@ -13,6 +13,7 @@ use crate::sendlist::Sendlist;
 use crate::session::Session;
 use crate::telnet::Telnet;
 use crate::timestamp::Timestamp;
+use std::fmt::Debug;
 use std::sync::Arc;
 
 // Types of Output subclasses.
@@ -54,6 +55,7 @@ pub enum OutputClass {
 }
 
 // Data common to all output objects. (the OutputObj base class)
+#[derive(Debug)]
 pub struct OutputBase {
     pub output_type: OutputType,   // Output type.
     pub output_class: OutputClass, // Output class.
@@ -66,11 +68,12 @@ impl OutputBase {
     }
 }
 
-pub trait OutputObj: Send + Sync {
+pub trait OutputObj: Debug + Send + Sync {
     fn base(&self) -> &OutputBase;
     fn output(&self, telnet: &Telnet);
 }
 
+#[derive(Debug)]
 pub struct Text {
     base: OutputBase,
     text: String,
@@ -92,6 +95,7 @@ impl OutputObj for Text {
     }
 }
 
+#[derive(Debug)]
 pub struct Message {
     base: OutputBase,
     pub from: Arc<Name>,
@@ -115,6 +119,7 @@ impl OutputObj for Message {
     }
 }
 
+#[derive(Debug)]
 pub struct EntryNotify {
     base: OutputBase,
     name: Arc<Name>,
@@ -136,6 +141,7 @@ impl OutputObj for EntryNotify {
     }
 }
 
+#[derive(Debug)]
 pub struct ExitNotify {
     base: OutputBase,
     name: Arc<Name>,
@@ -157,6 +163,7 @@ impl OutputObj for ExitNotify {
     }
 }
 
+#[derive(Debug)]
 pub struct TransferNotify {
     base: OutputBase,
     name: Arc<Name>,
@@ -178,6 +185,7 @@ impl OutputObj for TransferNotify {
     }
 }
 
+#[derive(Debug)]
 pub struct AttachNotify {
     base: OutputBase,
     name: Arc<Name>,
@@ -199,6 +207,7 @@ impl OutputObj for AttachNotify {
     }
 }
 
+#[derive(Debug)]
 pub struct DetachNotify {
     base: OutputBase,
     name: Arc<Name>,
@@ -225,6 +234,7 @@ impl OutputObj for DetachNotify {
     }
 }
 
+#[derive(Debug)]
 pub struct HereNotify {
     base: OutputBase,
     name: Arc<Name>,
@@ -246,6 +256,7 @@ impl OutputObj for HereNotify {
     }
 }
 
+#[derive(Debug)]
 pub struct AwayNotify {
     base: OutputBase,
     name: Arc<Name>,
@@ -267,6 +278,7 @@ impl OutputObj for AwayNotify {
     }
 }
 
+#[derive(Debug)]
 pub struct BusyNotify {
     base: OutputBase,
     name: Arc<Name>,
@@ -288,6 +300,7 @@ impl OutputObj for BusyNotify {
     }
 }
 
+#[derive(Debug)]
 pub struct GoneNotify {
     base: OutputBase,
     name: Arc<Name>,
@@ -309,6 +322,7 @@ impl OutputObj for GoneNotify {
     }
 }
 
+#[derive(Debug)]
 pub struct CreateNotify {
     base: OutputBase,
     discussion: Arc<Discussion>,
@@ -351,6 +365,7 @@ impl OutputObj for CreateNotify {
     }
 }
 
+#[derive(Debug)]
 pub struct DestroyNotify {
     base: OutputBase,
     discussion: Arc<Discussion>,
@@ -383,6 +398,7 @@ impl OutputObj for DestroyNotify {
     }
 }
 
+#[derive(Debug)]
 pub struct JoinNotify {
     base: OutputBase,
     discussion: Arc<Discussion>,
@@ -411,6 +427,7 @@ impl OutputObj for JoinNotify {
     }
 }
 
+#[derive(Debug)]
 pub struct QuitNotify {
     base: OutputBase,
     discussion: Arc<Discussion>,
@@ -439,6 +456,7 @@ impl OutputObj for QuitNotify {
     }
 }
 
+#[derive(Debug)]
 pub struct PublicNotify {
     base: OutputBase,
     discussion: Arc<Discussion>,
@@ -471,6 +489,7 @@ impl OutputObj for PublicNotify {
     }
 }
 
+#[derive(Debug)]
 pub struct PrivateNotify {
     base: OutputBase,
     discussion: Arc<Discussion>,
@@ -503,6 +522,7 @@ impl OutputObj for PrivateNotify {
     }
 }
 
+#[derive(Debug)]
 pub struct PermitNotify {
     base: OutputBase,
     discussion: Arc<Discussion>,
@@ -547,6 +567,7 @@ impl OutputObj for PermitNotify {
     }
 }
 
+#[derive(Debug)]
 pub struct DepermitNotify {
     base: OutputBase,
     discussion: Arc<Discussion>,
@@ -611,6 +632,7 @@ impl OutputObj for DepermitNotify {
     }
 }
 
+#[derive(Debug)]
 pub struct AppointNotify {
     base: OutputBase,
     discussion: Arc<Discussion>,
@@ -652,6 +674,7 @@ impl OutputObj for AppointNotify {
     }
 }
 
+#[derive(Debug)]
 pub struct UnappointNotify {
     base: OutputBase,
     discussion: Arc<Discussion>,
@@ -693,6 +716,7 @@ impl OutputObj for UnappointNotify {
     }
 }
 
+#[derive(Debug)]
 pub struct RenameNotify {
     base: OutputBase,
     oldname: String,

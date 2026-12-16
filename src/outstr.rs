@@ -14,6 +14,7 @@ use parking_lot::Mutex;
 use std::collections::VecDeque;
 use std::sync::Arc;
 
+#[derive(Debug)]
 struct OutputStreamObject {
     output: Option<Arc<dyn OutputObj>>,
 }
@@ -25,6 +26,7 @@ impl OutputStreamObject {
     }
 }
 
+#[derive(Debug)]
 pub struct OutputStream {
     queue: Mutex<VecDeque<OutputStreamObject>>, // queue of output objects
     acknowledged: AtomicCell<usize>,            // count of acknowledged objects in queue

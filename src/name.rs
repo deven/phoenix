@@ -11,6 +11,7 @@ use crate::session::Session;
 use crate::user::User;
 use std::sync::Arc;
 
+#[derive(Debug)]
 pub struct Name {
     pub user: Option<Arc<User>>, // User owning this session.
     pub session_id: usize,       // ID of session this name refers to.

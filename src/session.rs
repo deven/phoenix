@@ -52,6 +52,7 @@ pub static DEFAULTS: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(||
 static SESSION_COUNTER: AtomicCell<usize> = AtomicCell::new(1); // Next session ID.
 
 // Data about a particular session.
+#[derive(Debug)]
 pub struct Session {
     pub id: usize,                                      // session ID, unique while the server runs
     pub user: Mutex<Option<Arc<User>>>,                 // user this session belongs to

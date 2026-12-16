@@ -13,6 +13,7 @@ use parking_lot::Mutex;
 use std::sync::Arc;
 use std::time::Duration;
 
+#[derive(Debug)]
 pub struct EventQueue {
     queue: Mutex<Vec<Arc<dyn Event>>>,
 }

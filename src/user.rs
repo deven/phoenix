@@ -25,6 +25,7 @@ static USERS: Mutex<Vec<Arc<User>>> = Mutex::new(Vec::new()); // List of users i
 static REMOVED: Mutex<Vec<Arc<User>>> = Mutex::new(Vec::new()); // Users removed from password file.
 
 // Data about a particular user.
+#[derive(Debug)]
 pub struct User {
     pub sessions: Mutex<Vec<Arc<Session>>>, // sessions for this user
     pub user: String,                       // account name
