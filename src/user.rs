@@ -25,7 +25,7 @@ use std::os::unix::fs::MetadataExt;
 use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock};
 use tokio::sync::{mpsc, oneshot};
-use tracing::warn;
+use tracing::{instrument, warn};
 
 // List of users in system, in the order they appear in the "passwd" file.
 pub static USERS: LazyLock<AtomicVector<User>> = LazyLock::new(AtomicVector::empty);
@@ -224,6 +224,7 @@ impl UserManager {
 
     // Check a password against an encrypted one.  (This is slow on purpose, so it is done on a thread of its own, and
     // not on one which other tasks are waiting for.)
+    #[instrument(level = "debug", skip_all)]
     pub async fn check_password(&self, input: &str, encrypted: &str) -> bool {
         let (input, encrypted) = (input.to_string(), encrypted.to_string());
         tokio::task::spawn_blocking(move || verify_password(&input, &encrypted)).await.unwrap_or(false)
@@ -281,6 +282,7 @@ impl UserManagerObj {
     }
 
     // Update all user entries from password file.
+    #[instrument(level = "debug", skip_all)]
     async fn update_all(&mut self) {
         // Skip update if password file is unchanged.
         let last_update = self.last_update;

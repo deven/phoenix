@@ -26,7 +26,7 @@ use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 use tokio::time::sleep;
-use tracing::Instrument;
+use tracing::{Instrument, instrument};
 
 // Login states, which select the function to process an input line.
 repr_u8_enum! {
@@ -239,6 +239,7 @@ impl Login {
     //
     // If this is done by an input line of the login itself, its terminal is given: the connection is then closed when
     // the response to that line has been displayed, not at once.
+    #[instrument(level = "debug", skip_all, fields(drain = drain))]
     pub fn close(&self, drain: bool, terminal: Option<&mut Terminal>) {
         self.server().login_closed(self);
 
@@ -382,6 +383,7 @@ impl Login {
     }
 
     // Process login prompt response.
+    #[instrument(level = "debug", skip_all)]
     pub async fn handle_login_input(&self, terminal: &mut Terminal, input: &str) {
         let Some(editor) = self.editor() else { return };
         let mut line = input;
@@ -417,6 +419,7 @@ impl Login {
     }
 
     // Process password prompt response.
+    #[instrument(level = "debug", skip_all)]
     pub async fn handle_password_input(&self, terminal: &mut Terminal, line: &str) {
         let Some(_editor) = self.editor() else { return };
 
@@ -522,6 +525,7 @@ impl Login {
     }
 
     // Process name prompt response.
+    #[instrument(level = "debug", skip_all)]
     pub async fn handle_name_input(&self, terminal: &mut Terminal, line: &str) {
         let (Some(user), Some(_editor)) = (self.user(), self.editor()) else { return };
         let mut line = line;
@@ -546,6 +550,7 @@ impl Login {
     }
 
     // Process transfer prompt response.
+    #[instrument(level = "debug", skip_all)]
     pub async fn handle_transfer_input(&self, terminal: &mut Terminal, input: &str) {
         let Some(_editor) = self.editor() else { return };
         let mut line = input;
@@ -563,6 +568,7 @@ impl Login {
     }
 
     // Process blurb prompt response.
+    #[instrument(level = "debug", skip_all)]
     pub async fn handle_blurb_input(&self, terminal: &mut Terminal, input: &str) {
         let (Some(user), Some(editor)) = (self.user(), self.editor()) else { return };
         let mut line = input.to_string();

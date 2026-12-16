@@ -34,7 +34,7 @@ use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock};
 use tokio::sync::mpsc;
-use tracing::{Instrument, Span, info, info_span};
+use tracing::{Instrument, Span, info, info_span, instrument};
 use unicase::UniCase;
 
 // Degrees of "away" status.
@@ -198,6 +198,7 @@ impl SessionObj {
 
     // Attach the session to the connection of a login, which gives up the connection and its terminal.  If the session is
     // attached to another connection, it is transferred from that one.
+    #[instrument(level = "debug", skip_all)]
     fn attach(&mut self, mut terminal: Terminal, editor: Editor) {
         if let Some(login) = editor.login() {
             login.login_sequence_finished();
@@ -231,6 +232,7 @@ impl SessionObj {
     }
 
     // Detach the session from a connection, or close the session if it can't be attached again.
+    #[instrument(level = "debug", skip_all, fields(intentional = intentional))]
     async fn detach(&mut self, editor: &Editor, intentional: bool) {
         if self.session.editor().as_ref() != Some(editor) {
             return; // (The session has already left this connection.)
@@ -254,6 +256,7 @@ impl SessionObj {
 
     // Nuke the session: detach it (unintentionally), notifying others, or close it if it can't be detached, and close its
     // connection.
+    #[instrument(level = "debug", skip_all)]
     async fn nuke(&mut self, nuke: Nuke) {
         let Nuke { by, by_user, drain } = nuke;
         let who = self.session.name_user();
@@ -644,6 +647,7 @@ impl Session {
     }
 
     // Sign on: the session has just been added to the signed-on list.
+    #[instrument(level = "debug", skip_all)]
     pub async fn sign_on(&self, terminal: &mut Terminal) {
         let (Some(user), Some(editor)) = (self.user(), self.editor()) else { return };
 
@@ -670,6 +674,7 @@ impl Session {
     //
     // If this is done by an input line of the session itself, its terminal is given: the connection is then closed when
     // the response to that line has been displayed, not at once.
+    #[instrument(level = "debug", skip_all, fields(drain = drain))]
     pub async fn close(&self, drain: bool, terminal: Option<&mut Terminal>) {
         self.server().exit(self).await;
 
@@ -1253,6 +1258,7 @@ impl Session {
     }
 
     // Do !restart command.
+    #[instrument(level = "debug", skip_all)]
     pub async fn do_restart(&self, terminal: &mut Terminal, args: &str) {
         let mut args = args;
         let who = self.name_user();
@@ -1284,6 +1290,7 @@ impl Session {
     }
 
     // Do !down command.
+    #[instrument(level = "debug", skip_all)]
     pub async fn do_down(&self, terminal: &mut Terminal, args: &str) {
         let mut args = args;
         let who = self.name_user();
@@ -1315,6 +1322,7 @@ impl Session {
     }
 
     // Do !nuke command.
+    #[instrument(level = "debug", skip_all)]
     pub async fn do_nuke(&self, terminal: &mut Terminal, args: &str) {
         let (drain, args) = match args.strip_prefix('!') {
             Some(args) => (false, args),
@@ -1347,11 +1355,13 @@ impl Session {
     }
 
     // Do /bye command.
+    #[instrument(level = "debug", skip_all)]
     pub async fn do_bye(&self, terminal: &mut Terminal, _args: &str) {
         self.close(true, Some(terminal)).await; // Close session.
     }
 
     // Do /set command.
+    #[instrument(level = "debug", skip_all)]
     pub async fn do_set(&self, terminal: &mut Terminal, args: &str) {
         let Some(editor) = self.editor() else { return };
         let mut args = args;
@@ -1416,6 +1426,7 @@ impl Session {
     }
 
     // Do /display command.
+    #[instrument(level = "debug", skip_all)]
     pub async fn do_display(&self, terminal: &mut Terminal, args: &str) {
         let Some(editor) = self.editor() else { return };
         let mut args = args;
@@ -1506,6 +1517,7 @@ impl Session {
     }
 
     // Do /clear command.
+    #[instrument(level = "debug", skip_all)]
     pub async fn do_clear(&self, terminal: &mut Terminal, _args: &str) {
         terminal.skip_history(); // This is about the terminal itself.
 
@@ -1518,6 +1530,7 @@ impl Session {
     }
 
     // Do /detach command.
+    #[instrument(level = "debug", skip_all)]
     pub async fn do_detach(&self, terminal: &mut Terminal, _args: &str) {
         USER_MANAGER.update_all().await; // Update user accounts.
         if self.priv_level() > 0 && self.user().is_some_and(|user| user.removed()) {
@@ -1532,6 +1545,7 @@ impl Session {
     }
 
     // Do /howmany command.
+    #[instrument(level = "debug", skip_all)]
     pub async fn do_howmany(&self, terminal: &mut Terminal, _args: &str) {
         let (mut here, mut away, mut busy, mut gone, mut attached, mut detached, mut total) = (0, 0, 0, 0, 0, 0, 0);
 
@@ -1782,6 +1796,7 @@ impl Session {
     }
 
     // Do /who command.
+    #[instrument(level = "debug", skip_all)]
     pub async fn do_who(&self, terminal: &mut Terminal, args: &str) {
         let mut who = Vec::new();
         let (mut errors, mut msg) = (String::new(), String::new());
@@ -1876,6 +1891,7 @@ impl Session {
     }
 
     // Do /why command.
+    #[instrument(level = "debug", skip_all)]
     pub async fn do_why(&self, terminal: &mut Terminal, args: &str) {
         let mut who = Vec::new();
         let (mut errors, mut msg) = (String::new(), String::new());
@@ -1984,6 +2000,7 @@ impl Session {
     }
 
     // Do /idle command.
+    #[instrument(level = "debug", skip_all)]
     pub async fn do_idle(&self, terminal: &mut Terminal, args: &str) {
         let mut who = Vec::new();
         let (mut errors, mut msg) = (String::new(), String::new());
@@ -2049,6 +2066,7 @@ impl Session {
     }
 
     // Do /what command.
+    #[instrument(level = "debug", skip_all)]
     pub async fn do_what(&self, terminal: &mut Terminal, args: &str) {
         let mut slist = String::new();
         parse_sendlist(args, &mut slist); // Parse names the same way as /send.
@@ -2138,6 +2156,7 @@ impl Session {
     }
 
     // Do /date command.
+    #[instrument(level = "debug", skip_all)]
     pub async fn do_date(&self, terminal: &mut Terminal, _args: &str) {
         let t = Timestamp::now();
 
@@ -2146,6 +2165,7 @@ impl Session {
     }
 
     // Do /signal command.
+    #[instrument(level = "debug", skip_all)]
     pub async fn do_signal(&self, terminal: &mut Terminal, args: &str) {
         let mut args = args;
 
@@ -2196,6 +2216,7 @@ impl Session {
     }
 
     // Do /send command.
+    #[instrument(level = "debug", skip_all)]
     pub async fn do_send(&self, terminal: &mut Terminal, args: &str) {
         let mut slist = String::new();
 
@@ -2249,6 +2270,7 @@ impl Session {
     }
 
     // Do /blurb command (or blurb set on entry).
+    #[instrument(level = "debug", skip_all)]
     pub async fn do_blurb(&self, terminal: &mut Terminal, start: &str, entry: bool) {
         USER_MANAGER.update_all().await; // Update user accounts.  (The name is checked against the reserved names.)
         let start = start.trim_start_matches(isspace);
@@ -2284,6 +2306,7 @@ impl Session {
     }
 
     // Do /here command.
+    #[instrument(level = "debug", skip_all)]
     pub async fn do_here(&self, terminal: &mut Terminal, args: &str) {
         self.reset_idle(terminal, REPORT_IDLE_DEFAULT);
         let args = args.trim_start_matches(SPACE);
@@ -2296,6 +2319,7 @@ impl Session {
     }
 
     // Do /away command.
+    #[instrument(level = "debug", skip_all)]
     pub async fn do_away(&self, terminal: &mut Terminal, args: &str) {
         self.reset_idle(terminal, REPORT_IDLE_DEFAULT);
         let args = args.trim_start_matches(SPACE);
@@ -2308,6 +2332,7 @@ impl Session {
     }
 
     // Do /busy command.
+    #[instrument(level = "debug", skip_all)]
     pub async fn do_busy(&self, terminal: &mut Terminal, args: &str) {
         self.reset_idle(terminal, REPORT_IDLE_DEFAULT);
         let args = args.trim_start_matches(SPACE);
@@ -2320,6 +2345,7 @@ impl Session {
     }
 
     // Do /gone command.
+    #[instrument(level = "debug", skip_all)]
     pub async fn do_gone(&self, terminal: &mut Terminal, args: &str) {
         self.reset_idle(terminal, REPORT_IDLE_DEFAULT);
         let args = args.trim_start_matches(SPACE);
@@ -2332,6 +2358,7 @@ impl Session {
     }
 
     // Do /unidle idle time reset.
+    #[instrument(level = "debug", skip_all)]
     pub async fn do_unidle(&self, terminal: &mut Terminal, _args: &str) {
         if self.reset_idle(terminal, 1) == 0 {
             terminal.output("Your idle time has been reset.\n");
@@ -2339,6 +2366,7 @@ impl Session {
     }
 
     // Do /create command.
+    #[instrument(level = "debug", skip_all)]
     pub async fn do_create(&self, terminal: &mut Terminal, args: &str) {
         let Some(user) = self.user() else { return };
         let mut args = args;
@@ -2398,6 +2426,7 @@ impl Session {
     }
 
     // Do /destroy command.
+    #[instrument(level = "debug", skip_all)]
     pub async fn do_destroy(&self, terminal: &mut Terminal, args: &str) {
         let mut args = args;
 
@@ -2427,6 +2456,7 @@ impl Session {
     }
 
     // Do /join command.
+    #[instrument(level = "debug", skip_all)]
     pub async fn do_join(&self, terminal: &mut Terminal, args: &str) {
         let mut args = args;
 
@@ -2453,6 +2483,7 @@ impl Session {
     }
 
     // Do /quit command.
+    #[instrument(level = "debug", skip_all)]
     pub async fn do_quit(&self, terminal: &mut Terminal, args: &str) {
         let mut args = args;
 
@@ -2482,6 +2513,7 @@ impl Session {
     }
 
     // Do /permit command.
+    #[instrument(level = "debug", skip_all)]
     pub async fn do_permit(&self, terminal: &mut Terminal, args: &str) {
         let mut args = args;
 
@@ -2501,6 +2533,7 @@ impl Session {
     }
 
     // Do /depermit command.
+    #[instrument(level = "debug", skip_all)]
     pub async fn do_depermit(&self, terminal: &mut Terminal, args: &str) {
         let mut args = args;
 
@@ -2520,6 +2553,7 @@ impl Session {
     }
 
     // Do /appoint command.
+    #[instrument(level = "debug", skip_all)]
     pub async fn do_appoint(&self, terminal: &mut Terminal, args: &str) {
         let mut args = args;
 
@@ -2539,6 +2573,7 @@ impl Session {
     }
 
     // Do /unappoint command.
+    #[instrument(level = "debug", skip_all)]
     pub async fn do_unappoint(&self, terminal: &mut Terminal, args: &str) {
         let mut args = args;
 
@@ -2558,6 +2593,7 @@ impl Session {
     }
 
     // Do /rename command.
+    #[instrument(level = "debug", skip_all)]
     pub async fn do_rename(&self, terminal: &mut Terminal, args: &str) {
         let Some(user) = self.user() else { return };
         let args = args.trim_matches(isspace);
@@ -2612,6 +2648,7 @@ impl Session {
     }
 
     // Do /also command.
+    #[instrument(level = "debug", skip_all)]
     pub async fn do_also(&self, terminal: &mut Terminal, args: &str) {
         if args.is_empty() {
             terminal.output("Usage: /also <sendlist>\n");
@@ -2632,6 +2669,7 @@ impl Session {
     }
 
     // Do /oops command.
+    #[instrument(level = "debug", skip_all)]
     pub async fn do_oops(&self, terminal: &mut Terminal, args: &str) {
         let mut args = args;
 
@@ -2677,6 +2715,7 @@ impl Session {
     }
 
     // Do /help command.
+    #[instrument(level = "debug", skip_all)]
     pub async fn do_help(&self, terminal: &mut Terminal, args: &str) {
         let mut args = args;
 
@@ -3122,11 +3161,13 @@ Type "/help <command>" for more information about a particular command.
     }
 
     // Do <space><return> idle reset.
+    #[instrument(level = "debug", skip_all)]
     pub async fn do_reset(&self, terminal: &mut Terminal) {
         self.reset_idle(terminal, 1);
     }
 
     // Do message send.
+    #[instrument(level = "debug", skip_all)]
     pub async fn do_message(&self, terminal: &mut Terminal, line: &str) {
         let mut sendlist = None;
         let mut send = String::new();

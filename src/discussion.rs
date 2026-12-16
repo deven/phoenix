@@ -24,7 +24,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot};
-use tracing::{Instrument, info_span};
+use tracing::{Instrument, info_span, instrument};
 
 static DISCUSSION_COUNTER: AtomicUsize = AtomicUsize::new(1); // Next discussion ID.
 
@@ -466,6 +466,7 @@ impl DiscussionObj {
         }
     }
 
+    #[instrument(level = "debug", skip_all, fields(session = session.id()))]
     fn destroy(&self, session: &Session, terminal: &mut Terminal) {
         let disc = self.discussion.name();
 
@@ -478,6 +479,7 @@ impl DiscussionObj {
         }
     }
 
+    #[instrument(level = "debug", skip_all, fields(session = session.id()))]
     fn join(&self, session: &Session, terminal: &mut Terminal) {
         let disc = self.discussion.name();
 
@@ -492,6 +494,7 @@ impl DiscussionObj {
         }
     }
 
+    #[instrument(level = "debug", skip_all, fields(session = session.id()))]
     fn quit(&self, session: &Session, terminal: &mut Terminal) {
         let disc = self.discussion.name();
 
@@ -506,6 +509,7 @@ impl DiscussionObj {
         }
     }
 
+    #[instrument(level = "debug", skip_all, fields(session = session.id()))]
     fn permit(&self, session: &Session, terminal: &mut Terminal, args: &str) {
         let disc = self.discussion.name();
 
@@ -579,6 +583,7 @@ impl DiscussionObj {
         terminal.output(&format!("You have depermitted and removed {name} from discussion {disc}.\n"));
     }
 
+    #[instrument(level = "debug", skip_all, fields(session = session.id()))]
     fn depermit(&self, session: &Session, terminal: &mut Terminal, args: &str) {
         let disc = self.discussion.name();
 
@@ -665,6 +670,7 @@ impl DiscussionObj {
         }
     }
 
+    #[instrument(level = "debug", skip_all, fields(session = session.id()))]
     fn appoint(&self, session: &Session, terminal: &mut Terminal, args: &str) {
         let disc = self.discussion.name();
 
@@ -707,6 +713,7 @@ impl DiscussionObj {
         }
     }
 
+    #[instrument(level = "debug", skip_all, fields(session = session.id()))]
     fn unappoint(&self, session: &Session, terminal: &mut Terminal, args: &str) {
         let disc = self.discussion.name();
 

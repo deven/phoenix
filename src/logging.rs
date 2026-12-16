@@ -2,6 +2,9 @@
 //
 // Log file: every event reported with "tracing" is a line in it, if its level is enabled.
 //
+// Nothing users type, and no password, may be logged.  So functions are marked with "#[instrument(skip_all)]", which logs
+// none of the arguments, and name those which are logged in "fields(...)".
+//
 // Copyright 1992-2026 Deven T. Corzine <deven@ties.org>
 //
 // SPDX-License-Identifier: MIT
@@ -9,7 +12,7 @@
 
 use crate::phoenix::StartupError;
 use crate::timestamp::Timestamp;
-use chrono::Local;
+use chrono::{DateTime, Local, TimeZone};
 use parking_lot::Mutex;
 use std::fmt::{self, Write as _};
 use std::fs::{self, File, OpenOptions};
@@ -20,7 +23,7 @@ use tracing::span::{Attributes, Id, Record};
 use tracing::{Event, Level, Subscriber};
 use tracing_subscriber::filter::{LevelFilter, Targets};
 use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
-use tracing_subscriber::registry::LookupSpan;
+use tracing_subscriber::registry::{LookupSpan, Scope};
 
 // Environment variable which says what to log, if it isn't everything from level "info" up, e.g. "debug", or
 // "info,phoenix_cmc::session=debug" for the debugging information of one module.
@@ -59,10 +62,15 @@ pub fn close_log() {
     *LOGFILE.lock() = None;
 }
 
+// Format a time for the log, always with 6 digits for the microseconds.
+fn timestamp<Tz: TimeZone<Offset: fmt::Display>>(time: &DateTime<Tz>) -> String {
+    time.format("%Y-%m-%d %H:%M:%S%.6f %z").to_string()
+}
+
 // Write a line to the log file.  (The time is taken while the file is locked, so the lines are in order.)
 fn write_line(level: Level, text: &str) {
     if let Some(logfile) = LOGFILE.lock().as_mut() {
-        let now = Local::now().format("%Y-%m-%d %H:%M:%S%.6f %z");
+        let now = timestamp(&Local::now());
         let _ = logfile.write_all(format!("[{now}] {level:>5} {text}\n").as_bytes());
     }
 }
@@ -139,10 +147,10 @@ impl fmt::Display for Fields {
 pub struct LogLayer;
 
 impl LogLayer {
-    // Get the fields of a span (if any) and of those around it.
-    fn fields<S: Subscriber + for<'a> LookupSpan<'a>>(ctx: &Context<'_, S>, event: &Event<'_>) -> Fields {
+    // Get the fields of all the spans in a scope, i.e. of a span and those around it.
+    fn fields<S: Subscriber + for<'a> LookupSpan<'a>>(scope: Option<Scope<'_, S>>) -> Fields {
         let mut fields = Fields::default();
-        for span in ctx.event_scope(event).into_iter().flat_map(|scope| scope.from_root()) {
+        for span in scope.into_iter().flat_map(|scope| scope.from_root()) {
             if let Some(span) = span.extensions().get::<Fields>() {
                 for (name, value) in &span.values {
                     fields.set(name, value.clone());
@@ -160,6 +168,15 @@ impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for LogLayer {
         if let Some(span) = ctx.span(id) {
             span.extensions_mut().insert(fields);
         }
+
+        // The span of a function (from the "instrument" attribute) is also logged, when the function is called.  The span of
+        // a task isn't.
+        let metadata = attrs.metadata();
+        if *metadata.level() > Level::INFO {
+            let mut fields = Self::fields(ctx.span_scope(id));
+            fields.message = format!("{}()", metadata.name());
+            write_line(*metadata.level(), &fields.to_string());
+        }
     }
 
     fn on_record(&self, id: &Id, values: &Record<'_>, ctx: Context<'_, S>) {
@@ -171,7 +188,7 @@ impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for LogLayer {
     }
 
     fn on_event(&self, event: &Event<'_>, ctx: Context<'_, S>) {
-        let mut fields = Self::fields(&ctx, event);
+        let mut fields = Self::fields(ctx.event_scope(event));
         event.record(&mut fields);
         let level = *event.metadata().level();
         write_line(level, &fields.to_string());
@@ -192,6 +209,14 @@ const _: () = {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_timestamp() {
+        for (nanoseconds, expected) in [(482_193_999, "482193"), (482_000_000, "482000"), (500_000_000, "500000"), (70, "000000"), (0, "000000")] {
+            let time = DateTime::from_timestamp(1_797_325_287, nanoseconds).unwrap().with_timezone(&chrono::FixedOffset::west_opt(5 * 3600).unwrap());
+            assert_eq!(timestamp(&time), format!("2026-12-15 04:01:27.{expected} -0500"));
+        }
+    }
 
     #[test]
     fn test_fields() {

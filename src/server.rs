@@ -36,7 +36,7 @@ use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::task::AbortHandle;
 use tokio::time::{Instant, sleep, sleep_until};
-use tracing::{info, warn};
+use tracing::{info, instrument, warn};
 
 // Server handle.  (This is cheap to clone; all clones refer to the same server.)
 #[derive(Clone, Debug)]
@@ -256,6 +256,7 @@ impl Server {
     }
 
     // Close all connections, and stop listening.
+    #[instrument(level = "debug", skip_all)]
     pub async fn close_all(&self) {
         drop(self.0.listener.lock().take());
 
@@ -288,27 +289,32 @@ impl Server {
     }
 
     // Add a session to the list of signed-on sessions, unless its name is already in use.
+    #[instrument(level = "debug", skip_all)]
     pub async fn enter(&self, session: &Session) -> bool {
         self.request(|reply| ServerMsg::Enter(session.clone(), reply)).await.unwrap_or(false)
     }
 
     // Remove a session from the list of signed-on sessions, which gives up its name.
+    #[instrument(level = "debug", skip_all)]
     pub async fn exit(&self, session: &Session) {
         let _ = self.request(|reply| ServerMsg::Exit(session.clone(), reply)).await;
     }
 
     // Change the name of a session, unless the new name is already in use by another session or by a discussion.
+    #[instrument(level = "debug", skip_all)]
     pub async fn rename(&self, session: &Session, name: &str) -> bool {
         self.request(|reply| ServerMsg::Rename(session.clone(), Text::new(name), reply)).await.unwrap_or(false)
     }
 
     // Create a discussion, unless its name is already in use.
+    #[instrument(level = "debug", skip_all, fields(public = public))]
     pub async fn create_discussion(&self, creator: &Session, name: &str, title: &str, public: bool) -> Option<Discussion> {
         let creation = Creation { creator: creator.clone(), name: name.to_string(), title: title.to_string(), public };
         self.request(|reply| ServerMsg::CreateDiscussion(creation, reply)).await.flatten()
     }
 
     // Remove a discussion which has been destroyed from the list, which gives up its name.
+    #[instrument(level = "debug", skip_all, fields(discussion = %discussion.name()))]
     pub async fn destroy_discussion(&self, discussion: &Discussion) {
         let _ = self.request(|reply| ServerMsg::DestroyDiscussion(discussion.clone(), reply)).await;
     }
@@ -474,6 +480,7 @@ impl Server {
     }
 
     // Cancel a server shutdown or restart, return true if it was a restart.
+    #[instrument(level = "debug", skip_all)]
     pub fn cancel_shutdown(&self) -> Option<bool> {
         let restarting = self.restarting();
         self.set_restarting(false);
@@ -484,6 +491,7 @@ impl Server {
     }
 
     // Schedule a server shutdown or restart, immediately if no time is given.
+    #[instrument(level = "debug", skip_all, fields(seconds = seconds, restart = restart))]
     pub fn schedule_shutdown_or_restart(&self, who: Text, seconds: Option<i64>, restart: bool) {
         // Cancel any existing shutdown.
         self.cancel_shutdown();
@@ -565,6 +573,7 @@ impl Server {
     }
 
     // Restart the server.  (This only returns if there is an error, which is to stop the server.)
+    #[instrument(level = "debug", skip_all)]
     pub async fn restart_server(&self) -> ServerError {
         info!("Restarting server.");
         self.close_all().await; // (The log file will be closed by exec().)
