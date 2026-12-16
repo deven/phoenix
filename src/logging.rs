@@ -18,40 +18,83 @@ use std::fmt::{self, Write as _};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write as _};
 use std::os::unix::fs::symlink;
+use std::sync::OnceLock;
 use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Id, Record};
 use tracing::{Event, Level, Subscriber};
-use tracing_subscriber::filter::Targets;
+use tracing_subscriber::filter::{LevelFilter, Targets};
 use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
-use tracing_subscriber::registry::{LookupSpan, Scope};
+use tracing_subscriber::registry::{LookupSpan, Registry, Scope};
+use tracing_subscriber::reload;
 
-static LOGFILE: Mutex<Option<File>> = Mutex::new(None); // log file
+static LOG: Mutex<Log> = Mutex::new(Log::Early(Vec::new()));
+static FILTER: OnceLock<reload::Handle<Targets, Registry>> = OnceLock::new(); // what to log
+
+// Where the log is written.
+#[derive(Debug)]
+enum Log {
+    Early(Vec<EarlyLine>), // the log file isn't open yet, so the lines are kept until it is
+    Open(File),
+    Closed,
+}
+
+// A line which was logged before the log file was open.
+#[derive(Debug)]
+struct EarlyLine {
+    time: DateTime<Local>,
+    level: Level,
+    target: &'static str, // module it is from
+    text: String,
+}
 
 // XXX Should logfile use non-blocking code instead?
+
+// Start logging, before it is known what to log and where.  Everything is kept until the log file is open.
+pub fn start_logging() {
+    let (filter, handle) = reload::Layer::new(Targets::new().with_default(LevelFilter::TRACE));
+
+    // (This fails if a program which uses the library has set up its own logging, which is fine.)
+    if tracing::subscriber::set_global_default(tracing_subscriber::registry().with(LogLayer.with_filter(filter))).is_ok() {
+        let _ = FILTER.set(handle);
+    }
+}
 
 // Open log file, for the events which a filter lets through, e.g. "info" for everything from level "info" up, or
 // "info,phoenix_cmc::session=debug" for the debugging information of one module as well.
 pub fn open_log(filter: Targets) -> Result<(), StartupError> {
     let t = Timestamp::now();
     let filename = t.localtime().format("logs/phoenix-%Y%m%d-%H%M%S.log").to_string();
-    match OpenOptions::new().append(true).create(true).open(&filename) {
-        Ok(logfile) => *LOGFILE.lock() = Some(logfile),
+    let mut logfile = match OpenOptions::new().append(true).create(true).open(&filename) {
+        Ok(logfile) => logfile,
         Err(e) => return Err(StartupError::OpenLog(filename, e)),
-    }
+    };
     let _ = fs::remove_file("log");
     if let Err(e) = symlink(&filename, "log") {
         return Err(StartupError::LinkLog(filename, e));
     }
     eprintln!("Logging on \"{filename}\".");
 
-    // (This fails if a program which uses the library has set up its own logging, which is fine.)
-    let _ = tracing::subscriber::set_global_default(tracing_subscriber::registry().with(LogLayer.with_filter(filter)));
+    if FILTER.get().is_none() {
+        start_logging();
+    }
+    if let Some(handle) = FILTER.get() {
+        let _ = handle.reload(filter.clone());
+    }
+
+    // Write what was logged before, as far as it is to be logged.
+    let mut log = LOG.lock();
+    if let Log::Early(lines) = &*log {
+        for EarlyLine { time, level, text, .. } in lines.iter().filter(|line| filter.would_enable(line.target, &line.level)) {
+            let _ = logfile.write_all(format_line(time, *level, text).as_bytes());
+        }
+    }
+    *log = Log::Open(logfile);
     Ok(())
 }
 
 // Close log file.
 pub fn close_log() {
-    *LOGFILE.lock() = None;
+    *LOG.lock() = Log::Closed;
 }
 
 // Format a time for the log, always with 6 digits for the microseconds.
@@ -59,17 +102,29 @@ fn timestamp<Tz: TimeZone<Offset: fmt::Display>>(time: &DateTime<Tz>) -> String 
     time.format("%Y-%m-%d %H:%M:%S%.6f %z").to_string()
 }
 
-// Write a line to the log file.  (The time is taken while the file is locked, so the lines are in order.)
-fn write_line(level: Level, text: &str) {
-    if let Some(logfile) = LOGFILE.lock().as_mut() {
-        let now = timestamp(&Local::now());
-        let _ = logfile.write_all(format!("[{now}] {level:>5} {text}\n").as_bytes());
+// Format a line of the log.
+fn format_line(time: &DateTime<Local>, level: Level, text: &str) -> String {
+    let time = timestamp(time);
+    format!("[{time}] {level:>5} {text}\n")
+}
+
+// Write a line to the log file, or keep it until the file is open.  (The time is taken while the log is locked, so the lines are
+// in order.)
+fn write_line(level: Level, target: &'static str, text: &str) {
+    let mut log = LOG.lock();
+    let time = Local::now();
+    match &mut *log {
+        Log::Early(lines) => lines.push(EarlyLine { time, level, target, text: text.to_string() }),
+        Log::Open(logfile) => {
+            let _ = logfile.write_all(format_line(&time, level, text).as_bytes());
+        }
+        Log::Closed => {}
     }
 }
 
 // Report an error which ends the program, whether or not the log file is open yet.
 pub fn report(message: &str) {
-    write_line(Level::ERROR, message);
+    write_line(Level::ERROR, module_path!(), message);
     display(message);
 }
 
@@ -167,7 +222,7 @@ impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for LogLayer {
         if *metadata.level() > Level::INFO {
             let mut fields = Self::fields(ctx.span_scope(id));
             fields.message = format!("{}()", metadata.name());
-            write_line(*metadata.level(), &fields.to_string());
+            write_line(*metadata.level(), metadata.target(), &fields.to_string());
         }
     }
 
@@ -183,7 +238,7 @@ impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for LogLayer {
         let mut fields = Self::fields(ctx.event_scope(event));
         event.record(&mut fields);
         let level = *event.metadata().level();
-        write_line(level, &fields.to_string());
+        write_line(level, event.metadata().target(), &fields.to_string());
 
         // Errors and warnings are also displayed.
         if level <= Level::WARN {
@@ -194,7 +249,9 @@ impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for LogLayer {
 
 const fn assert_send_sync_static<T: Send + Sync + 'static>() {}
 const _: () = {
+    assert_send_sync_static::<EarlyLine>();
     assert_send_sync_static::<Fields>();
+    assert_send_sync_static::<Log>();
     assert_send_sync_static::<LogLayer>();
 };
 

@@ -167,6 +167,7 @@ impl Server {
             if e.kind() == ErrorKind::AddrInUse {
                 if tries == 0 {
                     let port = addr.port();
+                    info!("Waiting for port {port}.");
                     eprintln!("Waiting for port {port}.");
                 }
                 tries += 1;

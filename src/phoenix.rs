@@ -12,7 +12,7 @@ use crate::config::{Config, Options};
 use crate::error::PhoenixError;
 use crate::format_text;
 use crate::inherit::Inherited;
-use crate::logging::{close_log, open_log, report};
+use crate::logging::{close_log, open_log, report, start_logging};
 use crate::server::{Server, is_port_busy};
 use crate::session::Session;
 use crate::string::{isspace, scan_int, strerror};
@@ -127,6 +127,7 @@ pub fn lock_server(filename: &str, wait: bool) -> Result<Option<File>, StartupEr
     match file.try_lock() {
         Ok(()) => Ok(Some(file)),
         Err(TryLockError::WouldBlock) if wait => {
+            info!("Waiting for the running server to exit.");
             eprintln!("Waiting for the running server to exit.");
             file.lock().map_err(error)?;
             Ok(Some(file))
@@ -284,6 +285,8 @@ pub fn run(server: &Server) -> Result<(), PhoenixError> {
 pub fn main() {
     // SAFETY: Nothing has been opened yet.
     let inherited = unsafe { Inherited::take() };
+
+    start_logging();
 
     let options = Options::parse();
     let cron = options.cron;

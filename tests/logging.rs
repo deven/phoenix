@@ -10,7 +10,7 @@
 #![recursion_limit = "256"]
 
 use phoenix_cmc::Config;
-use phoenix_cmc::logging::open_log;
+use phoenix_cmc::logging::{open_log, start_logging};
 use phoenix_cmc::server::Server;
 use std::fs;
 use std::io::{Read, Write};
@@ -43,7 +43,19 @@ fn nothing_typed_is_logged() {
     let hash = phoenix_cmc::user::hash_password("OpenSesame").unwrap();
     fs::write("passwd", format!("alice:{hash}:Alice:50\n")).unwrap();
 
-    open_log("trace".parse().unwrap()).unwrap();
+    // What is logged before the log file is open is kept, and written as far as it is to be logged.
+    start_logging();
+    tracing::info!("Early message.");
+    tracing::debug!(target: "other", "Early message which isn't to be logged.");
+    thread::sleep(Duration::from_millis(50));
+    open_log("trace,other=info".parse().unwrap()).unwrap();
+    tracing::debug!(target: "other", "Later message which isn't to be logged.");
+    tracing::info!("Later message.");
+    let log = fs::read_to_string("log").unwrap();
+    let lines: Vec<&str> = log.lines().collect();
+    assert_eq!(lines.iter().map(|line| line.split_once("]  ").unwrap().1).collect::<Vec<_>>(), ["INFO Early message.", "INFO Later message."]);
+    let time = |line: &str| chrono::DateTime::parse_from_str(&line[1..line.find(']').unwrap()], "%Y-%m-%d %H:%M:%S%.6f %z").unwrap();
+    assert!((time(lines[1]) - time(lines[0])).num_milliseconds() >= 50); // (The time when it was logged.)
 
     // The log file is named after the time, and "log" is a link to it.
     let filename = fs::read_link("log").unwrap();
