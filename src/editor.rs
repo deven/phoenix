@@ -11,7 +11,8 @@ use crate::atomic::{AtomicLoginOption, AtomicNameOption, AtomicSessionOption, At
 use crate::constants::*;
 use crate::login::Login;
 use crate::name::Name;
-use crate::output::{MessageType, Output};
+use crate::output::{MessageType, Output, TextOutput};
+use crate::phoenix::SERVER;
 use crate::sendlist::Sendlist;
 use crate::session::Session;
 use crate::string::{isalpha, islower, isupper, length};
@@ -25,6 +26,7 @@ use std::fmt;
 use std::os::fd::RawFd;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Weak};
+use tokio::sync::mpsc;
 
 // Editor input states: plain data, or part of the way through a sequence of characters.
 repr_u8_enum! {
@@ -58,6 +60,30 @@ pub enum EchoControl {
     Full,    // The server echoes input, and can stop.
     Partial, // The server may not be the only one echoing input.
     None,    // The client echoes input itself.
+}
+
+// Messages to an editor.  Everything outside the editor's own task tells it what to do with one of these; the editor
+// acts on them in the order they arrive.
+#[derive(Debug)]
+pub enum EditorMsg {
+    Input(Vec<u8>),      // from the connection: input which isn't part of the connection's protocol
+    EraseChar,           // from the connection: its protocol's command to erase the last character
+    EraseLine,           // from the connection: its protocol's command to erase the input line
+    Resized(i32, i32),   // from the connection: the width and height of the client's window
+    Closed,              // from the connection: it has closed
+    Output(Arc<Output>), // an entry of the session history to display, and to have acknowledged
+    Text(String),        // text to display which isn't in a session history
+    Terminal(Terminal),  // the terminal coming home, with the response to an input line or with the first prompt
+    ResetHistory,        // forget the input history
+    Close(bool),         // close the connection (draining it first, or not)
+}
+
+// Input kept while the terminal is away.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Typed {
+    Char(char), // a character of input
+    EraseChar,  // the connection's command to erase the last character
+    EraseLine,  // the connection's command to erase the input line
 }
 
 // What the editor of a connection is attached to: a login in progress, or a session.  (Input lines go to it, and it is told when its
@@ -146,26 +172,29 @@ impl Eq for Editor {}
 // Data about a particular editor.
 #[derive(Debug)]
 pub struct EditorInner {
-    pub telnet: Weak<TelnetInner>,           // telnet connection for this editor
-    pub login: AtomicLoginOption,            // link to login object, until logged in
-    pub session: AtomicSessionOption,        // link to session object
-    pub reply_to: AtomicNameOption,          // sender of last private message
-    pub terminal: Mutex<Option<Terminal>>,   // terminal, while it is home (not with an input line being processed)
-    pub typeahead: Mutex<VecDeque<char>>,    // input received while the terminal is away
-    pub queued: Mutex<Vec<Arc<Output>>>,     // output received while the terminal is away
-    pub submitted: AtomicBool,               // input line submitted, and still displayed?
-    pub submitted_echo: AtomicBool,          // was input being echoed when the line was submitted?
-    pub data: Mutex<Vec<char>>,              // input data (allocated block)
-    pub free: AtomicUsize,                   // start of free area of allocated block
-    pub point: AtomicUsize,                  // current point location
-    pub mark: AtomicUsizeOption,             // current mark location
-    pub prompt: AtomicText,                  // current prompt
-    pub history: Mutex<VecDeque<String>>,    // history lines
-    pub history_position: AtomicUsizeOption, // history position
-    pub kill_ring: Mutex<VecDeque<String>>,  // kill-ring
-    pub state: AtomicU8,                     // input state (data, or which sequence)
-    pub undrawn: AtomicBool,                 // input line undrawn for output?
-    pub do_echo: AtomicBool,                 // should server be echoing?
+    pub telnet: Weak<TelnetInner>,                             // telnet connection for this editor
+    pub tx: mpsc::UnboundedSender<EditorMsg>,                  // mailbox of this editor
+    pub rx: Mutex<Option<mpsc::UnboundedReceiver<EditorMsg>>>, // receiver for the mailbox, until the editor's task starts
+    pub login: AtomicLoginOption,                              // link to login object, until logged in
+    pub session: AtomicSessionOption,                          // link to session object
+    pub reply_to: AtomicNameOption,                            // sender of last private message
+    pub terminal: Mutex<Option<Terminal>>,                     // terminal, while it is home (not with an input line being processed)
+    pub typeahead: Mutex<VecDeque<Typed>>,                     // input received while the terminal is away
+    pub queued: Mutex<Vec<(Arc<Output>, bool)>>,               // output received while the terminal is away (and whether to acknowledge it)
+    pub new_size: Mutex<Option<(i32, i32)>>,                   // window size received while the terminal is away
+    pub submitted: AtomicBool,                                 // input line submitted, and still displayed?
+    pub submitted_echo: AtomicBool,                            // was input being echoed when the line was submitted?
+    pub data: Mutex<Vec<char>>,                                // input data (allocated block)
+    pub free: AtomicUsize,                                     // start of free area of allocated block
+    pub point: AtomicUsize,                                    // current point location
+    pub mark: AtomicUsizeOption,                               // current mark location
+    pub prompt: AtomicText,                                    // current prompt
+    pub history: Mutex<VecDeque<String>>,                      // history lines
+    pub history_position: AtomicUsizeOption,                   // history position
+    pub kill_ring: Mutex<VecDeque<String>>,                    // kill-ring
+    pub state: AtomicU8,                                       // input state (data, or which sequence)
+    pub undrawn: AtomicBool,                                   // input line undrawn for output?
+    pub do_echo: AtomicBool,                                   // should server be echoing?
 }
 
 impl Editor {
@@ -175,14 +204,18 @@ impl Editor {
 
     // constructor
     pub fn new(telnet: Weak<TelnetInner>) -> Self {
+        let (tx, rx) = mpsc::unbounded_channel();
         Editor(Arc::new(EditorInner {
             telnet,
+            tx,
+            rx: Mutex::new(Some(rx)),
             login: AtomicLoginOption::new(None),
             session: AtomicSessionOption::new(None),
             reply_to: AtomicNameOption::new(None), // No last sender.
             terminal: Mutex::new(None),            // The connection holds the terminal until it is ready for a login.
             typeahead: Mutex::new(VecDeque::new()),
             queued: Mutex::new(Vec::new()),
+            new_size: Mutex::new(None),
             submitted: AtomicBool::new(false),
             submitted_echo: AtomicBool::new(false),
             data: Mutex::new(vec![NULL; Self::INPUT_SIZE]), // Allocate input line buffer.
@@ -209,11 +242,169 @@ impl Editor {
         self.telnet().map_or(-1, |telnet| telnet.fd())
     }
 
-    // Close the connection.
-    pub fn close(&self, drain: bool) {
-        if let Some(telnet) = self.telnet() {
-            telnet.close(drain);
+    // Send a message to this editor.  (If the editor has gone, so has its connection, and the message means nothing.)
+    pub fn send(&self, msg: EditorMsg) {
+        let _ = self.0.tx.send(msg);
+    }
+
+    // The connection has input.
+    pub fn input(&self, input: Vec<u8>) {
+        if !input.is_empty() {
+            self.send(EditorMsg::Input(input));
         }
+    }
+
+    // The client's window has a new size.
+    pub fn resize(&self, width: i32, height: i32) {
+        self.send(EditorMsg::Resized(width, height));
+    }
+
+    // The connection has closed.
+    pub fn closed(&self) {
+        self.send(EditorMsg::Closed);
+    }
+
+    // Display an entry of the session history, and have it acknowledged.
+    pub fn deliver(&self, output: Arc<Output>) {
+        self.send(EditorMsg::Output(output));
+    }
+
+    // Display text which isn't in a session history.
+    pub fn display(&self, text: &str) {
+        self.send(EditorMsg::Text(text.to_string()));
+    }
+
+    // Send the terminal home.
+    pub fn send_terminal(&self, terminal: Terminal) {
+        self.send(EditorMsg::Terminal(terminal));
+    }
+
+    // Forget the input history.
+    pub fn clear_history(&self) {
+        self.send(EditorMsg::ResetHistory);
+    }
+
+    // Close the connection, after what has been sent to this editor so far.
+    pub fn close(&self, drain: bool) {
+        self.send(EditorMsg::Close(drain));
+    }
+
+    // Start the task of this editor, which acts on the messages sent to it.
+    pub fn spawn(&self) {
+        let rx = self.0.rx.lock().take();
+        if let Some(rx) = rx {
+            tokio::spawn(self.clone().run(rx));
+        }
+    }
+
+    // Act on the messages sent to this editor, until its connection has closed.
+    //
+    // All of the messages which are waiting are taken together.  Output among them is displayed as a batch: the input
+    // line is undrawn once before it, and redrawn once after it.
+    pub async fn run(self, mut rx: mpsc::UnboundedReceiver<EditorMsg>) {
+        let mut batch = VecDeque::new();
+        loop {
+            if batch.is_empty() {
+                let mut received = Vec::new();
+                if rx.recv_many(&mut received, usize::MAX).await == 0 {
+                    return;
+                }
+                batch.extend(received);
+            }
+
+            // Display the output at the front of the batch.
+            let mut displaying = false; // input line undrawn for output?
+            let mut waited = false;
+            loop {
+                match batch.pop_front() {
+                    Some(EditorMsg::Output(output)) => self.display_output(output, true, &mut displaying),
+                    Some(EditorMsg::Text(text)) => self.display_output(TextOutput::new(text).into(), false, &mut displaying),
+                    Some(msg) => {
+                        batch.push_front(msg);
+                        break;
+                    }
+                    None if displaying && !waited => {
+                        // The event which sent this output may be sending more.  Every event is handled under the
+                        // server lock, so when the lock has been taken, that event is over and the rest of its output
+                        // is waiting.  Take it now, so that the input line is redrawn once for the whole event.
+                        drop(SERVER.lock().await);
+                        waited = true;
+                        while let Ok(msg) = rx.try_recv() {
+                            batch.push_back(msg);
+                        }
+                    }
+                    None => break,
+                }
+            }
+            if displaying {
+                self.redraw_input();
+            }
+
+            // Act on the message after the output, if any.
+            if let Some(msg) = batch.pop_front()
+                && self.handle(msg).await
+            {
+                return;
+            }
+        }
+    }
+
+    // Display output now, or keep it until the terminal comes home.
+    pub fn display_output(&self, output: Arc<Output>, acknowledge: bool, displaying: &mut bool) {
+        if self.can_display() {
+            if !std::mem::replace(displaying, true) {
+                self.undraw_input();
+            }
+            output.output(self);
+            if acknowledge {
+                self.timing_mark();
+            }
+        } else {
+            self.0.queued.lock().push((output, acknowledge));
+        }
+    }
+
+    // Act on a message (other than output).  Returns true if the connection has closed.
+    pub async fn handle(&self, msg: EditorMsg) -> bool {
+        match msg {
+            EditorMsg::Input(input) => {
+                for byte in input {
+                    self.input_char(char::from(byte));
+                }
+            }
+            EditorMsg::EraseChar => self.typed(Typed::EraseChar),
+            EditorMsg::EraseLine => self.typed(Typed::EraseLine),
+            EditorMsg::Resized(width, height) => {
+                if self.has_terminal() {
+                    self.set_new_width(width);
+                    self.set_new_height(height);
+                } else {
+                    *self.0.new_size.lock() = Some((width, height)); // (It is set when the terminal comes home.)
+                }
+            }
+            EditorMsg::Terminal(terminal) => {
+                if let Some(drain) = self.terminal_home(terminal) {
+                    self.close_connection(drain).await;
+                }
+            }
+            EditorMsg::ResetHistory => self.reset_history(),
+            EditorMsg::Close(drain) => self.close_connection(drain).await,
+            EditorMsg::Closed => return true,
+            EditorMsg::Output(_) | EditorMsg::Text(_) => {}
+        }
+        false
+    }
+
+    // Close the connection.  (This detaches the session or closes the login, which is done as an event of its own.)
+    //
+    // The connection starts closing at once, so that whether it has output to drain doesn't depend on how long the
+    // server lock takes to get.
+    pub async fn close_connection(&self, drain: bool) {
+        let Some(telnet) = self.telnet() else { return };
+        let draining = telnet.close_begin(drain);
+        let _server = SERVER.lock().await;
+        telnet.close_finish(draining);
+        telnet.server().notify();
     }
 
     // Set whether the connection closes on EOF.
@@ -973,8 +1164,10 @@ impl Editor {
     //
     // The line goes to the login or session in the terminal, which is away until the line has been processed.  The
     // line stays displayed as it is meanwhile; the newline after it is displayed with the response.
-    pub async fn accept_input(&self) {
-        let Some(attached) = self.attached() else { return };
+    pub fn accept_input(&self) {
+        if self.attached().is_none() {
+            return;
+        }
 
         if let Some(login) = self.login()
             && login.has_login_timeout()
@@ -1018,24 +1211,43 @@ impl Editor {
         }
         self.0.submitted_echo.store(self.echoing(), Ordering::Relaxed);
 
-        attached.handle_input(&mut terminal).await; // Call state-specific input line processor.
+        // Process the line as an event of its own, while this editor carries on: it keeps whatever is typed, and
+        // whatever output arrives, until the terminal comes home.
+        let editor = self.clone();
+        tokio::spawn(async move {
+            let _server = SERVER.lock().await;
 
-        self.home(terminal);
+            // Call state-specific input line processor.
+            if let Some(attached) = editor.attached() {
+                attached.handle_input(&mut terminal).await;
+            }
+            terminal.release();
 
-        // Whatever the terminal is attached to now (which may be a new session) can send what it kept back.
-        if let Some(attached) = self.attached() {
-            attached.input_done(self);
-        }
+            // Whatever the terminal is attached to now (which may be a new session) can send what it kept back.
+            if let Some(attached) = editor.attached() {
+                attached.input_done(&editor);
+            }
+            if let Some(telnet) = editor.telnet() {
+                telnet.server().notify();
+            }
+        });
     }
 
     // The terminal comes home, from the connection (for the first prompt) or with the response to an input line.
     // Display what was waiting for it, and start the next input line.
-    pub fn home(&self, mut terminal: Terminal) {
+    //
+    // Returns whether the connection is to be closed now (and whether to drain it first).
+    pub fn home(&self, mut terminal: Terminal) -> Option<bool> {
         let entry = terminal.take_entry();
         let response = terminal.take_response();
         let close = terminal.take_close();
         let prompt = terminal.prompt().clone();
         let echo = terminal.echo();
+        terminal.set_home(self.0.tx.clone());
+        if let Some((width, height)) = self.0.new_size.lock().take() {
+            terminal.set_new_width(width);
+            terminal.set_new_height(height);
+        }
         *self.0.terminal.lock() = Some(terminal);
 
         // Output which arrived while the terminal was away goes above the input line submitted, as it would have if
@@ -1043,9 +1255,11 @@ impl Editor {
         let queued = std::mem::take(&mut *self.0.queued.lock());
         if !queued.is_empty() {
             self.undraw_input();
-            for output in queued {
+            for (output, acknowledge) in queued {
                 output.output(self);
-                self.timing_mark();
+                if acknowledge {
+                    self.timing_mark();
+                }
             }
             self.redraw_input();
         }
@@ -1086,35 +1300,48 @@ impl Editor {
             }
         }
 
-        // Close the connection now, if the response was the last thing to display.
-        if let Some(drain) = close {
-            self.close(drain);
-        }
+        // (The connection is closed now if the response was the last thing to display.)
+        close
     }
 
-    // The terminal comes home from the connection, with the first prompt.  Process the input received before it.
-    pub async fn terminal_home(&self, terminal: Terminal) {
-        self.home(terminal);
-        self.replay_typeahead().await;
+    // The terminal comes home.  Display what was waiting for it, and process the input received while it was away.
+    pub fn terminal_home(&self, terminal: Terminal) -> Option<bool> {
+        let close = self.home(terminal);
+        if close.is_none() {
+            self.replay_typeahead();
+        }
+        close
     }
 
     // Process the input which was received while the terminal was away, for as long as the terminal is home.
-    pub async fn replay_typeahead(&self) {
+    pub fn replay_typeahead(&self) {
         while self.has_terminal() {
-            let n = self.0.typeahead.lock().pop_front();
-            let Some(n) = n else { break };
-            self.input_char(n).await;
+            let typed = self.0.typeahead.lock().pop_front();
+            let Some(typed) = typed else { break };
+            self.typed(typed);
+        }
+    }
+
+    // Process a piece of input, or keep it until the terminal comes home.
+    //
+    // The connection's commands to erase are not keys: they act at once, whatever sequence of characters the editor
+    // is in the middle of, and that sequence then carries on.
+    pub fn typed(&self, typed: Typed) {
+        if !self.has_terminal() {
+            // Nothing can be edited or displayed while the terminal is away, so keep the input until it comes home.
+            self.0.typeahead.lock().push_back(typed);
+            return;
+        }
+        match typed {
+            Typed::Char(n) => self.input_char(n),
+            Typed::EraseChar => self.erase_char(),
+            Typed::EraseLine => self.erase_line(),
         }
     }
 
     // Is any input waiting for the terminal to come home?
     pub fn has_typeahead(&self) -> bool {
         !self.0.typeahead.lock().is_empty()
-    }
-
-    // Keep output until the terminal comes home.
-    pub fn queue_output(&self, output: Arc<Output>) {
-        self.0.queued.lock().push(output);
     }
 
     // Insert character at point.
@@ -1408,14 +1635,22 @@ impl Editor {
     }
 
     // Process an input character.  (The connection has already taken out anything which belongs to its own protocol.)
-    pub async fn input_char(&self, n: char) {
+    pub fn input_char(&self, n: char) {
         // Nothing can be edited or displayed while the terminal is away, so keep the input until it comes home.
         if !self.has_terminal() {
-            self.0.typeahead.lock().push_back(n);
+            self.0.typeahead.lock().push_back(Typed::Char(n));
             return;
         }
 
         self.make_room();
+
+        // Character 255 is never part of a sequence, since it is also TELNET's command escape (a telnet client sends
+        // it doubled to mean the character).  It is input as itself, which abandons any sequence in progress.
+        if n == Y_UMLAUT_LOWER {
+            self.set_state(EditorState::Data);
+            self.insert_char(n);
+            return;
+        }
 
         let mut state = self.state();
         if state == EditorState::Return {
@@ -1734,9 +1969,9 @@ impl Editor {
                     COLON => self.do_colon(),
                     RETURN => {
                         self.set_state(EditorState::Return);
-                        self.accept_input().await;
+                        self.accept_input();
                     }
-                    NEWLINE => self.accept_input().await,
+                    NEWLINE => self.accept_input(),
                     ESCAPE => self.set_state(EditorState::Escape),
                     CSI => self.set_state(EditorState::CSI),
                     _ => self.insert_char(n),
@@ -1749,6 +1984,8 @@ impl Editor {
 const fn assert_send_sync_static<T: Send + Sync + 'static>() {}
 const _: () = {
     assert_send_sync_static::<EditorState>();
+    assert_send_sync_static::<EditorMsg>();
+    assert_send_sync_static::<Typed>();
     assert_send_sync_static::<EchoControl>();
     assert_send_sync_static::<Attached>();
     assert_send_sync_static::<Editor>();
@@ -1766,9 +2003,9 @@ mod tests {
         editor
     }
 
-    async fn type_in(editor: &Editor, input: &str) {
+    fn type_in(editor: &Editor, input: &str) {
         for n in input.chars() {
-            editor.input_char(n).await;
+            editor.input_char(n);
         }
     }
 
@@ -1779,141 +2016,141 @@ mod tests {
     }
 
     // Input received while the terminal is away is kept, and processed when the terminal comes home.
-    #[tokio::test]
-    async fn test_typeahead() {
+    #[test]
+    fn test_typeahead() {
         let editor = Editor::new(Weak::new());
         assert!(!editor.has_terminal());
         assert_eq!(editor.terminal_id(), None);
-        type_in(&editor, "gue").await;
+        type_in(&editor, "gue");
         assert!(editor.has_typeahead());
         assert_eq!(line(&editor), (String::new(), 0));
 
         let mut terminal = Terminal::new(Some(TerminalType::Ansi), Terminal::DEFAULT_WIDTH, Terminal::DEFAULT_HEIGHT);
         terminal.set_prompt("login: ");
         let id = terminal.id();
-        editor.terminal_home(terminal).await;
+        assert_eq!(editor.terminal_home(terminal), None);
         assert_eq!(editor.terminal_id(), Some(id));
         assert!(!editor.has_typeahead());
         assert_eq!(editor.prompt().to_string(), "login: ");
         assert_eq!(line(&editor), (String::from("gue"), 3));
 
-        type_in(&editor, "st").await;
+        type_in(&editor, "st");
         assert_eq!(line(&editor), (String::from("guest"), 5));
     }
 
-    #[tokio::test]
-    async fn test_insert_and_move() {
+    #[test]
+    fn test_insert_and_move() {
         let editor = editor();
-        type_in(&editor, "ac").await;
+        type_in(&editor, "ac");
         assert_eq!(line(&editor), (String::from("ac"), 2));
 
-        editor.input_char(CONTROL_B).await;
-        editor.input_char('b').await;
+        editor.input_char(CONTROL_B);
+        editor.input_char('b');
         assert_eq!(line(&editor), (String::from("abc"), 2));
 
-        editor.input_char(CONTROL_A).await;
+        editor.input_char(CONTROL_A);
         assert!(editor.at_start());
-        editor.input_char(CONTROL_F).await;
+        editor.input_char(CONTROL_F);
         assert_eq!(line(&editor).1, 1);
-        editor.input_char(CONTROL_E).await;
+        editor.input_char(CONTROL_E);
         assert!(editor.at_end());
     }
 
-    #[tokio::test]
-    async fn test_erase_and_delete() {
+    #[test]
+    fn test_erase_and_delete() {
         let editor = editor();
-        type_in(&editor, "abcd").await;
-        editor.input_char(BACKSPACE).await;
+        type_in(&editor, "abcd");
+        editor.input_char(BACKSPACE);
         assert_eq!(line(&editor), (String::from("abc"), 3));
-        editor.input_char(DELETE).await;
+        editor.input_char(DELETE);
         assert_eq!(line(&editor), (String::from("ab"), 2));
 
         // Control-D deletes the character at point.  (At the start of an empty line it may close the connection
         // instead, which is up to the connection.)
-        editor.input_char(CONTROL_A).await;
-        editor.input_char(CONTROL_D).await;
+        editor.input_char(CONTROL_A);
+        editor.input_char(CONTROL_D);
         assert_eq!(line(&editor), (String::from("b"), 0));
 
-        editor.input_char(CONTROL_U).await;
+        editor.input_char(CONTROL_U);
         assert_eq!(line(&editor), (String::new(), 0));
     }
 
-    #[tokio::test]
-    async fn test_kill_and_yank() {
+    #[test]
+    fn test_kill_and_yank() {
         let editor = editor();
-        type_in(&editor, "hello world").await;
+        type_in(&editor, "hello world");
         for _ in 0..5 {
-            editor.input_char(CONTROL_B).await;
+            editor.input_char(CONTROL_B);
         }
-        editor.input_char(CONTROL_K).await;
+        editor.input_char(CONTROL_K);
         assert_eq!(line(&editor), (String::from("hello "), 6));
 
-        editor.input_char(CONTROL_A).await;
-        editor.input_char(CONTROL_Y).await;
+        editor.input_char(CONTROL_A);
+        editor.input_char(CONTROL_Y);
         assert_eq!(line(&editor), (String::from("worldhello "), 5));
     }
 
     // The character after a carriage return is thrown away if it is a newline or a null, and is input otherwise.
-    #[tokio::test]
-    async fn test_return() {
+    #[test]
+    fn test_return() {
         let editor = editor();
-        type_in(&editor, "ab").await;
-        editor.input_char(RETURN).await;
+        type_in(&editor, "ab");
+        editor.input_char(RETURN);
         assert_eq!(editor.state(), EditorState::Return);
-        editor.input_char(NEWLINE).await;
+        editor.input_char(NEWLINE);
         assert_eq!(editor.state(), EditorState::Data);
 
-        editor.input_char(RETURN).await;
-        editor.input_char(NULL).await;
+        editor.input_char(RETURN);
+        editor.input_char(NULL);
         assert_eq!(editor.state(), EditorState::Data);
 
-        editor.input_char(RETURN).await;
-        editor.input_char('c').await;
+        editor.input_char(RETURN);
+        editor.input_char('c');
         assert_eq!(editor.state(), EditorState::Data);
 
         // (With no connection the line was never accepted, so it is still there.)
         assert_eq!(line(&editor), (String::from("abc"), 3));
     }
 
-    #[tokio::test]
-    async fn test_escape_sequences() {
+    #[test]
+    fn test_escape_sequences() {
         let editor = editor();
-        type_in(&editor, "one two").await;
+        type_in(&editor, "one two");
 
         // Cursor left, as an escape sequence and as a CSI character.
-        type_in(&editor, "\x1b[D").await;
+        type_in(&editor, "\x1b[D");
         assert_eq!(line(&editor).1, 6);
-        editor.input_char(CSI).await;
-        editor.input_char('D').await;
+        editor.input_char(CSI);
+        editor.input_char('D');
         assert_eq!(line(&editor).1, 5);
         assert_eq!(editor.state(), EditorState::Data);
 
         // The editor keeps its place in a sequence between characters, so a sequence which the connection interrupts
         // (with a telnet command, which the editor never sees) resumes where it left off.
-        editor.input_char(ESCAPE).await;
+        editor.input_char(ESCAPE);
         assert_eq!(editor.state(), EditorState::Escape);
-        editor.input_char('b').await;
+        editor.input_char('b');
         assert_eq!(line(&editor).1, 4);
 
-        type_in(&editor, "\x1bu").await;
+        type_in(&editor, "\x1bu");
         assert_eq!(line(&editor), (String::from("one TWO"), 7));
     }
 
-    #[tokio::test]
-    async fn test_compose() {
+    #[test]
+    fn test_compose() {
         let editor = editor();
-        editor.input_char(CONTROL_C).await;
+        editor.input_char(CONTROL_C);
         assert_eq!(editor.state(), EditorState::ControlC);
-        editor.input_char(QUOTE).await;
+        editor.input_char(QUOTE);
         assert_eq!(editor.state(), EditorState::Umlaut);
-        editor.input_char('a').await;
+        editor.input_char('a');
         assert_eq!(editor.state(), EditorState::Data);
         assert_eq!(line(&editor), (String::from(A_UMLAUT_LOWER), 1));
     }
 
     // Characters which can't be displayed are not inserted.
-    #[tokio::test]
-    async fn test_unprintable() {
+    #[test]
+    fn test_unprintable() {
         let editor = editor();
         editor.insert_char('\u{80}');
         editor.insert_char(DELETE);
@@ -1924,24 +2161,24 @@ mod tests {
     }
 
     // The input line buffer grows as needed.
-    #[tokio::test]
-    async fn test_long_line() {
+    #[test]
+    fn test_long_line() {
         let editor = editor();
         let long = "x".repeat(Editor::INPUT_SIZE * 2 + 100);
-        type_in(&editor, &long).await;
+        type_in(&editor, &long);
         assert_eq!(line(&editor), (long.clone(), long.len()));
         assert!(editor.data().len() > Editor::INPUT_SIZE * 2);
     }
 
-    #[tokio::test]
-    async fn test_prompt_and_screen() {
+    #[test]
+    fn test_prompt_and_screen() {
         let editor = editor();
         assert_eq!(editor.terminal_type(), Some(TerminalType::Ansi));
         assert_eq!((editor.width(), editor.height()), (Terminal::DEFAULT_WIDTH, Terminal::DEFAULT_HEIGHT));
 
         // The input line starts after the prompt, and wraps at the width of the screen.
         editor.set_prompt("login: ");
-        type_in(&editor, "guest").await;
+        type_in(&editor, "guest");
         assert_eq!((editor.start(), editor.point_line(), editor.point_column()), (7, 0, 12));
         assert_eq!(editor.set_new_width(10), 10);
         assert_eq!((editor.point_line(), editor.point_column()), (1, 2));

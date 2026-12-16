@@ -124,6 +124,35 @@ fn terminal_conversation() {
     assert!(output.contains(" - note to self\r\n"), "{output}");
     assert_eq!(count(&data, ACK_REQUEST), 2, "{output}");
 
+    // Output from one event is displayed as a batch.  Bob signing on tells Alice two things (that he has entered, and
+    // that he has joined the discussion) while she has a line partly typed.  The line is erased once, both are
+    // displayed, and the line is redrawn once.  Each of the two is an entry of her session history, so each is to be
+    // acknowledged.
+    alice.write_all(b"hel").unwrap();
+    assert_eq!(text(&read(&mut alice)), "hel");
+
+    let mut bob = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+    bob.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
+    bob.write_all(b"guest\nBob\n\n").unwrap();
+    let mut buf = [0; 4096];
+    while matches!(bob.read(&mut buf), Ok(n) if n > 0) {}
+
+    let data = read(&mut alice);
+    let output = text(&data);
+    let erase = "\r\0\x1b[J"; // Go to the start of the line and erase it.
+    assert!(output.starts_with(erase), "{output}");
+    assert_eq!(output.matches(erase).count(), 1, "{output}");
+    assert!(output.contains("*** Bob has entered Phoenix! ["), "{output}");
+    assert!(output.contains("*** Bob has joined discussion A. ["), "{output}");
+    assert_eq!(count(&data, ACK_REQUEST), 2, "{output}");
+    assert!(output.ends_with("hel"), "{output}");
+    assert_eq!(output.matches("hel").count(), 1, "{output}");
+
+    // The line is still there to finish.
+    alice.write_all(b"lo\r\n").unwrap();
+    let data = read(&mut alice);
+    assert_eq!(text(&data), format!("lo\r\n(message sent to discussion A.) [1 person]\r\n{}", text(ACK_REQUEST)));
+
     // A default sendlist which has nothing left in it is turned off, as "/send off" would turn it off: here the only
     // discussion in it is one which Alice has quit.
     let ack = text(ACK_REQUEST);

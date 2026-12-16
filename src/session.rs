@@ -479,7 +479,7 @@ impl Session {
         self.do_who(terminal, "").await;
         self.do_howmany(terminal, "").await;
 
-        editor.reset_history(); // Reset input history.
+        editor.clear_history(); // Reset input history.
 
         // (The blurb was typed at the last prompt of the login, so it isn't recorded as an input line.)
         self.record_response(terminal, None);
@@ -539,7 +539,7 @@ impl Session {
         let old_fd = old.fd();
         let new_fd = t.fd();
         log!("Transfer: {who} from fd {old_fd} to fd {new_fd}.");
-        old.output("*** This session has been transferred to a new connection. ***\n");
+        old.display("*** This session has been transferred to a new connection. ***\n");
         old.close(true);
         self.enqueue_others(TransferNotify::new(self.name()));
         self.0.review.store(true, Ordering::Relaxed); // Review detached output.
@@ -1285,9 +1285,7 @@ impl Session {
                         session.detach(&editor, false);
                         terminal.close(drain);
                     } else {
-                        editor.undraw_input();
-                        editor.output(&format!("\x07\x07\x07*** You have been nuked by {by_name}. ***\n"));
-                        editor.redraw_input();
+                        editor.display(&format!("\x07\x07\x07*** You have been nuked by {by_name}. ***\n"));
                         // Detach the session (unintentionally), notifying others, or close the session if it can't be
                         // detached, then close the connection.
                         session.detach(&editor, false);

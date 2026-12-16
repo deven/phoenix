@@ -789,7 +789,7 @@ impl AtomicEditorOption {
     /// Output to the editor if there is one.
     pub fn output(&self, text: &str) {
         if let Some(editor) = self.snapshot() {
-            editor.output(text);
+            editor.display(text);
         }
     }
 }

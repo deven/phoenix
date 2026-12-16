@@ -87,21 +87,18 @@ impl OutputStream {
         self.sent.store(self.sent.load() + 1);
     }
 
-    // Send all of the output which hasn't been sent.
+    // Send all of the output which hasn't been sent, to the editor, which displays it when it can.
     pub fn send(&self, editor: Option<&Editor>) {
         let Some(editor) = editor else { return };
-        if editor.can_display() {
-            while self.send_next(Some(editor)) {}
-        } else {
-            // The editor can't display anything until its terminal comes home, so it keeps the output until then.
-            let sent = self.sent.load();
-            let unsent: Vec<Arc<Output>> = self.queue.lock().iter().skip(sent).filter_map(|node| node.output.clone()).collect();
-            let len = self.queue.lock().len();
-            for output in unsent {
-                editor.queue_output(output);
-            }
-            self.sent.store(len);
+        let sent = self.sent.load();
+        let (unsent, len) = {
+            let queue = self.queue.lock();
+            (queue.iter().skip(sent).filter_map(|node| node.output.clone()).collect::<Vec<_>>(), queue.len())
+        };
+        for output in unsent {
+            editor.deliver(output);
         }
+        self.sent.store(len);
     }
 
     // Remove an output object from the queue: that very object, as the C++ compares pointers.
@@ -125,32 +122,6 @@ impl OutputStream {
             if queue.is_empty() {
                 self.acknowledged.store(0);
                 self.sent.store(0);
-            }
-        }
-    }
-
-    // Send next output.
-    pub fn send_next(&self, editor: Option<&Editor>) -> bool {
-        let Some(editor) = editor else { return false };
-        let sent = self.sent.load();
-
-        // The objects already sent are at the front of the queue.
-        let next = self.queue.lock().get(sent).map(|node| node.output.clone());
-        match next {
-            None if sent == 0 => false,
-            None => {
-                editor.redraw_input();
-                false
-            }
-            Some(output) => {
-                editor.undraw_input();
-                // Output object.
-                if let Some(output) = output {
-                    output.output(editor);
-                    editor.timing_mark();
-                }
-                self.sent.store(sent + 1);
-                true
             }
         }
     }

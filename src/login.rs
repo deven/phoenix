@@ -207,7 +207,7 @@ impl Login {
                 && login.0.login_timeout.borrow().as_ref().is_some_and(|handle| handle.id() == id)
                 && let Some(editor) = login.editor()
             {
-                editor.output("\nLogin timed out!\n");
+                editor.display("\nLogin timed out!\n");
                 editor.close(true);
             }
             server.notify();
@@ -263,10 +263,10 @@ impl Login {
 
     // Start the login sequence.  The connection holds its terminal until it is ready for a login, and then passes it on;
     // the terminal goes to the editor with the login prompt.
-    pub async fn start(&self, mut terminal: Terminal) {
+    pub fn start(&self, mut terminal: Terminal) {
         self.switch_login_state(&mut terminal, LoginState::AwaitingLogin, "login: ");
         if let Some(editor) = self.editor() {
-            editor.terminal_home(terminal).await;
+            editor.send_terminal(terminal);
         }
     }
 

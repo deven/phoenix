@@ -12,7 +12,7 @@
 use crate::VERSION;
 use crate::atomic::AtomicAbortHandleOption;
 use crate::constants::*;
-use crate::editor::{EchoControl, Editor, EditorState};
+use crate::editor::{EchoControl, Editor, EditorMsg};
 use crate::login::Login;
 use crate::outbuf::OutputBuffer;
 use crate::phoenix::{SERVER, log, warn};
@@ -176,6 +176,9 @@ impl Eq for Telnet {}
 pub struct TelnetInner {
     pub server: Server,                         // server this connection belongs to
     pub editor: Editor,                         // line editor for this connection
+    pub input: Mutex<Vec<u8>>,                  // input for the editor, collected while reading
+    pub any_input: AtomicBool,                  // any input for the editor so far?
+    pub skip_newline: AtomicBool,               // skip the character after a carriage return which wasn't passed on?
     pub terminal: Mutex<Option<Terminal>>,      // terminal, until the connection is ready for a login
     pub fd: AtomicI32,                          // file descriptor
     pub select: Select,                         // I/O events selected
@@ -227,56 +230,59 @@ impl Telnet {
         }
     }
 
+    // Queue an output character in a buffer, as it is sent.
+    fn queue_char(output: &mut OutputBuffer, byte: char) {
+        match byte {
+            TELNET_IAC => output.out(&[TELNET_IAC as u8, TELNET_IAC as u8]), // command escape: double it
+            RETURN => output.out(&[RETURN as u8, NULL as u8]),               // carriage return: send "\r\0"
+            NEWLINE => output.out(&[RETURN as u8, NEWLINE as u8]),           // newline: send "\r\n"
+            _ => output.out(&[byte as u8]),                                  // normal character: send it
+        };
+    }
+
+    // The editor's task queues output while the connection's task writes it, so output is always queued as a whole
+    // with the buffer locked, and writing is selected after that.  (The connection's task stops selecting writing
+    // only with the buffers locked and empty, so it can't miss anything queued.)
+
     // queue output byte
     pub fn output_char(&self, byte: char) {
-        let select = match byte {
-            TELNET_IAC => self.output_buffer().out(&[TELNET_IAC as u8, TELNET_IAC as u8]), // command escape: double it
-            RETURN => self.output_buffer().out(&[RETURN as u8, NULL as u8]),               // carriage return: send "\r\0"
-            NEWLINE => self.output_buffer().out(&[RETURN as u8, NEWLINE as u8]),           // newline: send "\r\n"
-            _ => self.output_buffer().out(&[byte as u8]),                                  // normal character: send it
-        };
-        if select {
-            self.write_select();
-        }
+        Self::queue_char(&mut self.output_buffer(), byte);
+        self.write_select();
     }
 
     // queue output data
     pub fn output(&self, buf: &str) {
-        let mut buf = buf.chars();
-
-        let Some(byte) = buf.next() else { return }; // return if no data
-        self.output_char(byte); // Handle WriteSelect().
-        let mut output = self.output_buffer();
-        for byte in buf {
-            match byte {
-                TELNET_IAC => output.out(&[TELNET_IAC as u8, TELNET_IAC as u8]), // command escape: double it
-                RETURN => output.out(&[RETURN as u8, NULL as u8]),               // carriage return: send "\r\0"
-                NEWLINE => output.out(&[RETURN as u8, NEWLINE as u8]),           // newline: send "\r\n"
-                _ => output.out(&[byte as u8]),                                  // normal character: send it
-            };
+        if buf.is_empty() {
+            return; // return if no data
         }
+        {
+            let mut output = self.output_buffer();
+            for byte in buf.chars() {
+                Self::queue_char(&mut output, byte);
+            }
+        }
+        self.write_select();
     }
 
     // queue output data (with length)
     pub fn output_chars(&self, buf: &[char]) {
-        let Some((&byte, buf)) = buf.split_first() else { return }; // return if no data
-        self.output_char(byte); // Handle WriteSelect().
-        let mut output = self.output_buffer();
-        for &byte in buf {
-            match byte {
-                TELNET_IAC => output.out(&[TELNET_IAC as u8, TELNET_IAC as u8]), // command escape: double it
-                RETURN => output.out(&[RETURN as u8, NULL as u8]),               // carriage return: send "\r\0"
-                NEWLINE => output.out(&[RETURN as u8, NEWLINE as u8]),           // newline: send "\r\n"
-                _ => output.out(&[byte as u8]),                                  // normal character: send it
-            };
+        if buf.is_empty() {
+            return; // return if no data
         }
+        {
+            let mut output = self.output_buffer();
+            for &byte in buf {
+                Self::queue_char(&mut output, byte);
+            }
+        }
+        self.write_select();
     }
 
     // Queue command bytes. (together in one block)
     pub fn command(&self, bytes: &[char]) {
         let bytes: Vec<u8> = bytes.iter().map(|&byte| byte as u8).collect();
-        self.write_select(); // Always write for command output.
         self.command_buffer().out(&bytes); // Queue command bytes.
+        self.write_select(); // Always write for command output.
     }
 
     // queue command data
@@ -284,11 +290,13 @@ impl Telnet {
         if buf.is_empty() {
             return; // return if no data
         }
-        self.write_select(); // Always write for command output.
-        let mut command = self.command_buffer();
-        for byte in buf.chars() {
-            command.out(&[byte as u8]);
+        {
+            let mut command = self.command_buffer();
+            for byte in buf.chars() {
+                command.out(&[byte as u8]);
+            }
         }
+        self.write_select(); // Always write for command output.
     }
 
     // Queue Telnet TIMING-MARK option.
@@ -296,6 +304,7 @@ impl Telnet {
         if self.acknowledge() {
             self.increment_outstanding();
             self.output_buffer().out(&[TELNET_IAC as u8, TELNET_DO as u8, TELNET_TIMING_MARK as u8]);
+            self.write_select();
         }
     }
 
@@ -309,7 +318,7 @@ impl Telnet {
 
     // Check the initial option negotiations and send the login prompt.  (This is the C++ Welcome() function; with
     // "force", the options are first set as they are assumed to be for a raw TCP connection.)
-    pub async fn check_options(&self, force: bool) {
+    pub fn check_options(&self, force: bool) {
         if force {
             // Assume this is a raw TCP connection.
             self.0.lsga.store(TELNET_ENABLED, Ordering::Relaxed);
@@ -382,9 +391,10 @@ impl Telnet {
         // Initialize user input processing function, send login prompt.
         // (The connection has held its terminal until now; it goes to the editor with the login prompt, and what was
         // typed before this is then processed.)
+        self.flush_input();
         let terminal = self.0.terminal.lock().take();
         if let (Some(login), Some(terminal)) = (self.editor().login(), terminal) {
-            login.start(terminal).await;
+            login.start(terminal);
         }
     }
 
@@ -472,7 +482,7 @@ impl Telnet {
 
     // A line was entered.  If no reply to any of the initial option negotiations has arrived by now (every callback is
     // still armed), assume a raw TCP connection.  Returns true if that was decided by this line.
-    pub async fn line_entered(&self) -> bool {
+    pub fn line_entered(&self) -> bool {
         if self.0.echo_callback.load(Ordering::Relaxed)
             && self.0.lsga_callback.load(Ordering::Relaxed)
             && self.0.rsga_callback.load(Ordering::Relaxed)
@@ -485,7 +495,7 @@ impl Telnet {
             self.0.lbin_callback.store(false, Ordering::Relaxed);
             self.0.rbin_callback.store(false, Ordering::Relaxed);
             self.0.naws_callback.store(false, Ordering::Relaxed);
-            self.check_options(true).await;
+            self.check_options(true);
             true
         } else {
             false
@@ -625,6 +635,9 @@ impl Telnet {
         let telnet = Telnet(Arc::new_cyclic(|telnet| TelnetInner {
             server: server.clone(),
             editor: Editor::new(telnet.clone()),
+            input: Mutex::new(Vec::new()),
+            any_input: AtomicBool::new(false),
+            skip_newline: AtomicBool::new(false),
             // Assume an ANSI terminal of the default size.
             terminal: Mutex::new(Some(Terminal::new(Some(TerminalType::Ansi), Terminal::DEFAULT_WIDTH, Terminal::DEFAULT_HEIGHT))),
             fd: AtomicI32::new(stream.as_raw_fd()), // Accepted TCP connection.
@@ -723,15 +736,33 @@ impl Telnet {
 
     // Close telnet connection.
     pub fn close(&self, drain: bool) {
+        let draining = self.close_begin(drain);
+        self.close_finish(draining);
+    }
+
+    // Start closing the connection.  Returns true if there is output to drain first.
+    pub fn close_begin(&self, drain: bool) -> bool {
         self.set_closing(true); // Closing intentionally.
-        if !self.output_buffer().is_empty() && drain {
-            // Drain connection, then close.
-            self.editor().set_do_echo(false);
+
+        // A client which acknowledges output is always asked to acknowledge the last of it, even if it has all been
+        // written by now: whether it has is only a matter of timing, since another task does the writing.
+        if drain && (self.acknowledge() || !self.output_buffer().is_empty()) {
+            // Drain connection, then close.  (No more input is passed on.)
             if self.acknowledge() {
                 self.timing_mark(); // Send final acknowledgement.
             }
             self.write_select();
+            true
+        } else {
+            // No output pending (or none wanted), close immediately.
+            self.output_buffer().reset();
+            false
+        }
+    }
 
+    // Finish closing the connection: detach what it is attached to, and close it now unless it is being drained.
+    pub fn close_finish(&self, draining: bool) {
+        if draining {
             // Detach associated login or session.
             if let Some(attached) = self.editor().attached() {
                 attached.detach(self.editor(), self.closing());
@@ -741,7 +772,6 @@ impl Telnet {
             self.editor().set_session(None);
             drop(session);
         } else {
-            // No output pending, close immediately.
             self.closed();
         }
     }
@@ -762,11 +792,11 @@ impl Telnet {
         self.editor().set_session(None);
         drop(session);
 
-        // (The input line buffer is kept, but no more input will be processed.)
-
         if self.fd() == -1 {
             return; // Skip the rest if there's no connection.
         }
+
+        self.editor().closed(); // The editor has nothing more to do.
 
         self.server().closed(self.fd()); // Remove from the server's connections.
         let stream = self.0.stream.lock().take(); // Close connection.
@@ -780,7 +810,7 @@ impl Telnet {
     }
 
     // Telnet stream can input data.
-    pub async fn input_ready(&self) {
+    pub fn input_ready(&self) {
         let mut buf = [0u8; Self::BUF_SIZE];
 
         let Some(stream) = self.0.stream.lock().clone() else { return };
@@ -831,13 +861,15 @@ impl Telnet {
                         self.set_state(TelnetState::Data);
                     }
                     TELNET_ERASE_CHARACTER => {
-                        // Erase last input character.
-                        self.editor().erase_char();
+                        // Erase last input character.  (This takes its place in the input.)
+                        self.flush_input();
+                        self.editor().send(EditorMsg::EraseChar);
                         self.set_state(TelnetState::Data);
                     }
                     TELNET_ERASE_LINE => {
-                        // Erase current input line.
-                        self.editor().erase_line();
+                        // Erase current input line.  (This takes its place in the input.)
+                        self.flush_input();
+                        self.editor().send(EditorMsg::EraseLine);
                         self.set_state(TelnetState::Data);
                     }
                     // Option negotiation/subnegotiation.  Remember which type.
@@ -847,10 +879,8 @@ impl Telnet {
                     TELNET_DONT => self.set_state(TelnetState::Dont),
                     TELNET_SUBNEGOTIATION_BEGIN => self.set_state(TelnetState::SubnegotiationBegin),
                     TELNET_IAC => {
-                        // Escaped (doubled) TelnetIAC is data.  (This abandons any interrupted editing sequence.)
-                        self.editor().set_state(EditorState::Data);
-                        self.editor().make_room();
-                        self.editor().insert_char(TELNET_IAC);
+                        // Escaped (doubled) TelnetIAC is data.
+                        self.0.input.lock().push(TELNET_IAC as u8);
                         self.set_state(TelnetState::Data);
                     }
                     _ => {
@@ -884,7 +914,7 @@ impl Telnet {
                             }
                             // Invoke this option's one-shot callback, if still armed.
                             if self.0.rbin_callback.swap(false, Ordering::Relaxed) {
-                                self.check_options(false).await;
+                                self.check_options(false);
                             }
                         }
                         TELNET_SUPPRESS_GO_AHEAD => {
@@ -910,7 +940,7 @@ impl Telnet {
                             }
                             // Invoke this option's one-shot callback, if still armed.
                             if self.0.rsga_callback.swap(false, Ordering::Relaxed) {
-                                self.check_options(false).await;
+                                self.check_options(false);
                             }
                         }
                         TELNET_NAWS => {
@@ -931,7 +961,7 @@ impl Telnet {
                             }
                             // Invoke this option's one-shot callback, if still armed.
                             if self.0.naws_callback.swap(false, Ordering::Relaxed) {
-                                self.check_options(false).await;
+                                self.check_options(false);
                             }
                         }
                         TELNET_TIMING_MARK => {
@@ -980,7 +1010,7 @@ impl Telnet {
                             }
                             // Invoke this option's one-shot callback, if still armed.
                             if self.0.lbin_callback.swap(false, Ordering::Relaxed) {
-                                self.check_options(false).await;
+                                self.check_options(false);
                             }
                         }
                         TELNET_ECHO => {
@@ -1001,7 +1031,7 @@ impl Telnet {
                             }
                             // Invoke this option's one-shot callback, if still armed.
                             if self.0.echo_callback.swap(false, Ordering::Relaxed) {
-                                self.check_options(false).await;
+                                self.check_options(false);
                             }
                         }
                         TELNET_SUPPRESS_GO_AHEAD => {
@@ -1027,7 +1057,7 @@ impl Telnet {
                             }
                             // Invoke this option's one-shot callback, if still armed.
                             if self.0.lsga_callback.swap(false, Ordering::Relaxed) {
-                                self.check_options(false).await;
+                                self.check_options(false);
                             }
                         }
                         _ => {
@@ -1059,8 +1089,8 @@ impl Telnet {
                                         terminal.set_new_height(self.naws_height());
                                     } else {
                                         drop(terminal);
-                                        self.editor().set_new_width(self.naws_width());
-                                        self.editor().set_new_height(self.naws_height());
+                                        self.flush_input();
+                                        self.editor().resize(self.naws_width(), self.naws_height());
                                     }
                                 }
                                 _ => {
@@ -1127,20 +1157,32 @@ impl Telnet {
                         // (such as an escape sequence or a compose sequence).  The editor keeps its own state, so the
                         // sequence resumes after the command.
                         self.set_state(TelnetState::IAC);
-                    } else if (n == RETURN || n == NEWLINE) && self.line_entered().await && self.editor().free() == 0 && !self.editor().has_typeahead() {
-                        // Don't queue line if blank.  (The character after a carriage return is still thrown away.)
+                    } else if self.0.skip_newline.swap(false, Ordering::Relaxed) && (n == NEWLINE || n == NULL) {
+                        // (This is the character after a carriage return which wasn't passed on, so it isn't either.)
+                    } else if (n == RETURN || n == NEWLINE) && self.line_entered() && !self.0.any_input.load(Ordering::Relaxed) {
+                        // Don't pass on a blank line which showed that this is a raw TCP connection.
                         if n == RETURN {
-                            self.editor().set_state(EditorState::Return);
+                            self.0.skip_newline.store(true, Ordering::Relaxed);
                         }
-                    } else {
-                        self.editor().input_char(n).await;
+                    } else if !self.closing() {
+                        // Anything else is input for the editor, which gets the whole of it in one piece.
+                        self.0.any_input.store(true, Ordering::Relaxed);
+                        self.0.input.lock().push(n as u8);
                     }
                 }
             }
         }
+        self.flush_input();
         if self.closing() && self.outstanding() == 0 && self.command_buffer().is_empty() && self.output_buffer().is_empty() {
             self.closed();
         }
+    }
+
+    // Pass the input collected so far on to the editor.  (This is done before anything else is sent to the editor, so
+    // that the editor gets everything in the order it happened.)
+    pub fn flush_input(&self) {
+        let input = std::mem::take(&mut *self.0.input.lock());
+        self.editor().input(input);
     }
 
     // Write the first block of an output buffer to the connection, if any.
@@ -1209,8 +1251,16 @@ impl Telnet {
             }
         }
 
-        // Done sending all queued output.
-        self.no_write_select();
+        // Done sending all queued output, unless more was queued meanwhile.  (The buffers are locked for this, and
+        // output is queued before writing is selected, so nothing queued is missed.)
+        {
+            let command = self.command_buffer();
+            let output = self.output_buffer();
+            if !command.is_empty() || !output.is_empty() {
+                return; // (Writing is still selected.)
+            }
+            self.no_write_select();
+        }
 
         // Close connection if ready to.
         if self.closing() && self.outstanding() == 0 {
@@ -1293,6 +1343,7 @@ impl Telnet {
     // select() loop.)
     pub fn spawn(&self) {
         let Some(stream) = self.0.stream.lock().clone() else { return };
+        self.editor().spawn(); // Start the editor's task.
         let telnet = self.clone();
         tokio::spawn(async move {
             // Handle I/O until the connection is closed.
@@ -1303,7 +1354,7 @@ impl Telnet {
                         match ready {
                             Ok(ready) => {
                                 if ready.is_readable() && telnet.0.select.reading() {
-                                    telnet.input_ready().await;
+                                    telnet.input_ready();
                                 }
                                 if ready.is_writable() && telnet.0.select.writing() {
                                     telnet.output_ready();

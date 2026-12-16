@@ -7,11 +7,13 @@
 // SPDX-License-Identifier: MIT
 //
 
+use crate::editor::EditorMsg;
 use crate::output::Output;
 use crate::text::Text;
 use std::fmt::Write;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use tokio::sync::mpsc;
 
 pub static TERMINAL_COUNTER: AtomicUsize = AtomicUsize::new(1); // Next terminal ID.
 
@@ -109,18 +111,49 @@ impl TerminalType {
 // echoed, and the Terminal then goes home to the editor, which displays the response and starts the next line.
 #[derive(Debug)]
 pub struct Terminal {
-    id: usize,                  // terminal ID, unique while the server runs
-    kind: Option<TerminalType>, // terminal type, or None for a dumb terminal
-    width: i32,                 // current screen width
-    height: i32,                // current screen height
-    prompt: Text,               // prompt for the next input line
-    echo: bool,                 // is the next input line to be echoed?  (not a password)
-    line: String,               // input line submitted
-    line_echoed: bool,          // was the input line submitted echoed?
-    response: String,           // response to the input line submitted
-    entry: Option<Arc<Output>>, // response as recorded in the session history, if it was
-    recorded: bool,             // is the input line and its response to be recorded in the session history?
-    close: Option<bool>,        // close the connection after the response?  (the value is whether to drain it)
+    id: usize,                                      // terminal ID, unique while the server runs
+    kind: Option<TerminalType>,                     // terminal type, or None for a dumb terminal
+    width: i32,                                     // current screen width
+    height: i32,                                    // current screen height
+    prompt: Text,                                   // prompt for the next input line
+    echo: bool,                                     // is the next input line to be echoed?  (not a password)
+    line: String,                                   // input line submitted
+    line_echoed: bool,                              // was the input line submitted echoed?
+    response: String,                               // response to the input line submitted
+    entry: Option<Arc<Output>>,                     // response as recorded in the session history, if it was
+    recorded: bool,                                 // is the input line and its response to be recorded in the session history?
+    close: Option<bool>,                            // close the connection after the response?  (the value is whether to drain it)
+    home: Option<mpsc::UnboundedSender<EditorMsg>>, // the way home: the mailbox of the editor
+}
+
+// A terminal which is dropped goes home.  Whatever happens to whoever holds it (an early return, a panic, a message
+// which is never received), the editor gets its terminal back and carries on.
+impl Drop for Terminal {
+    fn drop(&mut self) {
+        let Some(home) = self.home.take() else { return };
+
+        // This terminal is going away, so send home a new one with everything this one has.
+        let terminal = Terminal {
+            id: self.id,
+            kind: self.kind,
+            width: self.width,
+            height: self.height,
+            prompt: std::mem::take(&mut self.prompt),
+            echo: self.echo,
+            line: std::mem::take(&mut self.line),
+            line_echoed: self.line_echoed,
+            response: std::mem::take(&mut self.response),
+            entry: self.entry.take(),
+            recorded: self.recorded,
+            close: self.close.take(),
+            home: Some(home.clone()),
+        };
+
+        // If the editor has gone, the terminal comes back; clear its way home so that dropping it doesn't try again.
+        if let Err(mpsc::error::SendError(EditorMsg::Terminal(mut terminal))) = home.send(EditorMsg::Terminal(terminal)) {
+            terminal.home = None;
+        }
+    }
 }
 
 impl Terminal {
@@ -144,8 +177,17 @@ impl Terminal {
             entry: None,
             recorded: true,
             close: None,
+            home: None, // (The editor sets the way home when it first receives the terminal.)
         }
     }
+
+    // Set the way home: the mailbox of the editor.
+    pub fn set_home(&mut self, home: mpsc::UnboundedSender<EditorMsg>) {
+        self.home = Some(home);
+    }
+
+    // Send the terminal home.  (Dropping it does this; calling this says so.)
+    pub fn release(self) {}
 
     // Get the terminal ID.
     pub fn id(&self) -> usize {
