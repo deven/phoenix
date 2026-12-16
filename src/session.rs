@@ -2614,7 +2614,7 @@ impl Session {
             terminal.output("Your account has no password.  Only an administrator can set one.\n");
             return;
         }
-        terminal.output("(Press Enter at any prompt to leave your password unchanged.)\n");
+        terminal.output("(Press Ctrl-C or Enter at any prompt to leave your password unchanged.)\n");
         editor.prompt_for_password(terminal, "Current password: ");
         *self.0.passwd.lock() = Some(PasswdState::Current);
     }
@@ -3031,8 +3031,8 @@ discussion.
         } else if match_(&mut args, "/passwd", 5) || match_(&mut args, "passwd", 4) {
             terminal.output(
                 r#"The /passwd command is used to change the password of your account.  You are
-asked for your current password, and for the new one twice.  Press Enter at
-any of these prompts to leave your password unchanged.
+asked for your current password, and for the new one twice.  Press Ctrl-C,
+Escape or just Enter at any of these prompts to leave your password unchanged.
 "#,
             );
         } else if match_(&mut args, "/rename", 7) || match_(&mut args, "rename", 6) {

@@ -28,11 +28,14 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 use tokio::sync::mpsc;
-use tokio::time::{Instant, timeout_at};
+use tokio::time::{Instant, timeout, timeout_at};
 use tracing::{Instrument, Span, info_span};
 
 // Time to wait for more output before the input line is redrawn.
 const REDRAW_DELAY: Duration = Duration::from_millis(2);
+
+// How long to wait after an Escape for the rest of a sequence, to tell it from the Escape key.  (Only where this key aborts the input.)
+const ESCAPE_DELAY: Duration = Duration::from_millis(100);
 
 // Editor input states: plain data, or part of the way through a sequence of characters.
 repr_u8_enum! {
@@ -75,6 +78,7 @@ pub enum EditorMsg {
     Input(Vec<u8>),           // from the connection: input which isn't part of the connection's protocol
     EraseChar,                // from the connection: its protocol's command to erase the last character
     EraseLine,                // from the connection: its protocol's command to erase the input line
+    Interrupt,                // from the connection: its protocol's command to interrupt what is being done
     Resized(i32, i32),        // from the connection: the width and height of the client's window
     Delivered(usize),         // from the connection: this many more entries of the session history have been acknowledged
     Closed,                   // from the connection: it has closed
@@ -91,6 +95,7 @@ pub enum Typed {
     Char(char), // a character of input
     EraseChar,  // the connection's command to erase the last character
     EraseLine,  // the connection's command to erase the input line
+    Interrupt,  // the connection's command to interrupt what is being done
 }
 
 // What the editor of a connection is attached to: a login in progress, or a session.  (Input lines go to it, and it is told when its
@@ -311,7 +316,17 @@ impl Editor {
         loop {
             if batch.is_empty() {
                 let mut received = Vec::new();
-                if rx.recv_many(&mut received, usize::MAX).await == 0 {
+                if self.can_abort() && self.state() == EditorState::Escape {
+                    // This is either the Escape key or the start of a sequence, such as from an arrow key.
+                    if timeout(ESCAPE_DELAY, rx.recv_many(&mut received, usize::MAX)).await.is_err() {
+                        self.abort_input();
+                        self.flush_output(false);
+                        continue;
+                    }
+                } else {
+                    rx.recv_many(&mut received, usize::MAX).await;
+                }
+                if received.is_empty() {
                     return;
                 }
                 batch.extend(received);
@@ -406,6 +421,7 @@ impl Editor {
             }
             EditorMsg::EraseChar => self.typed(Typed::EraseChar),
             EditorMsg::EraseLine => self.typed(Typed::EraseLine),
+            EditorMsg::Interrupt => self.typed(Typed::Interrupt),
             EditorMsg::Resized(width, height) => {
                 if self.has_terminal() {
                     self.set_new_width(width);
@@ -1221,11 +1237,29 @@ impl Editor {
         self.insert_char(COLON);
     }
 
+    // Can the input line be aborted?  (Only if it isn't echoed, since it is a password then.  There is no need to compose
+    // characters in those.)
+    pub fn can_abort(&self) -> bool {
+        self.has_terminal() && !self.do_echo()
+    }
+
+    // Abort input line: submit an empty one instead, which is marked as aborted.
+    pub fn abort_input(&self) {
+        self.set_state(EditorState::Data);
+        self.erase_line();
+        self.submit_input(true);
+    }
+
     // Accept input line: submit it for processing.
+    pub fn accept_input(&self) {
+        self.submit_input(false);
+    }
+
+    // Submit input line for processing.
     //
     // The line goes to the login or session in the terminal, which is away until the line has been processed.  The
     // line stays displayed as it is meanwhile; the newline after it is displayed with the response.
-    pub fn accept_input(&self) {
+    fn submit_input(&self, aborted: bool) {
         let Some(attached) = self.attached() else { return };
 
         if let Some(login) = self.login()
@@ -1261,7 +1295,7 @@ impl Editor {
         let terminal = self.0.terminal.lock().take();
         let Some(mut terminal) = terminal else { return };
         self.0.submitted.store(true, Ordering::Relaxed);
-        terminal.set_line(line, echoed);
+        terminal.set_line(line, echoed, aborted);
 
         // Jump to end of line.  (The newline is echoed when the response comes, if input is being echoed now; processing
         // the line may change that.)
@@ -1378,6 +1412,11 @@ impl Editor {
             Typed::Char(n) => self.input_char(n),
             Typed::EraseChar => self.erase_char(),
             Typed::EraseLine => self.erase_line(),
+            Typed::Interrupt => {
+                if self.can_abort() {
+                    self.abort_input();
+                }
+            }
         }
     }
 
@@ -1706,6 +1745,7 @@ impl Editor {
 
         match state {
             EditorState::Escape => match n {
+                ESCAPE if self.can_abort() => self.abort_input(),
                 '[' | 'O' => self.set_state(EditorState::CSI),
                 CONTROL_L => {
                     self.undraw_input();
@@ -1982,6 +2022,7 @@ impl Editor {
                 match n {
                     CONTROL_A => self.beginning_of_line(),
                     CONTROL_B => self.backward_char(),
+                    CONTROL_C if self.can_abort() => self.abort_input(),
                     CONTROL_C => self.set_state(EditorState::ControlC), // Compose character.
                     CONTROL_D => {
                         if self.connection().is_some_and(|connection| connection.close_on_eof())

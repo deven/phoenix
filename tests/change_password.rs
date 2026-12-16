@@ -19,12 +19,18 @@ use std::time::Duration;
 struct Client(TcpStream);
 
 impl Client {
-    // Connect to the server, and sign on.
-    fn sign_on(port: u16, username: &str, password: Option<&str>, name: &str) -> Self {
+    // Connect to the server.
+    fn connect(port: u16) -> Self {
         let stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
         stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
         let mut client = Self(stream);
         client.send("", "login: "); // (The server waits for this, or for a telnet client to reply.)
+        client
+    }
+
+    // Connect to the server, and sign on.
+    fn sign_on(port: u16, username: &str, password: Option<&str>, name: &str) -> Self {
+        let mut client = Self::connect(port);
         if let Some(password) = password {
             client.send(username, "Password: ");
             client.send(password, "Enter name: ");
@@ -50,6 +56,12 @@ impl Client {
     // Send a line, and read up to some text.
     fn send(&mut self, line: &str, text: &str) -> String {
         self.0.write_all(format!("{line}\n").as_bytes()).unwrap();
+        self.until(text)
+    }
+
+    // Press some keys, and read up to some text.
+    fn press(&mut self, keys: &[u8], text: &str) -> String {
+        self.0.write_all(keys).unwrap();
         self.until(text)
     }
 
@@ -92,6 +104,27 @@ fn change_password() {
     alice.passwd(&["secret", "new", "other"], "The new passwords aren't the same.  (password not changed)");
     alice.send("/passwd new", "Usage: /passwd");
     assert_eq!(fs::read_to_string("passwd").unwrap(), original);
+
+    // It can be aborted with Ctrl-C, with the telnet command for that, or with Escape.  An arrow key isn't Escape.
+    for keys in [&b"secret\x03"[..], b"\xff\xf4", b"sec\x1b", b"\x1b\x1b"] {
+        alice.send("/passwd", "Current password: ");
+        alice.press(keys, NOT_CHANGED);
+        alice.send("/passwd", "Current password: ");
+        alice.press(b"ecret\x1b[D\x1b[D\x1b[D\x1b[D\x1b[Ds\n", "New password: ");
+        alice.press(keys, NOT_CHANGED);
+    }
+    alice.send("/send", "You are sending to ");
+
+    // The same when signing on.  That isn't an attempt with a wrong password, however often it is done.
+    let mut client = Client::connect(port);
+    for _ in 0..10 {
+        client.send("alice", "Password: ");
+        let output = client.press(b"secret\x03", "login: ");
+        assert!(!output.contains("incorrect"), "{output:?}");
+    }
+    client.send("alice", "Password: ");
+    client.send("secret", "Enter name: ");
+    drop(client);
 
     // What looks like a command is a password here.
     alice.passwd(&["secret", "/bye", "/bye"], "Your password has been changed.");

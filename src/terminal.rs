@@ -121,6 +121,7 @@ pub struct Terminal {
     echo: bool,                                     // is the next input line to be echoed?  (not a password)
     line: String,                                   // input line submitted
     line_echoed: bool,                              // was the input line submitted echoed?
+    line_aborted: bool,                             // was the input line aborted, so that an empty one was submitted?
     response: String,                               // response to the input line submitted
     entry: Option<Arc<Output>>,                     // response as recorded in the session history, if it was
     recorded: bool,                                 // is the input line and its response to be recorded in the session history?
@@ -145,6 +146,7 @@ impl Drop for Terminal {
             echo: self.echo,
             line: std::mem::take(&mut self.line),
             line_echoed: self.line_echoed,
+            line_aborted: self.line_aborted,
             response: std::mem::take(&mut self.response),
             entry: self.entry.take(),
             recorded: self.recorded,
@@ -173,6 +175,7 @@ impl Terminal {
             echo: true,              // Echo input.
             line: String::new(),
             line_echoed: true,
+            line_aborted: false,
             response: String::new(),
             entry: None,
             recorded: true,
@@ -200,6 +203,7 @@ impl Terminal {
             echo: true,
             line: String::new(),
             line_echoed: true,
+            line_aborted: false,
             response: String::new(),
             entry: None,
             recorded: false,
@@ -303,10 +307,16 @@ impl Terminal {
         self.line_echoed
     }
 
+    // Was the input line aborted?  (It is empty then.)
+    pub fn line_aborted(&self) -> bool {
+        self.line_aborted
+    }
+
     // Submit an input line.  (This starts a new response.)
-    pub fn set_line(&mut self, line: String, echoed: bool) {
+    pub fn set_line(&mut self, line: String, echoed: bool, aborted: bool) {
         self.line = line;
         self.line_echoed = echoed;
+        self.line_aborted = aborted;
         self.response.clear();
         self.entry = None;
         self.recorded = true;
@@ -441,7 +451,7 @@ mod tests {
         assert!(terminal.echo());
         assert!(terminal.prompt().is_empty());
 
-        terminal.set_line(String::from("/who"), true);
+        terminal.set_line(String::from("/who"), true, false);
         assert_eq!(terminal.line(), "/who");
         assert!(terminal.line_echoed());
         assert_eq!(terminal.take_line(), "/who");
@@ -456,7 +466,7 @@ mod tests {
         // The prompt and the echo setting are for the next line, and stay as they are until they are changed.
         terminal.set_prompt("Password: ");
         terminal.set_echo(false);
-        terminal.set_line(String::from("secret"), false);
+        terminal.set_line(String::from("secret"), false, false);
         assert!(!terminal.line_echoed());
         assert_eq!(terminal.prompt(), "Password: ");
         assert!(!terminal.echo());
@@ -467,13 +477,13 @@ mod tests {
     #[test]
     fn test_skip_history_and_close() {
         let mut terminal = Terminal::new(Some(TerminalType::Ansi), TerminalConfig::default());
-        terminal.set_line(String::from("/clear"), true);
+        terminal.set_line(String::from("/clear"), true, false);
         assert!(terminal.recorded());
         terminal.skip_history();
         terminal.output("left over");
         assert!(!terminal.recorded());
 
-        terminal.set_line(String::from("hello"), true);
+        terminal.set_line(String::from("hello"), true, false);
         assert!(terminal.recorded());
         assert_eq!(terminal.take_response(), "");
         assert!(terminal.take_entry().is_none());
@@ -491,7 +501,7 @@ mod tests {
         let (tx, mut rx) = mpsc::unbounded_channel();
         let mut terminal = Terminal::new(Some(TerminalType::Ansi), TerminalConfig::default());
         terminal.set_home(tx);
-        terminal.set_line(String::from("/join den"), true);
+        terminal.set_line(String::from("/join den"), true, false);
         terminal.output("one\n");
 
         let mut lent = terminal.lend();

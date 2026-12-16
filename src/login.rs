@@ -415,6 +415,13 @@ impl Login {
         terminal.output_char(NEWLINE); // Send newline.
         terminal.set_echo(true); // Enable echoing.
 
+        // Start again if the password was aborted.  (That isn't an attempt to log in.)
+        if terminal.line_aborted() {
+            self.switch_login_state(terminal, LoginState::AwaitingLogin, "login: "); // Login prompt.
+            self.set_user(None);
+            return;
+        }
+
         USER_MANAGER.update_all().await; // Update user accounts.
 
         // Look up account again, in case it was changed or removed.

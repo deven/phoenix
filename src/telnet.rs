@@ -866,6 +866,12 @@ impl Telnet {
                         self.editor().send(EditorMsg::EraseLine);
                         self.set_state(TelnetState::Data);
                     }
+                    Ok(TelnetCommand::InterruptProcess) => {
+                        // Interrupt what is being done.  (This takes its place in the input.)
+                        self.flush_input();
+                        self.editor().send(EditorMsg::Interrupt);
+                        self.set_state(TelnetState::Data);
+                    }
                     // Option negotiation/subnegotiation.  Remember which type.
                     Ok(TelnetCommand::Will) => self.set_state(TelnetState::Will),
                     Ok(TelnetCommand::Wont) => self.set_state(TelnetState::Wont),
