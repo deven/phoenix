@@ -387,6 +387,10 @@ impl Discussion {
 
     pub async fn destroy(&self, session: &Session, terminal: &mut Terminal) {
         self.request(DiscussionMsg::Destroy, session, terminal, "").await;
+        if self.destroyed() {
+            // (The discussion's own task can't do this: it never waits for anyone.)
+            session.server().destroy_discussion(self).await;
+        }
     }
 
     // Send a request to the discussion's task, and wait until it has been carried out.
@@ -464,7 +468,6 @@ impl DiscussionObj {
         let disc = self.discussion.name();
 
         if self.discussion.is_creator(session) || self.discussion.is_moderator(session) {
-            Session::remove_discussion(&self.discussion);
             self.discussion.set_destroyed(true);
             session.enqueue_others(DestroyNotify::new(&self.discussion, session));
             terminal.output(&format!("You have destroyed discussion {disc}.\n"));

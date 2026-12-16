@@ -113,6 +113,12 @@ impl Login {
         login
     }
 
+    // Remove a finished login from the list.  (The server's task does this.  Logins are added by it too, when it accepts
+    // a connection.)
+    pub fn remove(login: &Login) {
+        LOGINS.remove(login);
+    }
+
     // Get a copy of the list of logins in progress.
     pub fn logins() -> Vec<Login> {
         LOGINS.snapshot().into_iter().collect()
@@ -232,7 +238,7 @@ impl Login {
     // If this is done by an input line of the login itself, its terminal is given: the connection is then closed when
     // the response to that line has been displayed, not at once.
     pub fn close(&self, drain: bool, terminal: Option<&mut Terminal>) {
-        LOGINS.remove(self);
+        self.server().login_closed(self);
 
         // Cancel login timeout, if any.
         let login_timeout = self.0.login_timeout.swap(None);
@@ -560,9 +566,6 @@ impl Login {
         let (Some(user), Some(editor)) = (self.user(), self.editor()) else { return };
         let mut line = input.to_string();
 
-        if !self.check_name_availability(terminal, &self.name(), true, false).await {
-            return;
-        }
         if line.is_empty()
             && let Some(blurb) = user.blurb()
             && !blurb.is_empty()
@@ -570,16 +573,28 @@ impl Login {
             line = blurb.to_string();
         }
 
-        // The login sequence is finished: create the session, which takes over the connection from this login.
+        // Create the session, and sign it on.  If someone else gets the name first, check it again, to say who has it.
+        let session = loop {
+            if !self.check_name_availability(terminal, &self.name(), true, false).await {
+                return;
+            }
+            let session = Session::new(self, &user, &editor);
+            session.do_blurb(terminal, &line, true).await;
+            if self.server().enter(&session).await {
+                break session;
+            }
+            session.send(SessionMsg::Closed);
+        };
+
+        // The login sequence is finished: the session takes over the connection from this login.
         self.login_sequence_finished();
-        let session = Session::new(self, &user, &editor);
         editor.set_login(None);
         editor.set_session(Some(session.clone()));
         self.set_editor(None);
         self.close(true, None);
 
         terminal.set_prompt(""); // The terminal goes on with the session, which has no prompt.
-        session.sign_on(terminal, &line).await;
+        session.sign_on(terminal).await;
     }
 }
 

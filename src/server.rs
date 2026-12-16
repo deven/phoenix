@@ -8,6 +8,7 @@
 //
 
 use crate::atomic::AtomicAbortHandleOption;
+use crate::discussion::Discussion;
 use crate::login::Login;
 use crate::phoenix::{SERVER, SERVER_PATH, close_log, crash, duration, error, log, quit, system_uptime, warn};
 use crate::session::Session;
@@ -28,7 +29,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::signal::unix::{Signal, SignalKind, signal};
-use tokio::sync::Notify;
+use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::task::AbortHandle;
 use tokio::time::{Instant, sleep, sleep_until};
 
@@ -36,18 +37,42 @@ use tokio::time::{Instant, sleep, sleep_until};
 #[derive(Clone, Debug)]
 pub struct Server(pub Arc<ServerInner>);
 
+// Messages to the server, which is the only one to change the lists of logins, of sessions and of discussions, and so to
+// decide who gets a name.  (Sessions and discussions share their names: a name can only be used for one of either.)
+#[derive(Debug)]
+pub enum ServerMsg {
+    LoginClosed(Login),                                              // a login is finished
+    Enter(Session, oneshot::Sender<bool>),                           // add a session, unless its name is in use
+    Exit(Session, oneshot::Sender<()>),                              // remove a session
+    Rename(Session, Text, oneshot::Sender<bool>),                    // change the name of a session, unless it is in use
+    CreateDiscussion(Creation, oneshot::Sender<Option<Discussion>>), // add a discussion, unless its name is in use
+    DestroyDiscussion(Discussion, oneshot::Sender<()>),              // remove a discussion
+    EnsureDiscussionA(oneshot::Sender<()>),                          // make sure discussion A exists
+}
+
+// Discussion to be created.
+#[derive(Debug)]
+pub struct Creation {
+    pub creator: Session, // session which creates the discussion
+    pub name: String,     // name of the discussion
+    pub title: String,    // title of the discussion
+    pub public: bool,     // public discussion?
+}
+
 // Data about the server.
 #[derive(Debug)]
 pub struct ServerInner {
-    pub port: i32,                                      // TCP port the server listens on
-    pub debug: AtomicBool,                              // Running in the foreground?
-    pub listener: Mutex<Option<std::net::TcpListener>>, // Listening socket (until the server runs).
-    pub connections: Mutex<BTreeMap<RawFd, Telnet>>,    // Open telnet connections, by file descriptor.
-    pub ready: Notify,                                  // Notified after an event is handled.
-    pub shutdown_handle: AtomicAbortHandleOption,       // Handle of shutdown or restart task, if any.
-    pub restarting: AtomicBool,                         // Is the server restarting, not shutting down?
-    pub server_start_time: i64,                         // time server started
-    pub server_start_uptime: i64,                       // system uptime when server started
+    pub port: i32,                                             // TCP port the server listens on
+    pub debug: AtomicBool,                                     // Running in the foreground?
+    pub listener: Mutex<Option<std::net::TcpListener>>,        // Listening socket (until the server runs).
+    pub connections: Mutex<BTreeMap<RawFd, Telnet>>,           // Open telnet connections, by file descriptor.
+    pub ready: Notify,                                         // Notified after an event is handled.
+    pub tx: mpsc::UnboundedSender<ServerMsg>,                  // mailbox of the server
+    pub rx: Mutex<Option<mpsc::UnboundedReceiver<ServerMsg>>>, // receiver for the mailbox, until the server runs
+    pub shutdown_handle: AtomicAbortHandleOption,              // Handle of shutdown or restart task, if any.
+    pub restarting: AtomicBool,                                // Is the server restarting, not shutting down?
+    pub server_start_time: i64,                                // time server started
+    pub server_start_uptime: i64,                              // system uptime when server started
 }
 
 // Time between the final warning and the shutdown or restart.
@@ -102,12 +127,15 @@ impl Server {
         let server_start_time = Timestamp::now().time();
         let server_start_uptime = system_uptime();
 
+        let (tx, rx) = mpsc::unbounded_channel();
         Server(Arc::new(ServerInner {
             port,
             debug: AtomicBool::new(debug),
             listener: Mutex::new(Some(Self::listen(port))),
             connections: Mutex::new(BTreeMap::new()),
             ready: Notify::new(),
+            tx,
+            rx: Mutex::new(Some(rx)),
             shutdown_handle: AtomicAbortHandleOption::new(None),
             restarting: AtomicBool::new(false),
             server_start_time,
@@ -204,7 +232,102 @@ impl Server {
         self.0.ready.notify_one();
     }
 
+    // A login is finished.
+    pub fn login_closed(&self, login: &Login) {
+        let _ = self.0.tx.send(ServerMsg::LoginClosed(login.clone()));
+    }
+
+    // Add a session to the list of signed-on sessions, unless its name is already in use.
+    pub async fn enter(&self, session: &Session) -> bool {
+        self.request(|reply| ServerMsg::Enter(session.clone(), reply)).await.unwrap_or(false)
+    }
+
+    // Remove a session from the list of signed-on sessions, which gives up its name.
+    pub async fn exit(&self, session: &Session) {
+        let _ = self.request(|reply| ServerMsg::Exit(session.clone(), reply)).await;
+    }
+
+    // Change the name of a session, unless the new name is already in use by another session or by a discussion.
+    pub async fn rename(&self, session: &Session, name: &str) -> bool {
+        self.request(|reply| ServerMsg::Rename(session.clone(), Text::new(name), reply)).await.unwrap_or(false)
+    }
+
+    // Create a discussion, unless its name is already in use.
+    pub async fn create_discussion(&self, creator: &Session, name: &str, title: &str, public: bool) -> Option<Discussion> {
+        let creation = Creation { creator: creator.clone(), name: name.to_string(), title: title.to_string(), public };
+        self.request(|reply| ServerMsg::CreateDiscussion(creation, reply)).await.flatten()
+    }
+
+    // Remove a discussion which has been destroyed from the list, which gives up its name.
+    pub async fn destroy_discussion(&self, discussion: &Discussion) {
+        let _ = self.request(|reply| ServerMsg::DestroyDiscussion(discussion.clone(), reply)).await;
+    }
+
+    // Make sure discussion A exists.
+    pub async fn ensure_discussion_a(&self) {
+        let _ = self.request(ServerMsg::EnsureDiscussionA).await;
+    }
+
+    // Send a request to the server's task, and wait for the reply.
+    async fn request<T>(&self, msg: impl FnOnce(oneshot::Sender<T>) -> ServerMsg) -> Option<T> {
+        let (reply, answer) = oneshot::channel();
+        let _ = self.0.tx.send(msg(reply));
+        answer.await.ok()
+    }
+
+    // Act on a message.  (This is only done by the server's own task, so nothing can come between finding that a name is
+    // free and using it.)
+    fn handle(&self, msg: ServerMsg) {
+        match msg {
+            ServerMsg::LoginClosed(login) => Login::remove(&login),
+            ServerMsg::Enter(session, reply) => {
+                let free = Self::name_free(&session.name_only(), &session);
+                if free {
+                    Session::add(&session);
+                }
+                let _ = reply.send(free);
+            }
+            ServerMsg::Exit(session, reply) => {
+                Session::remove(&session);
+                let _ = reply.send(());
+            }
+            ServerMsg::Rename(session, name, reply) => {
+                let free = Self::name_free(&name, &session);
+                if free {
+                    session.set_name_and_blurb(&name, session.blurb());
+                }
+                let _ = reply.send(free);
+            }
+            ServerMsg::CreateDiscussion(creation, reply) => {
+                let Creation { creator, name, title, public } = creation;
+                let name_used = Session::sessions().iter().any(|session| session.name_only() == name.as_str())
+                    || Session::discussions().iter().any(|discussion| discussion.name() == name.as_str());
+                let discussion = (!name_used).then(|| Discussion::new(Some(&creator), &name, &title, public));
+                if let Some(discussion) = &discussion {
+                    Session::add_discussion(discussion);
+                }
+                let _ = reply.send(discussion);
+            }
+            ServerMsg::DestroyDiscussion(discussion, reply) => {
+                Session::remove_discussion(&discussion);
+                let _ = reply.send(());
+            }
+            ServerMsg::EnsureDiscussionA(reply) => {
+                Session::ensure_discussion_a();
+                let _ = reply.send(());
+            }
+        }
+    }
+
+    // Is a name free for a session to use?  (Its own name is.)
+    fn name_free(name: &Text, session: &Session) -> bool {
+        !Session::sessions().iter().any(|other| other != session && other.name_only() == *name)
+            && !Session::discussions().iter().any(|discussion| discussion.name() == *name)
+    }
+
     // Run the server: handle events until the server shuts down.
+    //
+    // (Sessions wait for the server to answer them while they hold the server lock, so this never waits for that lock.)
     pub async fn run(&self) -> ! {
         USER_MANAGER.spawn(); // Start the user manager's task.
         for discussion in Session::discussions() {
@@ -218,6 +341,8 @@ impl Server {
             None => crash(format_args!("Server::run(): not listening")),
         };
 
+        let Some(mut rx) = self.0.rx.lock().take() else { crash(format_args!("Server::run(): already running")) };
+
         // Setup signal handlers.  (Signals with a handler which is never checked are effectively ignored.)
         let _sighup = handle_signal(SignalKind::hangup());
         let _sigint = handle_signal(SignalKind::interrupt());
@@ -228,29 +353,29 @@ impl Server {
 
         // Main loop.
         loop {
-            {
-                let _server = SERVER.lock().await;
-                self.check_shutdown().await;
-            }
+            self.check_shutdown().await;
             tokio::select! {
                 result = listener.accept() => {
                     // Accept pending telnet connection.
                     if let Ok((stream, _)) = result {
-                        let _server = SERVER.lock().await;
                         self.open_telnet(stream);
                     }
                 }
+                Some(msg) = rx.recv() => self.handle(msg),
                 () = self.0.ready.notified() => {}
-                _ = sigquit.recv() => {
-                    let _server = SERVER.lock().await;
-                    quit(self, SignalKind::quit().as_raw_value());
-                }
-                _ = sigterm.recv() => {
-                    let _server = SERVER.lock().await;
-                    quit(self, SignalKind::terminate().as_raw_value());
-                }
+                _ = sigquit.recv() => self.signal(SignalKind::quit()),
+                _ = sigterm.recv() => self.signal(SignalKind::terminate()),
             }
         }
+    }
+
+    // Handle a signal to shut down, as an event of its own.
+    fn signal(&self, kind: SignalKind) {
+        let server = self.clone();
+        tokio::spawn(async move {
+            let _server = SERVER.lock().await;
+            quit(&server, kind.as_raw_value());
+        });
     }
 
     // Exit if shutting down and no users are left.
@@ -440,6 +565,8 @@ pub fn is_port_busy(port: i32) -> bool {
 
 const fn assert_send_sync_static<T: Send + Sync + 'static>() {}
 const _: () = {
+    assert_send_sync_static::<Creation>();
+    assert_send_sync_static::<ServerMsg>();
     assert_send_sync_static::<Server>();
     assert_send_sync_static::<ServerInner>();
 };

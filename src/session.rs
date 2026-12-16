@@ -573,14 +573,9 @@ impl Session {
         });
     }
 
-    // Sign on: enter the system, with the blurb given.
-    pub async fn sign_on(&self, terminal: &mut Terminal, blurb: &str) {
+    // Sign on: the session has just been added to the signed-on list.
+    pub async fn sign_on(&self, terminal: &mut Terminal) {
         let (Some(user), Some(editor)) = (self.user(), self.editor()) else { return };
-
-        self.do_blurb(terminal, blurb, true).await;
-
-        // Add session to signed-on list.
-        SESSIONS.push_front(self.clone());
 
         user.add_session(self.clone()); // Add session to user list.
 
@@ -590,7 +585,7 @@ impl Session {
         terminal.output("\n\nWelcome to Phoenix.  Type \"/help\" for a list of commands.\n\n");
 
         // Make sure discussion A exists, in case it was destroyed.
-        Self::ensure_discussion_a();
+        self.server().ensure_discussion_a().await;
 
         // Automatic commands: (all enqueue output)
         self.do_join(terminal, "A").await;
@@ -606,7 +601,7 @@ impl Session {
     // If this is done by an input line of the session itself, its terminal is given: the connection is then closed when
     // the response to that line has been displayed, not at once.
     pub async fn close(&self, drain: bool, terminal: Option<&mut Terminal>) {
-        SESSIONS.remove(self);
+        self.server().exit(self).await;
 
         // Quit all discussions. (silently)  This is done first, so that anything this session sent to them has been
         // delivered before anyone is told that it has gone.
@@ -694,7 +689,25 @@ impl Session {
         }
     }
 
-    // Remove a discussion from the user's list of discussions.
+    // The lists of sessions and discussions are only changed by the server's task, with these functions.
+
+    // Add a session to the signed-on list.
+    pub fn add(session: &Session) {
+        SESSIONS.push_front(session.clone());
+    }
+
+    // Remove a session from the signed-on list.
+    pub fn remove(session: &Session) {
+        SESSIONS.remove(session);
+    }
+
+    // Add a discussion to the list of active discussions, and start its task.
+    pub fn add_discussion(discussion: &Discussion) {
+        DISCUSSIONS.push_back(discussion.clone());
+        discussion.spawn();
+    }
+
+    // Remove a discussion from the list of active discussions.
     pub fn remove_discussion(discussion: &Discussion) {
         DISCUSSIONS.remove(discussion);
     }
@@ -2360,22 +2373,25 @@ impl Session {
             terminal.output(&format!("\"{reserved}\" is {a} reserved name. (not created)\n"));
             return;
         }
-        match self.find_sendable(name, false, true, true, true) {
-            (Some(session), _, _, _) => {
-                let found_name = session.name_only();
-                terminal.output(&format!("There is already someone named \"{found_name}\". (not created)\n"));
-                return;
+        // If someone else gets the name first, check it again, to say who has it.
+        let discussion = loop {
+            match self.find_sendable(name, false, true, true, true) {
+                (Some(session), _, _, _) => {
+                    let found_name = session.name_only();
+                    terminal.output(&format!("There is already someone named \"{found_name}\". (not created)\n"));
+                    return;
+                }
+                (_, _, Some(discussion), _) => {
+                    let found_name = &discussion.name();
+                    terminal.output(&format!("There is already a discussion named \"{found_name}\". (not created)\n"));
+                    return;
+                }
+                _ => {}
             }
-            (_, _, Some(discussion), _) => {
-                let found_name = &discussion.name();
-                terminal.output(&format!("There is already a discussion named \"{found_name}\". (not created)\n"));
-                return;
+            if let Some(discussion) = self.server().create_discussion(self, name, args, public).await {
+                break discussion;
             }
-            _ => {}
-        }
-        let discussion = Discussion::new(Some(self), name, args, public);
-        DISCUSSIONS.push_back(discussion.clone());
-        discussion.spawn();
+        };
         self.enqueue_others(CreateNotify::new(discussion.clone()));
         let disc = &discussion.name();
         let title = &discussion.title();
@@ -2570,24 +2586,30 @@ impl Session {
             terminal.output(&format!("\"{reserved}\" is a reserved name.  (name unchanged)\n"));
             return;
         }
-        match self.find_sendable(args, false, true, true, true) {
-            (Some(session), _, _, _) => {
-                if session != *self {
-                    let found_name = session.name_only();
-                    terminal.output(&format!("The name \"{found_name}\" is already in use.  (name unchanged)\n"));
+        // If someone else gets the name first, check it again, to say who has it.
+        let old_name = self.name_only();
+        loop {
+            match self.find_sendable(args, false, true, true, true) {
+                (Some(session), _, _, _) => {
+                    if session != *self {
+                        let found_name = session.name_only();
+                        terminal.output(&format!("The name \"{found_name}\" is already in use.  (name unchanged)\n"));
+                        return;
+                    }
+                }
+                (_, _, Some(discussion), _) => {
+                    let found_name = &discussion.name();
+                    terminal.output(&format!("There is already a discussion named \"{found_name}\". (name unchanged)\n"));
                     return;
                 }
+                _ => {}
             }
-            (_, _, Some(discussion), _) => {
-                let found_name = &discussion.name();
-                terminal.output(&format!("There is already a discussion named \"{found_name}\". (name unchanged)\n"));
-                return;
+            if self.server().rename(self, args).await {
+                break;
             }
-            _ => {}
         }
-        self.enqueue_others(RenameNotify::new(&self.name_only(), args));
+        self.enqueue_others(RenameNotify::new(&old_name, args));
         terminal.output(&format!("You have changed your name to \"{args}\".\n"));
-        self.set_name_and_blurb(args, self.blurb());
     }
 
     // Do /also command.
