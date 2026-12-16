@@ -52,20 +52,6 @@ const FINAL_WARNING_TIME: Duration = Duration::from_secs(2);
 const COUNTDOWN: [u64; 11] = [300, 180, 120, 60, 30, 10, 5, 4, 3, 2, 1];
 
 impl Server {
-    // Check if a listening port is busy.
-    pub fn port_busy(port: i32) -> bool {
-        // Initialize listening socket.
-        let saddr = SockAddr::from(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, port as u16));
-        let Ok(socket) = Socket::new(Domain::IPV4, Type::STREAM, None) else { return false };
-        if socket.set_reuse_address(true).is_err() {
-            return false;
-        }
-        match socket.bind(&saddr) {
-            Ok(()) => false,
-            Err(e) => e.kind() == ErrorKind::AddrInUse,
-        }
-    }
-
     // Listen on a port.  (This is done before the server runs, so that it
     // can be done before the process forks to run in the background.)
     pub fn listen(port: i32) -> std::net::TcpListener {
@@ -405,6 +391,20 @@ pub fn shutdown_server() -> ! {
     log!("Server down.");
     close_log();
     exit(0);
+}
+
+// Check if the specified TCP port number is busy.
+pub fn is_port_busy(port: i32) -> bool {
+    // Initialize listening socket.
+    let saddr = SockAddr::from(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, port as u16));
+    let Ok(socket) = Socket::new(Domain::IPV4, Type::STREAM, None) else { return false };
+    if socket.set_reuse_address(true).is_err() {
+        return false;
+    }
+    match socket.bind(&saddr) {
+        Ok(()) => false,
+        Err(e) => e.kind() == ErrorKind::AddrInUse,
+    }
 }
 
 const fn assert_send_sync_static<T: Send + Sync + 'static>() {}

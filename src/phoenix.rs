@@ -9,7 +9,7 @@
 
 use crate::VERSION;
 use crate::format_text;
-use crate::server::Server;
+use crate::server::{Server, is_port_busy};
 use crate::session::Session;
 use crate::string::{isspace, latin1, scan_int, strerror};
 use crate::timestamp::Timestamp;
@@ -303,7 +303,7 @@ pub fn main() {
     }
 
     // If --cron option was given, check if the listening port is busy.
-    if cron && Server::port_busy(port) {
+    if cron && is_port_busy(port) {
         exit(0);
     }
 
