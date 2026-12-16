@@ -2054,8 +2054,7 @@ impl Session {
             self.output(detached);
 
             let tmp = session.name();
-            let plus = if length(&tmp) > 32 { '+' } else { ' ' };
-            self.output(&format!("{tmp:<32.32}{plus} "));
+            self.output(tmp.column_display());
             let login_time = session.login_time();
             if (now - login_time) < 86400 {
                 self.output(&login_time.date(11, 8));
@@ -2143,9 +2142,9 @@ impl Session {
             let detached = session.detached_indicator();
             self.output(detached);
 
+            // The idle time follows the name without a space between.
             let tmp = session.name();
-            let plus = if length(&tmp) > 32 { '+' } else { ' ' };
-            self.output(&format!("{tmp:<32.32}{plus}"));
+            self.output(tmp.column_display().as_str().trim_suffix(' '));
             let idle = ((now - session.idle_since()) / 60) as i32;
             if idle != 0 {
                 let mut hours = idle / 60;
