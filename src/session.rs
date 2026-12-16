@@ -1062,7 +1062,7 @@ impl Session {
         self.do_join("A");
         self.do_send("A");
         self.do_who("");
-        self.do_how_many("");
+        self.do_howmany("");
 
         telnet.reset_history(); // Reset input history.
 
@@ -1141,7 +1141,7 @@ impl Session {
             } else if match_(&mut line, "/detach", 4) {
                 self.do_detach(line);
             } else if match_(&mut line, "/howmany", 3) {
-                self.do_how_many(line);
+                self.do_howmany(line);
             } else if match_(&mut line, "/why", 4) {
                 self.do_why(line);
             } else if match_(&mut line, "/date", 3) {
@@ -1679,7 +1679,7 @@ impl Session {
     }
 
     // Do /howmany command.
-    pub fn do_how_many(&self, _args: &str) {
+    pub fn do_howmany(&self, _args: &str) {
         let (mut here, mut away, mut busy, mut gone, mut attached, mut detached, mut total) = (0, 0, 0, 0, 0, 0, 0);
 
         for s in Self::sessions() {
