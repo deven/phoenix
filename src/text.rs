@@ -629,6 +629,76 @@ impl TextStr {
         Text::from(result)
     }
 
+    // The methods of str which return part of the string return a &str,
+    // which no longer ignores case.  These return a &TextStr.
+
+    /// Returns this text without leading and trailing whitespace.
+    pub fn trim(&self) -> &TextStr {
+        TextStr::new(self.0.trim())
+    }
+
+    /// Returns this text without leading whitespace.
+    pub fn trim_start(&self) -> &TextStr {
+        TextStr::new(self.0.trim_start())
+    }
+
+    /// Returns this text without trailing whitespace.
+    pub fn trim_end(&self) -> &TextStr {
+        TextStr::new(self.0.trim_end())
+    }
+
+    /// Returns this text without leading and trailing ASCII whitespace.
+    pub fn trim_ascii(&self) -> &TextStr {
+        TextStr::new(self.0.trim_ascii())
+    }
+
+    /// Returns this text without leading ASCII whitespace.
+    pub fn trim_ascii_start(&self) -> &TextStr {
+        TextStr::new(self.0.trim_ascii_start())
+    }
+
+    /// Returns this text without trailing ASCII whitespace.
+    pub fn trim_ascii_end(&self) -> &TextStr {
+        TextStr::new(self.0.trim_ascii_end())
+    }
+
+    /// Splits this text by whitespace.
+    pub fn split_whitespace(&self) -> impl DoubleEndedIterator<Item = &TextStr> {
+        self.0.split_whitespace().map(TextStr::new)
+    }
+
+    /// Splits this text by ASCII whitespace.
+    pub fn split_ascii_whitespace(&self) -> impl DoubleEndedIterator<Item = &TextStr> {
+        self.0.split_ascii_whitespace().map(TextStr::new)
+    }
+
+    /// Returns the lines of this text.
+    pub fn lines(&self) -> impl DoubleEndedIterator<Item = &TextStr> {
+        self.0.lines().map(TextStr::new)
+    }
+
+    /// Divides this text in two at a byte index.
+    pub fn split_at(&self, mid: usize) -> (&TextStr, &TextStr) {
+        let (left, right) = self.0.split_at(mid);
+        (TextStr::new(left), TextStr::new(right))
+    }
+
+    /// Divides this text in two at a byte index, if it is a character boundary.
+    pub fn split_at_checked(&self, mid: usize) -> Option<(&TextStr, &TextStr)> {
+        let (left, right) = self.0.split_at_checked(mid)?;
+        Some((TextStr::new(left), TextStr::new(right)))
+    }
+
+    /// Returns part of this text, if the range is on character boundaries.
+    pub fn get<I: SliceIndex<str, Output = str>>(&self, index: I) -> Option<&TextStr> {
+        self.0.get(index).map(TextStr::new)
+    }
+
+    /// Repeats this text `n` times.
+    pub fn repeat(&self, n: usize) -> Text {
+        Text::from(self.0.repeat(n))
+    }
+
     /// Case-sensitive equality check.
     ///
     /// Use this when you need exact matching instead of the default
@@ -1062,6 +1132,33 @@ mod tests {
         assert_eq!(text.rfind("\u{c9}"), Some(8));
         assert!(text.replace("\u{c9}COLE", "x").eq_exact("x, x"));
         assert!(!text.contains("ecole"));
+    }
+
+    #[test]
+    fn test_parts_of_text_still_ignore_case() {
+        // A part of a text is a TextStr, not a str, so it compares as text.
+        let text = Text::new("  Hello World  ");
+
+        assert!(text.trim() == "HELLO WORLD");
+        assert!(text.trim_start() == "hello world  ");
+        assert!(text.trim_end() == "  HELLO world");
+        assert!(text.trim_ascii() == "HELLO WORLD");
+        assert!(text.trim_ascii_start().starts_with("HELLO"));
+        assert!(text.trim_ascii_end().ends_with("WORLD"));
+        assert!(text.split_whitespace().any(|word| word == "WORLD"));
+        assert!(text.split_ascii_whitespace().next_back() == Some(TextStr::new("WORLD")));
+        assert!(text.trim().split_at(5).0 == "HELLO");
+        assert!(text.split_at_checked(7).is_some_and(|(left, _)| left == "  hello"));
+        assert!(text.get(2..7).is_some_and(|part| part == "HELLO"));
+        assert!(text.get(2..99).is_none());
+        assert!(text.trim().repeat(2) == "hello worldHELLO WORLD");
+
+        let text = Text::new("Alpha\nBeta\r\nGamma");
+        assert!(text.lines().eq(["ALPHA", "beta", "GAMMA"].map(TextStr::new)));
+        assert!(text.lines().next_back() == Some(TextStr::new("gamma")));
+
+        // The exact form of each part is still there.
+        assert_eq!(Text::new("  Hello  ").trim().as_str(), "Hello");
     }
 
     #[test]
