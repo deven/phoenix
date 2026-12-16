@@ -1064,7 +1064,7 @@ impl Session {
         self.do_who("");
         self.do_how_many("");
 
-        telnet.history().clear(); // Reset input history.
+        telnet.reset_history(); // Reset input history.
 
         self.switch_login_state(LoginState::LoggedIn, None); // Set normal input routine.
     }

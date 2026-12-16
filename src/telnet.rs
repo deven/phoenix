@@ -899,6 +899,12 @@ impl Telnet {
         self.0.echo.store(if flag { TELNET_ENABLED } else { 0 });
     }
 
+    // Reset input history.
+    pub fn reset_history(&self) {
+        self.history().clear();
+        self.set_history_position(None);
+    }
+
     // at start of input?
     pub fn at_start(&self) -> bool {
         self.0.point.load() == 0
