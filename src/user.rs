@@ -9,6 +9,7 @@
 
 use crate::session::Session;
 use crate::string::{atoi, from_latin1, isspace, latin1};
+use crate::text::Text;
 use crate::timestamp::Timestamp;
 use argon2::Argon2;
 use argon2::password_hash::rand_core::OsRng;
@@ -26,10 +27,10 @@ static REMOVED: Mutex<Vec<Arc<User>>> = Mutex::new(Vec::new()); // Users removed
 #[derive(Debug)]
 pub struct User {
     pub sessions: Mutex<Vec<Session>>, // sessions for this user
-    pub user: String,                  // account name
+    pub user: Text,                    // account name
     pub password: Mutex<String>,       // password for this account
-    pub reserved: Mutex<Vec<String>>,  // reserved user names (pseudos)
-    pub blurb: Mutex<String>,          // default blurb
+    pub reserved: Mutex<Vec<Text>>,    // reserved user names (pseudos)
+    pub blurb: Mutex<Text>,            // default blurb
     pub privilege: AtomicCell<i32>,    // privilege level
 }
 
@@ -45,10 +46,10 @@ impl User {
     pub fn new(login: &str, pass: Option<&str>, names: Option<&str>, bl: Option<&str>, p: i32) -> Arc<Self> {
         let user = Arc::new(User {
             sessions: Mutex::new(Vec::new()),
-            user: login.to_string(),
+            user: Text::new(login),
             password: Mutex::new(pass.unwrap_or_default().to_string()),
             reserved: Mutex::new(Vec::new()),
-            blurb: Mutex::new(bl.unwrap_or_default().to_string()),
+            blurb: Mutex::new(Text::new(bl.unwrap_or_default())),
             privilege: AtomicCell::new(p),
         });
         user.set_reserved(names);
@@ -64,14 +65,14 @@ impl User {
                 // Add a reserved name (trimmed), unless it's empty.
                 let name = name.trim_matches(isspace);
                 if !name.is_empty() {
-                    reserved.push(name.to_string());
+                    reserved.push(Text::new(name));
                 }
             }
         }
     }
 
     pub fn get_user(login: &str) -> Option<Arc<User>> {
-        USERS.lock().iter().find(|u| u.user.eq_ignore_ascii_case(login)).cloned()
+        USERS.lock().iter().find(|u| u.user == login).cloned()
     }
 
     pub fn update(login: &str, pass: Option<&str>, names: Option<&str>, defblurb: Option<&str>, p: i32) -> Arc<User> {
@@ -91,7 +92,7 @@ impl User {
         });
         *u.password.lock() = pass.unwrap_or_default().to_string();
         u.set_reserved(names);
-        *u.blurb.lock() = defblurb.unwrap_or_default().to_string();
+        *u.blurb.lock() = Text::new(defblurb.unwrap_or_default());
         u.privilege.store(p);
         u
     }
@@ -151,12 +152,12 @@ impl User {
     }
 
     // Find the user (if any) with a reserved name matching the given name.
-    pub fn find_reserved(name: &str) -> Option<(String, Arc<User>)> {
+    pub fn find_reserved(name: &str) -> Option<(Text, Arc<User>)> {
         Self::update_all(); // Update user accounts.
 
         let users = USERS.lock().clone();
         for u in users {
-            let reserved = u.reserved.lock().iter().find(|reserved| reserved.eq_ignore_ascii_case(name)).cloned();
+            let reserved = u.reserved.lock().iter().find(|reserved| **reserved == name).cloned();
             if let Some(reserved) = reserved {
                 return Some((reserved, u));
             }

@@ -22,6 +22,7 @@ use crate::sendlist::{Sendlist, parse_sendlist};
 use crate::set::Set;
 use crate::string::{atoi, isalpha, isdigit, isspace, length};
 use crate::telnet::{TELNET_ENABLED, Telnet};
+use crate::text::Text;
 use crate::timestamp::Timestamp;
 use crate::user::{User, verify_password};
 use crossbeam_utils::atomic::AtomicCell;
@@ -94,9 +95,9 @@ pub struct SessionInner {
     pub last_message: Mutex<Option<Arc<Message>>>,      // last message sent
     pub default_sendlist: Mutex<Option<Arc<Sendlist>>>, // current default sendlist
     pub last_sendlist: Mutex<Option<Arc<Sendlist>>>,    // last explicit sendlist
-    pub last_explicit: Mutex<String>,                   // last explicit sendlist typed
-    pub reply_sendlist: Mutex<String>,                  // last explicit sendlist typed
-    pub oops_text: Mutex<String>,                       // /oops message text
+    pub last_explicit: Mutex<Text>,                     // last explicit sendlist typed
+    pub reply_sendlist: Mutex<Text>,                    // last explicit sendlist typed
+    pub oops_text: Mutex<Text>,                         // /oops message text
 }
 
 // Sessions are compared by identity.
@@ -139,10 +140,10 @@ impl Session {
             last_message: Mutex::new(None),
             default_sendlist: Mutex::new(None),
             last_sendlist: Mutex::new(None),
-            last_explicit: Mutex::new(String::new()),
-            reply_sendlist: Mutex::new(String::new()),
+            last_explicit: Mutex::new(Text::default()),
+            reply_sendlist: Mutex::new(Text::default()),
             // Set default /oops text.
-            oops_text: Mutex::new(String::from("Oops!  Sorry, that last message was intended for someone else...")),
+            oops_text: Mutex::new(Text::from("Oops!  Sorry, that last message was intended for someone else...")),
         }));
         INITS.lock().push(session.clone()); // Add session to initializing list.
         session
@@ -368,32 +369,32 @@ impl Session {
         *self.0.last_sendlist.lock() = value;
     }
 
-    pub fn last_explicit(&self) -> String {
+    pub fn last_explicit(&self) -> Text {
         self.0.last_explicit.lock().clone()
     }
 
-    pub fn set_last_explicit(&self, value: impl Into<String>) {
+    pub fn set_last_explicit(&self, value: impl Into<Text>) {
         *self.0.last_explicit.lock() = value.into();
     }
 
-    pub fn reply_sendlist(&self) -> String {
+    pub fn reply_sendlist(&self) -> Text {
         self.0.reply_sendlist.lock().clone()
     }
 
-    pub fn set_reply_sendlist(&self, sendlist: impl Into<String>) {
+    pub fn set_reply_sendlist(&self, sendlist: impl Into<Text>) {
         *self.0.reply_sendlist.lock() = sendlist.into();
     }
 
-    pub fn oops_text(&self) -> String {
+    pub fn oops_text(&self) -> Text {
         self.0.oops_text.lock().clone()
     }
 
-    pub fn set_oops_text(&self, value: impl Into<String>) {
+    pub fn set_oops_text(&self, value: impl Into<Text>) {
         *self.0.oops_text.lock() = value.into();
     }
 
     // Get the account name of the user this session belongs to.
-    pub fn user_name(&self) -> String {
+    pub fn user_name(&self) -> Text {
         self.user().map(|user| user.user.clone()).unwrap_or_default()
     }
 
@@ -585,7 +586,7 @@ impl Session {
     // Make sure discussion A exists.
     pub fn ensure_discussion_a() {
         let mut discussions = DISCUSSIONS.lock();
-        if !discussions.iter().any(|discussion| discussion.name.eq_ignore_ascii_case("A")) {
+        if !discussions.iter().any(|discussion| discussion.name == "A") {
             // Silently create the discussion. (no creator)
             let discussion = Discussion::new(None, "A", "General Discussion", true);
             discussions.insert(0, discussion);
@@ -690,7 +691,7 @@ impl Session {
                 if member && !d.members.lock().contains(self) {
                     continue;
                 }
-                if d.name.eq_ignore_ascii_case(sendlist) {
+                if d.name == sendlist {
                     discussion = Some(d.clone());
                     discussionmatches.add(d);
                 } else if !exact {
@@ -1020,7 +1021,7 @@ impl Session {
             return;
         }
         if line.is_empty() && !user.blurb.lock().is_empty() {
-            line = user.blurb.lock().clone();
+            line = user.blurb.lock().to_string();
         }
         self.do_blurb(&line, true);
 
@@ -3386,7 +3387,7 @@ pub fn match_name(name: &str, sendlist: &str) -> usize {
 
 // Find the start of message text following possible explicit sendlist.
 #[allow(non_upper_case_globals)]
-pub fn message_start<'a>(line: &'a str, sendlist: &mut String, last_explicit_sendlist: &mut String, is_explicit: &mut bool) -> &'a str {
+pub fn message_start<'a>(line: &'a str, sendlist: &mut String, last_explicit_sendlist: &mut Text, is_explicit: &mut bool) -> &'a str {
     *is_explicit = false; // Assume implicit sendlist.
 
     // Attempt to detect smileys that shouldn't be sendlists...
@@ -3411,7 +3412,7 @@ pub fn message_start<'a>(line: &'a str, sendlist: &mut String, last_explicit_sen
             }
             Colon | Semicolon => {
                 *is_explicit = true;
-                *last_explicit_sendlist = line[..pos].to_string();
+                *last_explicit_sendlist = Text::new(&line[..pos]);
                 return p.as_str().trim_prefix(Space);
             }
             Backslash => {
@@ -3460,9 +3461,9 @@ mod tests {
     }
 
     fn start(line: &str) -> (String, String, String, bool) {
-        let (mut sendlist, mut last_explicit, mut is_explicit) = (String::new(), String::from("unchanged"), false);
+        let (mut sendlist, mut last_explicit, mut is_explicit) = (String::new(), Text::from("unchanged"), false);
         let text = message_start(line, &mut sendlist, &mut last_explicit, &mut is_explicit);
-        (text.to_string(), sendlist, last_explicit, is_explicit)
+        (text.to_string(), sendlist, last_explicit.to_string(), is_explicit)
     }
 
     #[test]

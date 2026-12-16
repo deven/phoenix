@@ -149,7 +149,8 @@ impl Deref for Text {
 // Display implementation
 impl fmt::Display for Text {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
+        // Format as a str, so that width and precision are honored.
+        (**self).fmt(f)
     }
 }
 
@@ -391,6 +392,16 @@ mod tests {
         assert!(text.trim_suffix("Hello").eq_exact("Hello World"));
         assert!(text.trim_prefix("").eq_exact("Hello World"));
         assert!(text.trim_prefix("Hello World").is_empty());
+    }
+
+    #[test]
+    fn test_display_width_and_precision() {
+        let text = Text::new("Hello World");
+
+        assert_eq!(format!("{text}"), "Hello World");
+        assert_eq!(format!("{text:<15}|"), "Hello World    |");
+        assert_eq!(format!("{text:>15}|"), "    Hello World|");
+        assert_eq!(format!("{text:<8.5}|"), "Hello   |");
     }
 
     #[test]

@@ -12,6 +12,7 @@ use crate::discussion::Discussion;
 use crate::session::Session;
 use crate::set::Set;
 use crate::string::isspace;
+use crate::text::Text;
 use std::fmt::Write;
 use std::sync::Arc;
 
@@ -59,7 +60,7 @@ impl Sendlist {
     }
 
     pub fn set(&mut self, sender: &Session, sendlist: &str, multi: bool, do_sessions: bool, do_discussions: bool) -> &mut Self {
-        let mut nonmatches: Vec<String> = Vec::new();
+        let mut nonmatches: Vec<Text> = Vec::new();
 
         if self.typed == sendlist {
             return self; // Return if sendlist unchanged.
@@ -137,7 +138,7 @@ impl Sendlist {
                 }
 
                 if sessions == 0 && discussions == 0 {
-                    nonmatches.add(tmp);
+                    nonmatches.add(Text::from(tmp));
                 }
             }
         }

@@ -16,6 +16,7 @@ use crate::sendlist::parse_sendlist;
 use crate::session::Session;
 use crate::set::Set;
 use crate::string::isspace;
+use crate::text::Text;
 use crate::timestamp::Timestamp;
 use crossbeam_utils::atomic::AtomicCell;
 use parking_lot::Mutex;
@@ -23,8 +24,8 @@ use std::sync::Arc;
 
 #[derive(Debug)]
 pub struct Discussion {
-    pub name: String,
-    pub title: String,
+    pub name: Text,
+    pub title: Text,
     pub public: AtomicCell<bool>,
     pub destroyed: AtomicCell<bool>, // Has discussion been destroyed?
     pub creator: Option<Arc<Name>>,
@@ -47,8 +48,8 @@ impl PartialEq for Discussion {
 impl Discussion {
     pub fn new(s: Option<&Session>, name: &str, title: &str, ispublic: bool) -> Arc<Self> {
         let discussion = Discussion {
-            name: name.to_string(),
-            title: title.to_string(),
+            name: Text::new(name),
+            title: Text::new(title),
             public: AtomicCell::new(ispublic),
             destroyed: AtomicCell::new(false),
             creator: s.map(|s| s.name_obj()),

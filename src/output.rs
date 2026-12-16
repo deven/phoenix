@@ -12,6 +12,7 @@ use crate::name::Name;
 use crate::sendlist::Sendlist;
 use crate::session::Session;
 use crate::telnet::Telnet;
+use crate::text::Text;
 use crate::timestamp::Timestamp;
 use std::fmt::Debug;
 use std::sync::Arc;
@@ -100,12 +101,12 @@ pub struct Message {
     base: OutputBase,
     pub from: Arc<Name>,
     pub to: Arc<Sendlist>,
-    pub text: String,
+    pub text: Text,
 }
 
 impl Message {
-    pub fn new(output_type: OutputType, sender: Arc<Name>, dest: Arc<Sendlist>, msg: &str) -> Arc<Self> {
-        Arc::new(Message { base: OutputBase::new(output_type, OutputClass::MessageClass, 0), from: sender, to: dest, text: msg.to_string() })
+    pub fn new(output_type: OutputType, sender: Arc<Name>, dest: Arc<Sendlist>, msg: impl Into<Text>) -> Arc<Self> {
+        Arc::new(Message { base: OutputBase::new(output_type, OutputClass::MessageClass, 0), from: sender, to: dest, text: msg.into() })
     }
 }
 
@@ -728,16 +729,16 @@ impl OutputObj for UnappointNotify {
 #[derive(Debug)]
 pub struct RenameNotify {
     base: OutputBase,
-    oldname: String,
-    newname: String,
+    oldname: Text,
+    newname: Text,
 }
 
 impl RenameNotify {
     pub fn new(oldstr: &str, newstr: &str, when: i64) -> Arc<Self> {
         Arc::new(RenameNotify {
             base: OutputBase::new(OutputType::RenameOutput, OutputClass::NotificationClass, when),
-            oldname: oldstr.to_string(),
-            newname: newstr.to_string(),
+            oldname: Text::new(oldstr),
+            newname: Text::new(newstr),
         })
     }
 }
