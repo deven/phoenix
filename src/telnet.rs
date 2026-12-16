@@ -10,6 +10,7 @@
 // The telnet command and option codes keep their original names, to match
 // the character constants they are used with.
 use crate::VERSION;
+use crate::atomic::{AtomicNameOption, AtomicSessionOption, AtomicText, AtomicUsizeOption};
 use crate::constants::*;
 use crate::name::Name;
 use crate::outbuf::OutputBuffer;
@@ -19,13 +20,16 @@ use crate::sendlist::Sendlist;
 use crate::server::Server;
 use crate::session::Session;
 use crate::string::{isalpha, islower, isupper, length};
+use crate::text::Text;
 use crate::timestamp::Timestamp;
+use arc_swap::ArcSwapOption;
 use crossbeam_utils::atomic::AtomicCell;
 use parking_lot::{Mutex, MutexGuard};
 use std::collections::VecDeque;
 use std::io::{self, ErrorKind};
 use std::os::fd::{AsRawFd, RawFd};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::io::Interest;
 use tokio::net::TcpStream;
@@ -153,41 +157,41 @@ impl Eq for Telnet {}
 #[derive(Debug)]
 pub struct TelnetInner {
     pub server: Server,                                     // server this connection belongs to
-    pub fd: AtomicCell<RawFd>,                              // file descriptor
+    pub fd: AtomicI32,                                      // file descriptor
     pub select: Select,                                     // I/O events selected
     pub stream: Mutex<Option<Arc<TcpStream>>>,              // TCP connection
-    pub width: AtomicCell<i32>,                             // current screen width
-    pub height: AtomicCell<i32>,                            // current screen height
-    pub naws_width: AtomicCell<i32>,                        // NAWS negotiated screen width
-    pub naws_height: AtomicCell<i32>,                       // NAWS negotiated screen height
-    pub session: Mutex<Option<Session>>,                    // link to session object
-    pub login_timeout: Mutex<Option<AbortHandle>>,          // login timeout task
-    pub close_timeout: Mutex<Option<AbortHandle>>,          // close timeout task
+    pub width: AtomicI32,                                   // current screen width
+    pub height: AtomicI32,                                  // current screen height
+    pub naws_width: AtomicI32,                              // NAWS negotiated screen width
+    pub naws_height: AtomicI32,                             // NAWS negotiated screen height
+    pub session: AtomicSessionOption,                       // link to session object
+    pub login_timeout: ArcSwapOption<AbortHandle>,          // login timeout task
+    pub close_timeout: ArcSwapOption<AbortHandle>,          // close timeout task
     pub data: Mutex<Vec<char>>,                             // input data (allocated block)
-    pub free: AtomicCell<usize>,                            // start of free area of allocated block
-    pub point: AtomicCell<usize>,                           // current point location
-    pub mark: AtomicCell<Option<usize>>,                    // current mark location
-    pub prompt: Mutex<String>,                              // current prompt
+    pub free: AtomicUsize,                                  // start of free area of allocated block
+    pub point: AtomicUsize,                                 // current point location
+    pub mark: AtomicUsizeOption,                            // current mark location
+    pub prompt: AtomicText,                                 // current prompt
     pub history: Mutex<VecDeque<String>>,                   // history lines
-    pub history_position: AtomicCell<Option<usize>>,        // history position
+    pub history_position: AtomicUsizeOption,                // history position
     pub kill_ring: Mutex<VecDeque<String>>,                 // kill-ring
-    pub reply_to: Mutex<Option<Name>>,                      // sender of last private message
+    pub reply_to: AtomicNameOption,                         // sender of last private message
     pub output_buffer: Mutex<OutputBuffer>,                 // pending data output
     pub command_buffer: Mutex<OutputBuffer>,                // pending command output
-    pub outstanding: AtomicCell<i32>,                       // outstanding acknowledgement count
+    pub outstanding: AtomicI32,                             // outstanding acknowledgement count
     pub state: AtomicCell<char>,                            // input state (0/\r/IAC/WILL/WONT/DO/DONT/SB)
     pub resume_state: AtomicCell<char>,                     // input state to resume after telnet command
-    pub undrawn: AtomicCell<bool>,                          // input line undrawn for output?
-    pub closing: AtomicCell<bool>,                          // connection closing?
-    pub close_on_eof: AtomicCell<bool>,                     // close connection on EOF?
-    pub acknowledge: AtomicCell<bool>,                      // use telnet TIMING-MARK option?
-    pub do_echo: AtomicCell<bool>,                          // should server be echoing?
-    pub echo: AtomicCell<u8>,                               // ECHO option (local)
-    pub lsga: AtomicCell<u8>,                               // SUPPRESS-GO-AHEAD option (local)
-    pub rsga: AtomicCell<u8>,                               // SUPPRESS-GO-AHEAD option (remote)
-    pub lbin: AtomicCell<u8>,                               // TRANSMIT-BINARY option (local)
-    pub rbin: AtomicCell<u8>,                               // TRANSMIT-BINARY option (remote)
-    pub naws: AtomicCell<u8>,                               // NAWS option (remote)
+    pub undrawn: AtomicBool,                                // input line undrawn for output?
+    pub closing: AtomicBool,                                // connection closing?
+    pub close_on_eof: AtomicBool,                           // close connection on EOF?
+    pub acknowledge: AtomicBool,                            // use telnet TIMING-MARK option?
+    pub do_echo: AtomicBool,                                // should server be echoing?
+    pub echo: AtomicU8,                                     // ECHO option (local)
+    pub lsga: AtomicU8,                                     // SUPPRESS-GO-AHEAD option (local)
+    pub rsga: AtomicU8,                                     // SUPPRESS-GO-AHEAD option (remote)
+    pub lbin: AtomicU8,                                     // TRANSMIT-BINARY option (local)
+    pub rbin: AtomicU8,                                     // TRANSMIT-BINARY option (remote)
+    pub naws: AtomicU8,                                     // NAWS option (remote)
     pub echo_callback: AtomicCell<Option<CallbackFuncPtr>>, // ECHO callback (local)
     pub lsga_callback: AtomicCell<Option<CallbackFuncPtr>>, // SUPPRESS-GO-AHEAD callback (local)
     pub rsga_callback: AtomicCell<Option<CallbackFuncPtr>>, // SUPPRESS-GO-AHEAD callback (remote)
@@ -334,7 +338,7 @@ impl Telnet {
             }
             OutputType::PrivateMessage => {
                 // Save name to reply to.
-                *self.0.reply_to.lock() = Some(from.clone());
+                self.0.reply_to.set(Some(from.clone()));
 
                 // Decide if "private".
                 let mut flag = false;
@@ -531,10 +535,10 @@ impl Telnet {
     pub fn set_echo_option(&self, callback: Option<CallbackFuncPtr>, state: bool) {
         if state {
             self.command(&[TELNET_IAC, TELNET_WILL, TELNET_ECHO]);
-            self.0.echo.store(self.echo_option() | TELNET_WILL_WONT); // mark WILL sent
+            self.0.echo.store(self.echo_option() | TELNET_WILL_WONT, Ordering::Relaxed); // mark WILL sent
         } else {
             self.command(&[TELNET_IAC, TELNET_WONT, TELNET_ECHO]);
-            self.0.echo.store(self.echo_option() & !TELNET_WILL_WONT); // mark WON'T sent
+            self.0.echo.store(self.echo_option() & !TELNET_WILL_WONT, Ordering::Relaxed); // mark WON'T sent
         }
         self.0.echo_callback.store(callback); // save callback function
     }
@@ -543,10 +547,10 @@ impl Telnet {
     pub fn set_lsga(&self, callback: Option<CallbackFuncPtr>, state: bool) {
         if state {
             self.command(&[TELNET_IAC, TELNET_WILL, TELNET_SUPPRESS_GO_AHEAD]);
-            self.0.lsga.store(self.lsga() | TELNET_WILL_WONT); // mark WILL sent
+            self.0.lsga.store(self.lsga() | TELNET_WILL_WONT, Ordering::Relaxed); // mark WILL sent
         } else {
             self.command(&[TELNET_IAC, TELNET_WONT, TELNET_SUPPRESS_GO_AHEAD]);
-            self.0.lsga.store(self.lsga() & !TELNET_WILL_WONT); // mark WON'T sent
+            self.0.lsga.store(self.lsga() & !TELNET_WILL_WONT, Ordering::Relaxed); // mark WON'T sent
         }
         self.0.lsga_callback.store(callback); // save callback function
     }
@@ -555,10 +559,10 @@ impl Telnet {
     pub fn set_rsga(&self, callback: Option<CallbackFuncPtr>, state: bool) {
         if state {
             self.command(&[TELNET_IAC, TELNET_DO, TELNET_SUPPRESS_GO_AHEAD]);
-            self.0.rsga.store(self.rsga() | TELNET_DO_DONT); // mark DO sent
+            self.0.rsga.store(self.rsga() | TELNET_DO_DONT, Ordering::Relaxed); // mark DO sent
         } else {
             self.command(&[TELNET_IAC, TELNET_DONT, TELNET_SUPPRESS_GO_AHEAD]);
-            self.0.rsga.store(self.rsga() & !TELNET_DO_DONT); // mark DON'T sent
+            self.0.rsga.store(self.rsga() & !TELNET_DO_DONT, Ordering::Relaxed); // mark DON'T sent
         }
         self.0.rsga_callback.store(callback); // save callback function
     }
@@ -567,10 +571,10 @@ impl Telnet {
     pub fn set_lbin(&self, callback: Option<CallbackFuncPtr>, state: bool) {
         if state {
             self.command(&[TELNET_IAC, TELNET_WILL, TELNET_TRANSMIT_BINARY]);
-            self.0.lbin.store(self.lbin() | TELNET_WILL_WONT); // mark WILL sent
+            self.0.lbin.store(self.lbin() | TELNET_WILL_WONT, Ordering::Relaxed); // mark WILL sent
         } else {
             self.command(&[TELNET_IAC, TELNET_WONT, TELNET_TRANSMIT_BINARY]);
-            self.0.lbin.store(self.lbin() & !TELNET_WILL_WONT); // mark WON'T sent
+            self.0.lbin.store(self.lbin() & !TELNET_WILL_WONT, Ordering::Relaxed); // mark WON'T sent
         }
         self.0.lbin_callback.store(callback); // save callback function
     }
@@ -579,10 +583,10 @@ impl Telnet {
     pub fn set_rbin(&self, callback: Option<CallbackFuncPtr>, state: bool) {
         if state {
             self.command(&[TELNET_IAC, TELNET_DO, TELNET_TRANSMIT_BINARY]);
-            self.0.rbin.store(self.rbin() | TELNET_DO_DONT); // mark DO sent
+            self.0.rbin.store(self.rbin() | TELNET_DO_DONT, Ordering::Relaxed); // mark DO sent
         } else {
             self.command(&[TELNET_IAC, TELNET_DONT, TELNET_TRANSMIT_BINARY]);
-            self.0.rbin.store(self.rbin() & !TELNET_DO_DONT); // mark DON'T sent
+            self.0.rbin.store(self.rbin() & !TELNET_DO_DONT, Ordering::Relaxed); // mark DON'T sent
         }
         self.0.rbin_callback.store(callback); // save callback function
     }
@@ -591,10 +595,10 @@ impl Telnet {
     pub fn set_naws(&self, callback: Option<CallbackFuncPtr>, state: bool) {
         if state {
             self.command(&[TELNET_IAC, TELNET_DO, TELNET_NAWS]);
-            self.0.naws.store(self.naws() | TELNET_DO_DONT); // mark DO sent
+            self.0.naws.store(self.naws() | TELNET_DO_DONT, Ordering::Relaxed); // mark DO sent
         } else {
             self.command(&[TELNET_IAC, TELNET_DONT, TELNET_NAWS]);
-            self.0.naws.store(self.naws() & !TELNET_DO_DONT); // mark DON'T sent
+            self.0.naws.store(self.naws() & !TELNET_DO_DONT, Ordering::Relaxed); // mark DON'T sent
         }
         self.0.naws_callback.store(callback); // save callback function
     }
@@ -606,40 +610,40 @@ impl Telnet {
 
     // file descriptor
     pub fn fd(&self) -> RawFd {
-        self.0.fd.load()
+        self.0.fd.load(Ordering::Relaxed)
     }
 
     // Get the session linked to this connection, if any.
     pub fn session(&self) -> Option<Session> {
-        self.0.session.lock().clone()
+        self.0.session.snapshot()
     }
 
     pub fn set_session(&self, value: Option<Session>) {
-        *self.0.session.lock() = value;
+        self.0.session.set(value);
     }
 
     pub fn width(&self) -> i32 {
-        self.0.width.load()
+        self.0.width.load(Ordering::Relaxed)
     }
 
     pub fn height(&self) -> i32 {
-        self.0.height.load()
+        self.0.height.load(Ordering::Relaxed)
     }
 
     pub fn naws_width(&self) -> i32 {
-        self.0.naws_width.load()
+        self.0.naws_width.load(Ordering::Relaxed)
     }
 
     pub fn set_naws_width(&self, value: i32) {
-        self.0.naws_width.store(value);
+        self.0.naws_width.store(value, Ordering::Relaxed);
     }
 
     pub fn naws_height(&self) -> i32 {
-        self.0.naws_height.load()
+        self.0.naws_height.load(Ordering::Relaxed)
     }
 
     pub fn set_naws_height(&self, value: i32) {
-        self.0.naws_height.store(value);
+        self.0.naws_height.store(value, Ordering::Relaxed);
     }
 
     // Get the input data.
@@ -648,19 +652,19 @@ impl Telnet {
     }
 
     pub fn free(&self) -> usize {
-        self.0.free.load()
+        self.0.free.load(Ordering::Relaxed)
     }
 
     pub fn set_free(&self, value: usize) {
-        self.0.free.store(value);
+        self.0.free.store(value, Ordering::Relaxed);
     }
 
     pub fn set_point(&self, value: usize) {
-        self.0.point.store(value);
+        self.0.point.store(value, Ordering::Relaxed);
     }
 
     pub fn set_mark(&self, value: Option<usize>) {
-        self.0.mark.store(value);
+        self.0.mark.store(value, Ordering::Relaxed);
     }
 
     // Get the history lines.
@@ -669,11 +673,11 @@ impl Telnet {
     }
 
     pub fn history_position(&self) -> Option<usize> {
-        self.0.history_position.load()
+        self.0.history_position.load(Ordering::Relaxed)
     }
 
     pub fn set_history_position(&self, value: Option<usize>) {
-        self.0.history_position.store(value);
+        self.0.history_position.store(value, Ordering::Relaxed);
     }
 
     // Get the kill-ring.
@@ -682,11 +686,11 @@ impl Telnet {
     }
 
     pub fn reply_to(&self) -> Option<Name> {
-        self.0.reply_to.lock().clone()
+        self.0.reply_to.snapshot()
     }
 
     pub fn set_reply_to(&self, value: Option<Name>) {
-        *self.0.reply_to.lock() = value;
+        self.0.reply_to.set(value);
     }
 
     // Get the pending data output.
@@ -700,11 +704,11 @@ impl Telnet {
     }
 
     pub fn outstanding(&self) -> i32 {
-        self.0.outstanding.load()
+        self.0.outstanding.load(Ordering::Relaxed)
     }
 
     pub fn set_outstanding(&self, value: i32) {
-        self.0.outstanding.store(value);
+        self.0.outstanding.store(value, Ordering::Relaxed);
     }
 
     pub fn state(&self) -> char {
@@ -721,73 +725,73 @@ impl Telnet {
     }
 
     pub fn undrawn(&self) -> bool {
-        self.0.undrawn.load()
+        self.0.undrawn.load(Ordering::Relaxed)
     }
 
     pub fn set_undrawn(&self, value: bool) {
-        self.0.undrawn.store(value);
+        self.0.undrawn.store(value, Ordering::Relaxed);
     }
 
     pub fn closing(&self) -> bool {
-        self.0.closing.load()
+        self.0.closing.load(Ordering::Relaxed)
     }
 
     pub fn set_closing(&self, value: bool) {
-        self.0.closing.store(value);
+        self.0.closing.store(value, Ordering::Relaxed);
     }
 
     pub fn close_on_eof(&self) -> bool {
-        self.0.close_on_eof.load()
+        self.0.close_on_eof.load(Ordering::Relaxed)
     }
 
     pub fn set_close_on_eof(&self, value: bool) {
-        self.0.close_on_eof.store(value);
+        self.0.close_on_eof.store(value, Ordering::Relaxed);
     }
 
     pub fn acknowledge(&self) -> bool {
-        self.0.acknowledge.load()
+        self.0.acknowledge.load(Ordering::Relaxed)
     }
 
     pub fn set_acknowledge(&self, value: bool) {
-        self.0.acknowledge.store(value);
+        self.0.acknowledge.store(value, Ordering::Relaxed);
     }
 
     pub fn do_echo(&self) -> bool {
-        self.0.do_echo.load()
+        self.0.do_echo.load(Ordering::Relaxed)
     }
 
     pub fn set_do_echo(&self, value: bool) {
-        self.0.do_echo.store(value);
+        self.0.do_echo.store(value, Ordering::Relaxed);
     }
 
     // Get the state of the ECHO option. (local)
     pub fn echo_option(&self) -> u8 {
-        self.0.echo.load()
+        self.0.echo.load(Ordering::Relaxed)
     }
 
     // Get the state of the SUPPRESS-GO-AHEAD option. (local)
     pub fn lsga(&self) -> u8 {
-        self.0.lsga.load()
+        self.0.lsga.load(Ordering::Relaxed)
     }
 
     // Get the state of the SUPPRESS-GO-AHEAD option. (remote)
     pub fn rsga(&self) -> u8 {
-        self.0.rsga.load()
+        self.0.rsga.load(Ordering::Relaxed)
     }
 
     // Get the state of the TRANSMIT-BINARY option. (local)
     pub fn lbin(&self) -> u8 {
-        self.0.lbin.load()
+        self.0.lbin.load(Ordering::Relaxed)
     }
 
     // Get the state of the TRANSMIT-BINARY option. (remote)
     pub fn rbin(&self) -> u8 {
-        self.0.rbin.load()
+        self.0.rbin.load(Ordering::Relaxed)
     }
 
     // Get the state of the NAWS option. (remote)
     pub fn naws(&self) -> u8 {
-        self.0.naws.load()
+        self.0.naws.load(Ordering::Relaxed)
     }
 
     pub fn sb_state(&self) -> TelnetSubnegotiationState {
@@ -802,41 +806,41 @@ impl Telnet {
     pub fn new(server: &Server, stream: TcpStream) -> Self {
         let telnet = Telnet(Arc::new(TelnetInner {
             server: server.clone(),
-            fd: AtomicCell::new(stream.as_raw_fd()), // Accepted TCP connection.
+            fd: AtomicI32::new(stream.as_raw_fd()), // Accepted TCP connection.
             select: Select::new(),
             stream: Mutex::new(Some(Arc::new(stream))),
-            width: AtomicCell::new(Self::DEFAULT_WIDTH),   // Set default terminal width.
-            height: AtomicCell::new(Self::DEFAULT_HEIGHT), // Set default terminal height.
-            naws_width: AtomicCell::new(0),                // No NAWS subnegotiation yet.
-            naws_height: AtomicCell::new(0),               // No NAWS subnegotiation yet.
-            session: Mutex::new(None),
-            login_timeout: Mutex::new(None),
-            close_timeout: Mutex::new(None),
+            width: AtomicI32::new(Self::DEFAULT_WIDTH),   // Set default terminal width.
+            height: AtomicI32::new(Self::DEFAULT_HEIGHT), // Set default terminal height.
+            naws_width: AtomicI32::new(0),                // No NAWS subnegotiation yet.
+            naws_height: AtomicI32::new(0),               // No NAWS subnegotiation yet.
+            session: AtomicSessionOption::new(None),
+            login_timeout: ArcSwapOption::new(None),
+            close_timeout: ArcSwapOption::new(None),
             data: Mutex::new(vec![NULL; Self::INPUT_SIZE]), // Allocate input line buffer.
-            free: AtomicCell::new(0),                       // Mark input line as empty.
-            point: AtomicCell::new(0),
-            mark: AtomicCell::new(None), // No mark set initially.
-            prompt: Mutex::new(String::new()),
+            free: AtomicUsize::new(0),                      // Mark input line as empty.
+            point: AtomicUsize::new(0),
+            mark: AtomicUsizeOption::new(None), // No mark set initially.
+            prompt: AtomicText::new(Text::default()),
             history: Mutex::new(VecDeque::new()),
-            history_position: AtomicCell::new(None), // Initialize history iterator.
+            history_position: AtomicUsizeOption::new(None), // Initialize history iterator.
             kill_ring: Mutex::new(VecDeque::new()),
-            reply_to: Mutex::new(None), // No last sender.
+            reply_to: AtomicNameOption::new(None), // No last sender.
             output_buffer: Mutex::new(OutputBuffer::new()),
             command_buffer: Mutex::new(OutputBuffer::new()),
-            outstanding: AtomicCell::new(0),
+            outstanding: AtomicI32::new(0),
             state: AtomicCell::new(NULL),                               // telnet input state = 0 (data)
             resume_state: AtomicCell::new(NULL),                        // no input state to resume
-            undrawn: AtomicCell::new(false),                            // Input line not undrawn.
-            closing: AtomicCell::new(false),                            // connection not closing
-            close_on_eof: AtomicCell::new(true),                        // close on EOF
-            acknowledge: AtomicCell::new(false),                        // Test TIMING-MARK option before use.
-            do_echo: AtomicCell::new(true),                             // Do echoing, if ECHO option enabled.
-            echo: AtomicCell::new(0),                                   // ECHO option off (local)
-            lsga: AtomicCell::new(0),                                   // SUPPRESS-GO-AHEAD option off (local)
-            rsga: AtomicCell::new(0),                                   // SUPPRESS-GO-AHEAD option off (remote)
-            lbin: AtomicCell::new(0),                                   // TRANSMIT-BINARY option off (local)
-            rbin: AtomicCell::new(0),                                   // TRANSMIT-BINARY option off (remote)
-            naws: AtomicCell::new(0),                                   // NAWS option off (remote)
+            undrawn: AtomicBool::new(false),                            // Input line not undrawn.
+            closing: AtomicBool::new(false),                            // connection not closing
+            close_on_eof: AtomicBool::new(true),                        // close on EOF
+            acknowledge: AtomicBool::new(false),                        // Test TIMING-MARK option before use.
+            do_echo: AtomicBool::new(true),                             // Do echoing, if ECHO option enabled.
+            echo: AtomicU8::new(0),                                     // ECHO option off (local)
+            lsga: AtomicU8::new(0),                                     // SUPPRESS-GO-AHEAD option off (local)
+            rsga: AtomicU8::new(0),                                     // SUPPRESS-GO-AHEAD option off (remote)
+            lbin: AtomicU8::new(0),                                     // TRANSMIT-BINARY option off (local)
+            rbin: AtomicU8::new(0),                                     // TRANSMIT-BINARY option off (remote)
+            naws: AtomicU8::new(0),                                     // NAWS option off (remote)
             echo_callback: AtomicCell::new(None),                       // no ECHO callback (local)
             lsga_callback: AtomicCell::new(None),                       // no SUPPRESS-GO-AHEAD callback (local)
             rsga_callback: AtomicCell::new(None),                       // no SUPPRESS-GO-AHEAD callback (remote)
@@ -850,7 +854,7 @@ impl Telnet {
 
         telnet.log_caller(); // Log calling host and port.
 
-        *telnet.0.session.lock() = Some(Session::new(server, &telnet)); // Create a new Session for this connection.
+        telnet.0.session.set(Some(Session::new(server, &telnet))); // Create a new Session for this connection.
 
         telnet.read_select(); // Select new connection for reading.
 
@@ -885,7 +889,7 @@ impl Telnet {
         if let Some(session) = self.session() {
             session.enqueue_output();
         }
-        *self.0.prompt.lock() = p.to_string();
+        self.0.prompt.set(Text::new(p));
         if !self.undrawn() {
             self.output(p);
         }
@@ -896,7 +900,7 @@ impl Telnet {
     }
 
     pub fn set_echo(&self, flag: bool) {
-        self.0.echo.store(if flag { TELNET_ENABLED } else { 0 });
+        self.0.echo.store(if flag { TELNET_ENABLED } else { 0 }, Ordering::Relaxed);
     }
 
     // Reset input history.
@@ -907,17 +911,17 @@ impl Telnet {
 
     // at start of input?
     pub fn at_start(&self) -> bool {
-        self.0.point.load() == 0
+        self.0.point.load(Ordering::Relaxed) == 0
     }
 
     // at end of input?
     pub fn at_end(&self) -> bool {
-        self.0.point.load() == self.free()
+        self.0.point.load(Ordering::Relaxed) == self.free()
     }
 
     // start (after prompt)
     pub fn start(&self) -> i32 {
-        length(&self.0.prompt.lock()) as i32
+        length(&self.0.prompt.snapshot()) as i32
     }
 
     // start line
@@ -932,7 +936,7 @@ impl Telnet {
 
     // cursor position
     pub fn point(&self) -> i32 {
-        self.0.point.load() as i32
+        self.0.point.load(Ordering::Relaxed) as i32
     }
 
     // point line
@@ -947,7 +951,7 @@ impl Telnet {
 
     // saved position
     pub fn mark(&self) -> i32 {
-        self.0.mark.load().unwrap_or(0) as i32
+        self.0.mark.load(Ordering::Relaxed).unwrap_or(0) as i32
     }
 
     // mark line
@@ -1003,7 +1007,8 @@ impl Telnet {
             if let Some(session) = self.session() {
                 session.detach(self, self.closing());
             }
-            let session = self.0.session.lock().take();
+            let session = self.session();
+            self.set_session(None);
             drop(session);
         } else {
             // No output pending, close immediately.
@@ -1015,8 +1020,7 @@ impl Telnet {
     pub fn closed(&self) {
         // Cancel login and close timeouts, if any.
         for timeout in [&self.0.login_timeout, &self.0.close_timeout] {
-            let timeout = timeout.lock().take();
-            if let Some(timeout) = timeout {
+            if let Some(timeout) = timeout.swap(None) {
                 timeout.abort();
             }
         }
@@ -1025,7 +1029,8 @@ impl Telnet {
         if let Some(session) = self.session() {
             session.detach(self, self.closing());
         }
-        let session = self.0.session.lock().take();
+        let session = self.session();
+        self.set_session(None);
         drop(session);
 
         // (The input line buffer is kept, but no more input will be processed.)
@@ -1042,13 +1047,13 @@ impl Telnet {
         self.command_buffer().reset(); // Destroy command output buffer.
         self.output_buffer().reset(); // Destroy data output buffer.
         COUNT.fetch_sub(1); // Decrement connection count.
-        self.0.fd.store(-1); // Connection is closed.
+        self.0.fd.store(-1, Ordering::Relaxed); // Connection is closed.
     }
 
     // Reset login timeout.
     pub fn reset_login_timeout(&self) {
         // Cancel the existing login timeout, if any.
-        let login_timeout = self.0.login_timeout.lock().take();
+        let login_timeout = self.0.login_timeout.swap(None);
         if let Some(login_timeout) = login_timeout {
             login_timeout.abort();
         }
@@ -1063,7 +1068,7 @@ impl Telnet {
             let _server = SERVER.lock();
             let id = tokio::task::id();
             if let Some(telnet) = telnet.upgrade().map(Telnet)
-                && telnet.0.login_timeout.lock().as_ref().is_some_and(|handle| handle.id() == id)
+                && telnet.0.login_timeout.load().as_ref().is_some_and(|handle| handle.id() == id)
             {
                 telnet.output("\nLogin timed out!\n");
                 telnet.close(true);
@@ -1071,13 +1076,13 @@ impl Telnet {
             server.notify();
         });
 
-        *self.0.login_timeout.lock() = Some(handle.abort_handle());
+        self.0.login_timeout.store(Some(Arc::new(handle.abort_handle())));
     }
 
     // Login sequence is finished.
     pub fn login_sequence_finished(&self) {
         self.set_close_on_eof(false);
-        let login_timeout = self.0.login_timeout.lock().take();
+        let login_timeout = self.0.login_timeout.swap(None);
         if let Some(login_timeout) = login_timeout {
             login_timeout.abort();
         }
@@ -1114,7 +1119,7 @@ impl Telnet {
             return;
         }
         self.set_undrawn(false);
-        let prompt = self.0.prompt.lock().clone();
+        let prompt = self.0.prompt.snapshot();
         if !prompt.is_empty() {
             self.output(&prompt);
         }
@@ -1158,7 +1163,7 @@ impl Telnet {
         // Redraw line if terminal width changed.
         if self.width() != new_width {
             self.undraw_input();
-            self.0.width.store(new_width);
+            self.0.width.store(new_width, Ordering::Relaxed);
             self.redraw_input();
         }
 
@@ -1170,9 +1175,9 @@ impl Telnet {
     pub fn set_height(&self, n: i32) -> i32 {
         // XXX Keep this one simple; height isn't currently used.
         if n == 0 {
-            self.0.height.store(Self::DEFAULT_HEIGHT);
+            self.0.height.store(Self::DEFAULT_HEIGHT, Ordering::Relaxed);
         } else if n > 0 {
-            self.0.height.store(n);
+            self.0.height.store(n, Ordering::Relaxed);
         }
 
         // Return new terminal height.
@@ -1183,7 +1188,7 @@ impl Telnet {
     pub fn insert_string(&self, s: &str) {
         let s: Vec<char> = s.chars().collect();
         let slen = s.len();
-        let (point, free) = (self.0.point.load(), self.free());
+        let (point, free) = (self.0.point.load(Ordering::Relaxed), self.free());
 
         if s.is_empty() {
             return;
@@ -1194,7 +1199,7 @@ impl Telnet {
                 let n = data.len();
                 data.resize(n + slen, NULL);
             }
-            if let Some(mark) = self.0.mark.load()
+            if let Some(mark) = self.0.mark.load(Ordering::Relaxed)
                 && mark >= point
             {
                 self.set_mark(Some(mark + slen));
@@ -1267,7 +1272,7 @@ impl Telnet {
     // Kill from point to end of line.
     pub fn kill_line(&self) {
         if !self.at_end() {
-            let (point, free) = (self.0.point.load(), self.free());
+            let (point, free) = (self.0.point.load(Ordering::Relaxed), self.free());
 
             self.echo("\x1b[J"); // XXX ANSI!
 
@@ -1283,7 +1288,7 @@ impl Telnet {
             kill_ring.push_back(kill);
 
             self.set_free(point); // Truncate input buffer.
-            if self.0.mark.load().is_some_and(|mark| mark > point) {
+            if self.0.mark.load(Ordering::Relaxed).is_some_and(|mark| mark > point) {
                 self.set_mark(Some(point));
             }
         }
@@ -1372,7 +1377,7 @@ impl Telnet {
     pub fn accept_input(&self) {
         let Some(session) = self.session() else { return };
 
-        if self.0.login_timeout.lock().is_some() {
+        if self.0.login_timeout.load().is_some() {
             self.reset_login_timeout();
         }
 
@@ -1387,12 +1392,12 @@ impl Telnet {
             && is_welcome(&self.0.rbin_callback)
         {
             // Assume this is a raw TCP connection.
-            self.0.lsga.store(TELNET_ENABLED);
-            self.0.rsga.store(TELNET_ENABLED);
-            self.0.lbin.store(TELNET_ENABLED);
-            self.0.rbin.store(TELNET_ENABLED);
-            self.0.echo.store(0);
-            self.0.naws.store(0);
+            self.0.lsga.store(TELNET_ENABLED, Ordering::Relaxed);
+            self.0.rsga.store(TELNET_ENABLED, Ordering::Relaxed);
+            self.0.lbin.store(TELNET_ENABLED, Ordering::Relaxed);
+            self.0.rbin.store(TELNET_ENABLED, Ordering::Relaxed);
+            self.0.echo.store(0, Ordering::Relaxed);
+            self.0.naws.store(0, Ordering::Relaxed);
             self.0.echo_callback.store(None);
             self.0.lsga_callback.store(None);
             self.0.rsga_callback.store(None);
@@ -1451,7 +1456,7 @@ impl Telnet {
         self.set_point(0); // Wipe input line. (data intact)
         self.set_free(0);
         self.set_mark(None); // Wipe mark.
-        self.0.prompt.lock().clear(); // Wipe prompt.
+        self.0.prompt.set(Text::default()); // Wipe prompt.
 
         session.handle_input(&line); // Call state-specific input line processor.
 
@@ -1468,7 +1473,7 @@ impl Telnet {
     // Insert character at point.
     pub fn insert_char(&self, ch: char) {
         if (ch >= SPACE && ch < DELETE) || (ch >= NBSP && ch <= Y_UMLAUT_LOWER) {
-            let (point, free) = (self.0.point.load(), self.free());
+            let (point, free) = (self.0.point.load(Ordering::Relaxed), self.free());
 
             // Make room for the new character if necessary.
             if self.at_end() {
@@ -1526,7 +1531,7 @@ impl Telnet {
     // Move point forward one character.
     pub fn forward_char(&self) {
         if !self.at_end() {
-            self.set_point(self.0.point.load() + 1); // Change point in buffer.
+            self.set_point(self.0.point.load(Ordering::Relaxed) + 1); // Change point in buffer.
             if self.point_column() != 0 {
                 // Advance cursor on current line.
                 self.echo("\x1b[C"); // XXX ANSI!
@@ -1548,7 +1553,7 @@ impl Telnet {
                 let columns = self.width() - 1;
                 self.echo(&format!("\x1b[A\x1b[{columns}C")); // XXX ANSI!
             }
-            self.set_point(self.0.point.load() - 1); // Change point in buffer.
+            self.set_point(self.0.point.load(Ordering::Relaxed) - 1); // Change point in buffer.
         }
     }
 
@@ -1563,7 +1568,7 @@ impl Telnet {
     // Delete character at point.
     pub fn delete_char(&self) {
         if self.end() != 0 && !self.at_end() {
-            let (point, free) = (self.0.point.load(), self.free());
+            let (point, free) = (self.0.point.load(Ordering::Relaxed), self.free());
 
             self.echo("\x1b[P"); // Delete character. // XXX ANSI!
             // Make room for the new character if necessary.
@@ -1609,7 +1614,7 @@ impl Telnet {
                 self.backward_char();
             }
             self.backward_char(); // Move back to the first character.
-            let point = self.0.point.load();
+            let point = self.0.point.load(Ordering::Relaxed);
             self.data().swap(point, point + 1);
             self.echo_char(self.data_at(point));
             self.echo_char(self.data_at(point + 1));
@@ -1624,12 +1629,12 @@ impl Telnet {
 
     // Is point before the end of the input, at a character which is alphabetic (or not)?
     pub fn at_alpha(&self, alpha: bool) -> bool {
-        self.0.point.load() < self.free() && isalpha(self.data_at(self.0.point.load())) == alpha
+        self.0.point.load(Ordering::Relaxed) < self.free() && isalpha(self.data_at(self.0.point.load(Ordering::Relaxed))) == alpha
     }
 
     // Is point after the start of the input, after a character which is alphabetic (or not)?
     pub fn after_alpha(&self, alpha: bool) -> bool {
-        self.0.point.load() > 0 && isalpha(self.data_at(self.0.point.load() - 1)) == alpha
+        self.0.point.load(Ordering::Relaxed) > 0 && isalpha(self.data_at(self.0.point.load(Ordering::Relaxed) - 1)) == alpha
     }
 
     // Move point forward one word.
@@ -1674,7 +1679,7 @@ impl Telnet {
 
     // Change the case of the character at point if necessary, echo it and advance point.
     pub fn change_case(&self, upper: bool) {
-        let point = self.0.point.load();
+        let point = self.0.point.load(Ordering::Relaxed);
         let mut ch = self.data_at(point);
         if upper && islower(ch) {
             ch = ch.to_ascii_uppercase();
@@ -1690,7 +1695,7 @@ impl Telnet {
     pub fn wrap_word(&self) {
         if self.point_column() == 0 {
             // Force line wrapping.
-            self.echo_char(if self.at_end() { SPACE } else { self.data_at(self.0.point.load()) });
+            self.echo_char(if self.at_end() { SPACE } else { self.data_at(self.0.point.load(Ordering::Relaxed)) });
             self.echo_char(BACKSPACE);
         }
     }
@@ -1837,10 +1842,10 @@ impl Telnet {
                     match n {
                         TELNET_TRANSMIT_BINARY => {
                             if state == TELNET_WILL {
-                                self.0.rbin.store(self.rbin() | TELNET_WILL_WONT);
+                                self.0.rbin.store(self.rbin() | TELNET_WILL_WONT, Ordering::Relaxed);
                                 if self.rbin() & TELNET_DO_DONT == 0 {
                                     // Turn on TRANSMIT-BINARY option.
-                                    self.0.rbin.store(self.rbin() | TELNET_DO_DONT);
+                                    self.0.rbin.store(self.rbin() | TELNET_DO_DONT, Ordering::Relaxed);
                                     self.command(&[TELNET_IAC, TELNET_DO, TELNET_TRANSMIT_BINARY]);
 
                                     // Me, too!
@@ -1849,10 +1854,10 @@ impl Telnet {
                                     }
                                 }
                             } else {
-                                self.0.rbin.store(self.rbin() & !TELNET_WILL_WONT);
+                                self.0.rbin.store(self.rbin() & !TELNET_WILL_WONT, Ordering::Relaxed);
                                 if self.rbin() & TELNET_DO_DONT != 0 {
                                     // Turn off TRANSMIT-BINARY option.
-                                    self.0.rbin.store(self.rbin() & !TELNET_DO_DONT);
+                                    self.0.rbin.store(self.rbin() & !TELNET_DO_DONT, Ordering::Relaxed);
                                     self.command(&[TELNET_IAC, TELNET_DONT, TELNET_TRANSMIT_BINARY]);
                                 }
                             }
@@ -1863,10 +1868,10 @@ impl Telnet {
                         }
                         TELNET_SUPPRESS_GO_AHEAD => {
                             if state == TELNET_WILL {
-                                self.0.rsga.store(self.rsga() | TELNET_WILL_WONT);
+                                self.0.rsga.store(self.rsga() | TELNET_WILL_WONT, Ordering::Relaxed);
                                 if self.rsga() & TELNET_DO_DONT == 0 {
                                     // Turn on SUPPRESS-GO-AHEAD option.
-                                    self.0.rsga.store(self.rsga() | TELNET_DO_DONT);
+                                    self.0.rsga.store(self.rsga() | TELNET_DO_DONT, Ordering::Relaxed);
                                     self.command(&[TELNET_IAC, TELNET_DO, TELNET_SUPPRESS_GO_AHEAD]);
 
                                     // Me, too!
@@ -1875,10 +1880,10 @@ impl Telnet {
                                     }
                                 }
                             } else {
-                                self.0.rsga.store(self.rsga() & !TELNET_WILL_WONT);
+                                self.0.rsga.store(self.rsga() & !TELNET_WILL_WONT, Ordering::Relaxed);
                                 if self.rsga() & TELNET_DO_DONT != 0 {
                                     // Turn off SUPPRESS-GO-AHEAD option.
-                                    self.0.rsga.store(self.rsga() & !TELNET_DO_DONT);
+                                    self.0.rsga.store(self.rsga() & !TELNET_DO_DONT, Ordering::Relaxed);
                                     self.command(&[TELNET_IAC, TELNET_DONT, TELNET_SUPPRESS_GO_AHEAD]);
                                 }
                             }
@@ -1889,17 +1894,17 @@ impl Telnet {
                         }
                         TELNET_NAWS => {
                             if state == TELNET_WILL {
-                                self.0.naws.store(self.naws() | TELNET_WILL_WONT);
+                                self.0.naws.store(self.naws() | TELNET_WILL_WONT, Ordering::Relaxed);
                                 if self.naws() & TELNET_DO_DONT == 0 {
                                     // Turn on NAWS option.
-                                    self.0.naws.store(self.naws() | TELNET_DO_DONT);
+                                    self.0.naws.store(self.naws() | TELNET_DO_DONT, Ordering::Relaxed);
                                     self.command(&[TELNET_IAC, TELNET_DO, TELNET_NAWS]);
                                 }
                             } else {
-                                self.0.naws.store(self.naws() & !TELNET_WILL_WONT);
+                                self.0.naws.store(self.naws() & !TELNET_WILL_WONT, Ordering::Relaxed);
                                 if self.naws() & TELNET_DO_DONT != 0 {
                                     // Turn off NAWS option.
-                                    self.0.naws.store(self.naws() & !TELNET_DO_DONT);
+                                    self.0.naws.store(self.naws() & !TELNET_DO_DONT, Ordering::Relaxed);
                                     self.command(&[TELNET_IAC, TELNET_DONT, TELNET_NAWS]);
                                 }
                             }
@@ -1935,10 +1940,10 @@ impl Telnet {
                     match n {
                         TELNET_TRANSMIT_BINARY => {
                             if state == TELNET_DO {
-                                self.0.lbin.store(self.lbin() | TELNET_DO_DONT);
+                                self.0.lbin.store(self.lbin() | TELNET_DO_DONT, Ordering::Relaxed);
                                 if self.lbin() & TELNET_WILL_WONT == 0 {
                                     // Turn on TRANSMIT-BINARY option.
-                                    self.0.lbin.store(self.lbin() | TELNET_WILL_WONT);
+                                    self.0.lbin.store(self.lbin() | TELNET_WILL_WONT, Ordering::Relaxed);
                                     self.command(&[TELNET_IAC, TELNET_WILL, TELNET_TRANSMIT_BINARY]);
 
                                     // You can too.
@@ -1947,10 +1952,10 @@ impl Telnet {
                                     }
                                 }
                             } else {
-                                self.0.lbin.store(self.lbin() & !TELNET_DO_DONT);
+                                self.0.lbin.store(self.lbin() & !TELNET_DO_DONT, Ordering::Relaxed);
                                 if self.lbin() & TELNET_WILL_WONT != 0 {
                                     // Turn off TRANSMIT-BINARY option.
-                                    self.0.lbin.store(self.lbin() & !TELNET_WILL_WONT);
+                                    self.0.lbin.store(self.lbin() & !TELNET_WILL_WONT, Ordering::Relaxed);
                                     self.command(&[TELNET_IAC, TELNET_WONT, TELNET_TRANSMIT_BINARY]);
                                 }
                             }
@@ -1961,17 +1966,17 @@ impl Telnet {
                         }
                         TELNET_ECHO => {
                             if state == TELNET_DO {
-                                self.0.echo.store(self.echo_option() | TELNET_DO_DONT);
+                                self.0.echo.store(self.echo_option() | TELNET_DO_DONT, Ordering::Relaxed);
                                 if self.echo_option() & TELNET_WILL_WONT == 0 {
                                     // Turn on ECHO option.
-                                    self.0.echo.store(self.echo_option() | TELNET_WILL_WONT);
+                                    self.0.echo.store(self.echo_option() | TELNET_WILL_WONT, Ordering::Relaxed);
                                     self.command(&[TELNET_IAC, TELNET_WILL, TELNET_ECHO]);
                                 }
                             } else {
-                                self.0.echo.store(self.echo_option() & !TELNET_DO_DONT);
+                                self.0.echo.store(self.echo_option() & !TELNET_DO_DONT, Ordering::Relaxed);
                                 if self.echo_option() & TELNET_WILL_WONT != 0 {
                                     // Turn off ECHO option.
-                                    self.0.echo.store(self.echo_option() & !TELNET_WILL_WONT);
+                                    self.0.echo.store(self.echo_option() & !TELNET_WILL_WONT, Ordering::Relaxed);
                                     self.command(&[TELNET_IAC, TELNET_WONT, TELNET_ECHO]);
                                 }
                             }
@@ -1982,10 +1987,10 @@ impl Telnet {
                         }
                         TELNET_SUPPRESS_GO_AHEAD => {
                             if state == TELNET_DO {
-                                self.0.lsga.store(self.lsga() | TELNET_DO_DONT);
+                                self.0.lsga.store(self.lsga() | TELNET_DO_DONT, Ordering::Relaxed);
                                 if self.lsga() & TELNET_WILL_WONT == 0 {
                                     // Turn on SUPPRESS-GO-AHEAD option.
-                                    self.0.lsga.store(self.lsga() | TELNET_WILL_WONT);
+                                    self.0.lsga.store(self.lsga() | TELNET_WILL_WONT, Ordering::Relaxed);
                                     self.command(&[TELNET_IAC, TELNET_WILL, TELNET_SUPPRESS_GO_AHEAD]);
 
                                     // You can too.
@@ -1994,10 +1999,10 @@ impl Telnet {
                                     }
                                 }
                             } else {
-                                self.0.lsga.store(self.lsga() & !TELNET_DO_DONT);
+                                self.0.lsga.store(self.lsga() & !TELNET_DO_DONT, Ordering::Relaxed);
                                 if self.lsga() & TELNET_WILL_WONT != 0 {
                                     // Turn off SUPPRESS-GO-AHEAD option.
-                                    self.0.lsga.store(self.lsga() & !TELNET_WILL_WONT);
+                                    self.0.lsga.store(self.lsga() & !TELNET_WILL_WONT, Ordering::Relaxed);
                                     self.command(&[TELNET_IAC, TELNET_WONT, TELNET_SUPPRESS_GO_AHEAD]);
                                 }
                             }
@@ -2376,7 +2381,7 @@ impl Telnet {
                             CONTROL_B => self.backward_char(),
                             CONTROL_C => self.set_state(CONTROL_C), // Compose character.
                             CONTROL_D => {
-                                if self.close_on_eof() && self.0.point.load() == self.free() && self.free() == 0 {
+                                if self.close_on_eof() && self.0.point.load(Ordering::Relaxed) == self.free() && self.free() == 0 {
                                     self.close(true);
                                 } else {
                                     self.delete_char();
@@ -2498,7 +2503,7 @@ impl Telnet {
 
         // If closing, only TIMING-MARK replies are still awaited.  Don't wait
         // for them forever, since raw TCP clients never reply.
-        if self.closing() && self.0.close_timeout.lock().is_none() {
+        if self.closing() && self.0.close_timeout.load().is_none() {
             // (The telnet reference is weak here too.)
             let telnet = Arc::downgrade(&self.0);
             let handle = tokio::spawn(async move {
@@ -2507,14 +2512,14 @@ impl Telnet {
                 let _server = SERVER.lock();
                 let id = tokio::task::id();
                 if let Some(telnet) = telnet.upgrade().map(Telnet)
-                    && telnet.0.close_timeout.lock().as_ref().is_some_and(|handle| handle.id() == id)
+                    && telnet.0.close_timeout.load().as_ref().is_some_and(|handle| handle.id() == id)
                 {
-                    *telnet.0.close_timeout.lock() = None;
+                    telnet.0.close_timeout.store(None);
                     telnet.closed(); // Stop waiting for TIMING-MARK replies.
                     telnet.server().notify();
                 }
             });
-            *self.0.close_timeout.lock() = Some(handle.abort_handle());
+            self.0.close_timeout.store(Some(Arc::new(handle.abort_handle())));
         }
 
         // We are NOT going to do the Go Ahead thing, it isn't worth the problems.
