@@ -33,10 +33,11 @@
 //!    the provided operations instead.
 
 use crate::discussion::{Discussion, DiscussionInner};
+use crate::login::{Login, LoginInner, LoginState};
 use crate::name::{Name, NameInner};
 use crate::output::{Message, MessageInner};
 use crate::sendlist::{Sendlist, SendlistInner};
-use crate::session::{AwayState, LoginState, Session, SessionInner};
+use crate::session::{AwayState, Session, SessionInner};
 use crate::telnet::{Telnet, TelnetInner};
 use crate::text::Text;
 use crate::timestamp::Timestamp;
@@ -751,6 +752,7 @@ atomic_handle!(Discussion, DiscussionInner, AtomicDiscussion, DiscussionBorrow, 
 atomic_handle!(Message, MessageInner, AtomicMessage, MessageBorrow, AtomicMessageOption, OptionMessageBorrow);
 atomic_handle!(Name, NameInner, AtomicName, NameBorrow, AtomicNameOption, OptionNameBorrow);
 atomic_handle!(Sendlist, SendlistInner, AtomicSendlist, SendlistBorrow, AtomicSendlistOption, OptionSendlistBorrow);
+atomic_handle!(Login, LoginInner, AtomicLogin, LoginBorrow, AtomicLoginOption, OptionLoginBorrow);
 atomic_handle!(Session, SessionInner, AtomicSession, SessionBorrow, AtomicSessionOption, OptionSessionBorrow);
 atomic_handle!(Telnet, TelnetInner, AtomicTelnet, TelnetBorrow, AtomicTelnetOption, OptionTelnetBorrow);
 atomic_handle!(User, UserInner, AtomicUser, UserBorrow, AtomicUserOption, OptionUserBorrow);
@@ -819,6 +821,8 @@ const _: () = {
     assert_send_sync_static::<AtomicI64Option>();
     assert_send_sync_static::<AtomicI8Option>();
     assert_send_sync_static::<AtomicIsizeOption>();
+    assert_send_sync_static::<AtomicLogin>();
+    assert_send_sync_static::<AtomicLoginOption>();
     assert_send_sync_static::<AtomicLoginState>();
     assert_send_sync_static::<AtomicMessage>();
     assert_send_sync_static::<AtomicMessageOption>();
@@ -948,7 +952,7 @@ mod tests {
         for value in 0..=3 {
             assert_eq!(u8::from(AwayState::from(value)), value);
         }
-        for value in 0..=6 {
+        for value in 0..=5 {
             assert_eq!(u8::from(LoginState::from(value)), value);
         }
     }
@@ -961,9 +965,9 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "invalid LoginState discriminant: 7")]
+    #[should_panic(expected = "invalid LoginState discriminant: 6")]
     fn test_invalid_login_state() {
-        let _ = LoginState::from(7);
+        let _ = LoginState::from(6);
     }
 
     #[test]

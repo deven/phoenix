@@ -7,6 +7,7 @@
 // SPDX-License-Identifier: MIT
 //
 
+use phoenix_cmc::login::{Login, LoginState};
 use phoenix_cmc::server::Server;
 use phoenix_cmc::session::Session;
 use std::io::{Read, Write};
@@ -49,6 +50,31 @@ fn debug_formatting_terminates() {
     drain(&mut alice);
     drain(&mut bob);
 
+    // Someone who has connected and entered a login, but hasn't signed on yet.
+    let mut carol = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+    carol.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
+    carol.write_all(b"guest\n").unwrap();
+    drain(&mut carol);
+
+    // A connection has a login until it signs on, and a session after that.
+    let logins = Login::logins();
+    assert_eq!(logins.len(), 1);
+    for login in &logins {
+        assert_eq!(login.login_state(), LoginState::AwaitingName);
+        let telnet = login.telnet().unwrap();
+        assert!(telnet.login().is_some_and(|l| l == *login));
+        assert!(telnet.session().is_none());
+
+        let summary = format!("{login:?}");
+        assert!(summary.starts_with("Login(AwaitingName, fd "), "{summary}");
+
+        // The data of the login refers to its connection, which refers back to it.
+        let data = format!("{:?}", login.0);
+        assert!(data.contains("Telnet(fd "), "{data}");
+        let data = format!("{:?}", telnet.0);
+        assert!(data.contains("Login(AwaitingName, fd "), "{data}");
+    }
+
     let sessions = Session::sessions();
     assert_eq!(sessions.len(), 2);
     for session in &sessions {
@@ -61,6 +87,7 @@ fn debug_formatting_terminates() {
         assert!(data.contains("Session(#"), "{data}");
 
         let telnet = session.telnet().unwrap();
+        assert!(telnet.login().is_none());
         let data = format!("{:?}", telnet.0);
         assert!(data.contains(&format!("Session(#{id})")), "{data}");
 

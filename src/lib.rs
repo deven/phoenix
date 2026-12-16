@@ -30,6 +30,7 @@ pub mod atomic;
 pub mod block;
 pub mod constants;
 pub mod discussion;
+pub mod login;
 pub mod makepw;
 pub mod name;
 pub mod outbuf;

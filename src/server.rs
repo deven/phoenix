@@ -8,6 +8,7 @@
 //
 
 use crate::atomic::AtomicAbortHandleOption;
+use crate::login::Login;
 use crate::phoenix::{SERVER, SERVER_PATH, close_log, crash, duration, error, log, quit, system_uptime, warn};
 use crate::session::Session;
 use crate::telnet::Telnet;
@@ -242,7 +243,7 @@ impl Server {
 
     // Exit if shutting down and no users are left.
     pub fn check_shutdown(&self) {
-        if Telnet::count() != 0 || !Session::inits().is_empty() || !Session::sessions().is_empty() {
+        if Telnet::count() != 0 || !Login::logins().is_empty() || !Session::sessions().is_empty() {
             return;
         }
 

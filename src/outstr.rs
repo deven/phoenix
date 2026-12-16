@@ -46,6 +46,14 @@ impl OutputStream {
         self.sent.store(0);
     }
 
+    // Take over the queue of another output stream, with its counts, leaving it empty.  (A session takes over the
+    // output of the login which created it.)
+    pub fn take_over(&self, other: &OutputStream) {
+        *self.queue.lock() = std::mem::take(&mut *other.queue.lock());
+        self.acknowledged.store(other.acknowledged.swap(0));
+        self.sent.store(other.sent.swap(0));
+    }
+
     // Acknowledge a block of output.
     pub fn acknowledge(&self) {
         if self.acknowledged.load() < self.sent.load() {
@@ -136,3 +144,34 @@ const _: () = {
     assert_send_sync_static::<OutputStreamObject>();
     assert_send_sync_static::<OutputStream>();
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::output::TextOutput;
+
+    // A session takes over the output of the login which created it: the queue and both counts move, and the login's
+    // stream is left empty.
+    #[test]
+    fn test_take_over() {
+        let login = OutputStream::new();
+        login.enqueue(None, TextOutput::new("one").into());
+        login.enqueue(None, TextOutput::new("two").into());
+        login.sent.store(2);
+        login.acknowledged.store(1);
+
+        let session = OutputStream::new();
+        session.take_over(&login);
+        assert_eq!(session.queue.lock().len(), 2);
+        assert_eq!(session.sent.load(), 2);
+        assert_eq!(session.acknowledged.load(), 1);
+        assert!(login.queue.lock().is_empty());
+        assert_eq!(login.sent.load(), 0);
+        assert_eq!(login.acknowledged.load(), 0);
+
+        // Acknowledged output is dequeued from the stream which took it over.
+        session.acknowledge();
+        session.dequeue();
+        assert!(session.queue.lock().is_empty());
+    }
+}

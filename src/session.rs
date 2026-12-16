@@ -9,12 +9,13 @@
 
 use crate::VERSION;
 use crate::atomic::{
-    AtomicAwayState, AtomicHashMap, AtomicLoginState, AtomicMessageOption, AtomicName, AtomicSendlistOption, AtomicTelnetOption, AtomicText, AtomicTimestamp,
-    AtomicUserOption, AtomicVector,
+    AtomicAwayState, AtomicHashMap, AtomicMessageOption, AtomicName, AtomicSendlistOption, AtomicTelnetOption, AtomicText, AtomicTimestamp, AtomicUserOption,
+    AtomicVector,
 };
 use crate::constants::*;
 use crate::discussion::Discussion;
 use crate::format_text;
+use crate::login::Login;
 use crate::name::Name;
 use crate::outbuf::OutputBuffer;
 use crate::output::*;
@@ -24,10 +25,10 @@ use crate::sendlist::{Sendlist, parse_sendlist};
 use crate::server::Server;
 use crate::set::Set;
 use crate::string::{atoi, isalpha, isdigit, isspace, length};
-use crate::telnet::{TELNET_ENABLED, Telnet};
+use crate::telnet::Telnet;
 use crate::text::Text;
 use crate::timestamp::Timestamp;
-use crate::user::{USER_MANAGER, User, verify_password};
+use crate::user::{USER_MANAGER, User};
 use parking_lot::{Mutex, MutexGuard};
 use std::collections::VecDeque;
 use std::fmt;
@@ -47,21 +48,6 @@ repr_u8_enum! {
     default = Here
 }
 
-// Login states, which select the function to process an input line.
-repr_u8_enum! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-    pub enum LoginState {
-        PreLogin = 0,
-        AwaitingLogin = 1,
-        AwaitingPassword = 2,
-        AwaitingName = 3,
-        AwaitingBlurb = 4,
-        AwaitingTransferConfirmation = 5,
-        LoggedIn = 6,
-    }
-    default = PreLogin
-}
-
 // Session and/or discussion found to match a sendlist string, each with the set of sessions or discussions which
 // matched it.
 pub type Sendable = (Option<Session>, Vec<Session>, Option<Discussion>, Vec<Discussion>);
@@ -69,7 +55,6 @@ pub type Sendable = (Option<Session>, Vec<Session>, Option<Discussion>, Vec<Disc
 pub const REPORT_IDLE_DEFAULT: i64 = 10; // Report idle time of this many minutes or more.
 
 pub static SESSION_COUNTER: AtomicUsize = AtomicUsize::new(1); // Next session ID.
-static INITS: LazyLock<AtomicVector<Session>> = LazyLock::new(AtomicVector::empty); // List of sessions initializing.
 static SESSIONS: LazyLock<AtomicVector<Session>> = LazyLock::new(AtomicVector::empty); // List of signed-on sessions.
 static DISCUSSIONS: LazyLock<AtomicVector<Discussion>> = LazyLock::new(AtomicVector::empty); // List of active discussions.
 
@@ -102,8 +87,6 @@ pub struct SessionInner {
     pub server: Server,                           // server this session belongs to
     pub user: AtomicUserOption,                   // user this session belongs to
     pub telnet: AtomicTelnetOption,               // telnet connection for this session
-    pub login_state: AtomicLoginState,            // login state, for input processor
-    pub lines: Mutex<VecDeque<String>>,           // unprocessed input lines
     pub output_buffer: Mutex<OutputBuffer>,       // temporary output buffer
     pub pending: OutputStream,                    // pending output stream
     pub user_vars: AtomicHashMap<String, String>, // session-level user variables
@@ -115,7 +98,6 @@ pub struct SessionInner {
     pub signal_private: AtomicBool,               // Signal for private messages?
     pub signed_on: AtomicBool,                    // Session signed on?
     pub closing: AtomicBool,                      // Session closing?
-    pub attempts: AtomicI32,                      // login attempts
     pub priv_level: AtomicI32,                    // current privilege level
     pub name: AtomicName,                         // current user name (pseudo) and blurb
     pub last_message: AtomicMessageOption,        // last message sent
@@ -154,32 +136,28 @@ impl std::hash::Hash for Session {
 }
 
 impl Session {
-    pub const MAX_LOGIN_ATTEMPTS: i32 = 3; // maximum login attempts allowed
-
-    // constructor
-    pub fn new(server: &Server, t: &Telnet) -> Self {
+    // constructor: a session is created when a login is completed, and takes over from it.
+    pub fn new(login: &Login, user: &User, t: &Telnet) -> Self {
         let id = SESSION_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let created = login.created();
         let session = Session(Arc::new(SessionInner {
             id,
-            server: server.clone(),
-            user: AtomicUserOption::new(None),
-            telnet: AtomicTelnetOption::new(Some(t.clone())),         // Save Telnet pointer.
-            login_state: AtomicLoginState::new(LoginState::PreLogin), // No input function.
-            lines: Mutex::new(VecDeque::new()),                       // No pending input lines.
+            server: login.server(),
+            user: AtomicUserOption::new(Some(user.clone())),
+            telnet: AtomicTelnetOption::new(Some(t.clone())), // Save Telnet pointer.
             output_buffer: Mutex::new(OutputBuffer::new()),
             pending: OutputStream::new(),
             user_vars: AtomicHashMap::empty(),
             sys_vars: AtomicHashMap::empty(),
-            login_time: AtomicTimestamp::new(Timestamp::now()),
-            idle_since: AtomicTimestamp::new(Timestamp::now()),
+            login_time: AtomicTimestamp::new(created),
+            idle_since: AtomicTimestamp::new(created),
             away: AtomicAwayState::new(AwayState::Here), // Default to "here".
             signal_public: AtomicBool::new(true),        // Default public signal on. (for now)
             signal_private: AtomicBool::new(true),       // Default private signal on.
-            signed_on: AtomicBool::new(false),           // Not signed on yet.
+            signed_on: AtomicBool::new(true),            // Session is signed on.
             closing: AtomicBool::new(false),
-            attempts: AtomicI32::new(0),   // No login attempts yet.
-            priv_level: AtomicI32::new(0), // No privileges yet.
-            name: AtomicName::new(Name::new("", None)),
+            priv_level: AtomicI32::new(user.priv_level()), // Initialize privilege level from User.
+            name: AtomicName::new(Name::with_owner(Some(user.clone()), id, login.name(), None)), // Save user's name.
             last_message: AtomicMessageOption::new(None),
             default_sendlist: AtomicSendlistOption::new(None),
             last_sendlist: AtomicSendlistOption::new(None),
@@ -189,15 +167,15 @@ impl Session {
             oops_text: AtomicText::new(Text::from("Oops!  Sorry, that last message was intended for someone else...")),
         }));
 
-        // Add session to initializing list.
-        INITS.push_back(session.clone());
+        // Take over the output of the login: anything which the connection hasn't acknowledged yet, and anything
+        // still in its output buffer.
+        session.0.pending.take_over(&login.0.pending);
+        let buf = login.output_buffer().get_data();
+        if let Some(buf) = buf {
+            session.output(&buf);
+        }
 
         session
-    }
-
-    // Get a copy of the list of sessions initializing.
-    pub fn inits() -> Vec<Session> {
-        INITS.snapshot().into_iter().collect()
     }
 
     // Get a copy of the list of signed-on sessions.
@@ -241,19 +219,6 @@ impl Session {
     // Return a single-character detached indicator.
     pub fn detached_indicator(&self) -> &str {
         if self.telnet().is_some() { " " } else { "~" }
-    }
-
-    pub fn login_state(&self) -> LoginState {
-        self.0.login_state.get()
-    }
-
-    pub fn set_login_state(&self, value: LoginState) {
-        self.0.login_state.set(value);
-    }
-
-    // Get the unprocessed input lines.
-    pub fn lines(&self) -> MutexGuard<'_, VecDeque<String>> {
-        self.0.lines.lock()
     }
 
     // Get the temporary output buffer.
@@ -347,18 +312,6 @@ impl Session {
 
     pub fn set_closing(&self, value: bool) {
         self.0.closing.store(value, Ordering::Relaxed);
-    }
-
-    pub fn attempts(&self) -> i32 {
-        self.0.attempts.load(Ordering::Relaxed)
-    }
-
-    pub fn set_attempts(&self, value: i32) {
-        self.0.attempts.store(value, Ordering::Relaxed);
-    }
-
-    pub fn increment_attempts(&self) -> i32 {
-        self.0.attempts.fetch_add(1, Ordering::Relaxed) + 1
     }
 
     pub fn priv_level(&self) -> i32 {
@@ -495,9 +448,43 @@ impl Session {
         });
     }
 
+    // Sign on: enter the system, with the blurb given.  (lines holds any input lines typed ahead of the login sequence.)
+    pub fn sign_on(&self, blurb: &str, mut lines: VecDeque<String>) {
+        let (Some(user), Some(telnet)) = (self.user(), self.telnet()) else { return };
+
+        self.do_blurb(blurb, true);
+
+        // Add session to signed-on list.
+        SESSIONS.push_front(self.clone());
+
+        user.add_session(self.clone()); // Add session to user list.
+
+        self.notify_entry(); // Notify other users of entry.
+
+        // Print welcome banner and do a /who list and a /howmany.
+        self.output("\n\nWelcome to Phoenix.  Type \"/help\" for a list of commands.\n\n");
+
+        // Make sure discussion A exists, in case it was destroyed.
+        Self::ensure_discussion_a();
+
+        // Automatic commands: (all enqueue output)
+        self.do_join("A");
+        self.do_send("A");
+        self.do_who("");
+        self.do_howmany("");
+
+        telnet.reset_history(); // Reset input history.
+
+        // Process any pending lines, as long as the session is still connected.
+        while self.telnet().is_some() {
+            let Some(line) = lines.pop_front() else { break };
+            self.dispatch_input(&line);
+        }
+        self.enqueue_output(); // Enqueue output buffer (if any).
+    }
+
     // Close session.
     pub fn close(&self, drain: bool) {
-        INITS.remove(self);
         SESSIONS.remove(self);
 
         if self.signed_on() {
@@ -541,7 +528,6 @@ impl Session {
         let Some(old) = old else { return };
         t.set_session(Some(self.clone()));
         old.set_session(None);
-        t.login_sequence_finished();
         let who = self.name_user();
         let old_fd = old.fd();
         let new_fd = t.fd();
@@ -558,7 +544,6 @@ impl Session {
     pub fn attach(&self, t: &Telnet) {
         self.set_telnet(Some(t.clone()));
         t.set_session(Some(self.clone()));
-        t.login_sequence_finished();
         let who = self.name_user();
         let fd = t.fd();
         log!("Attach: {who} on fd {fd}.");
@@ -590,60 +575,16 @@ impl Session {
         }
     }
 
-    // Initialize input function to Login.
-    pub fn init_input_function(&self) {
-        self.switch_login_state(LoginState::AwaitingLogin, Some("login: "));
-    }
-
-    // Set login state and prompt.
-    pub fn switch_login_state(&self, state: LoginState, prompt: Option<&str>) {
-        self.set_login_state(state);
-
-        if let Some(prompt) = prompt
-            && let Some(telnet) = self.telnet()
-        {
-            telnet.show_prompt(prompt);
-        }
-
-        // Process any pending lines.
-        self.process_pending_lines();
-    }
-
-    // Process lines as long as we still have a state which takes input and the session is still connected.
-    pub fn process_pending_lines(&self) {
-        while self.login_state() != LoginState::PreLogin && self.telnet().is_some() {
-            let Some(line) = self.lines().pop_front() else { break };
-            self.dispatch_input(&line);
-        }
-    }
-
     // Process an input line.
     pub fn handle_input(&self, line: &str) {
         self.0.pending.dequeue(); // Dequeue all acknowledged output.
         self.dispatch_input(line);
     }
 
-    // Call the input line processor for the current login state.
+    // Call the input line processor.
     pub fn dispatch_input(&self, line: &str) {
-        match self.login_state() {
-            LoginState::PreLogin => {
-                // Not ready for input yet, save input line for later.
-                self.save_input_line(line);
-                return;
-            }
-            LoginState::AwaitingLogin => self.handle_login_input(line),
-            LoginState::AwaitingPassword => self.handle_password_input(line),
-            LoginState::AwaitingName => self.handle_name_input(line),
-            LoginState::AwaitingBlurb => self.handle_blurb_input(line),
-            LoginState::AwaitingTransferConfirmation => self.handle_transfer_input(line),
-            LoginState::LoggedIn => self.process_input(line),
-        }
+        self.process_input(line);
         self.enqueue_output(); // Enqueue output buffer (if any).
-    }
-
-    // Save input line.
-    pub fn save_input_line(&self, line: &str) {
-        self.lines().push_back(line.to_string());
     }
 
     // Remove a discussion from the user's list of discussions.
@@ -680,9 +621,9 @@ impl Session {
             session.enqueue_output();
         }
 
-        for session in Self::inits() {
-            session.output(msg);
-            session.enqueue_output();
+        for login in Login::logins() {
+            login.output(msg);
+            login.enqueue_output();
         }
     }
 
@@ -723,6 +664,11 @@ impl Session {
 
     // Find sessions/discussions matching sendlist string.
     pub fn find_sendable(&self, sendlist: &str, member: bool, exact: bool, do_sessions: bool, do_discussions: bool) -> Sendable {
+        Self::find_sendable_for(Some(self), sendlist, member, exact, do_sessions, do_discussions)
+    }
+
+    // Find sessions/discussions matching sendlist string, on behalf of a session (if any; a login has none yet).
+    pub fn find_sendable_for(me: Option<&Session>, sendlist: &str, member: bool, exact: bool, do_sessions: bool, do_discussions: bool) -> Sendable {
         let mut sessionmatches = Vec::new();
         let mut discussionmatches = Vec::new();
         let mut count = 0;
@@ -732,9 +678,11 @@ impl Session {
         let mut discussion = None;
 
         if do_sessions {
-            if sendlist.eq_ignore_ascii_case("me") {
-                sessionmatches.add(self.clone());
-                return (Some(self.clone()), sessionmatches, None, discussionmatches);
+            if let Some(me) = me
+                && sendlist.eq_ignore_ascii_case("me")
+            {
+                sessionmatches.add(me.clone());
+                return (Some(me.clone()), sessionmatches, None, discussionmatches);
             }
 
             for s in Self::sessions() {
@@ -757,7 +705,7 @@ impl Session {
 
         if do_discussions {
             for d in Self::discussions() {
-                if member && !d.is_member(self) {
+                if member && !me.is_some_and(|me| d.is_member(me)) {
                     continue;
                 }
                 if d.name() == sendlist {
@@ -870,262 +818,6 @@ impl Session {
         } else {
             self.output(&format!("No discussions matched \"{tmp}\".\n"));
         }
-    }
-
-    // Print user's reserved names.
-    pub fn print_reserved_names(&self) {
-        let (Some(user), Some(telnet)) = (self.user(), self.telnet()) else { return };
-        let reserved = user.reserved();
-
-        let mut reserved = reserved.iter();
-        if let Some(name) = reserved.next() {
-            telnet.output(&format!("\nYour default (reserved) name is \"{name}\".\n"));
-            if let Some(name) = reserved.next() {
-                let last = reserved.next_back();
-                let mut other = String::new();
-                other.push_str("\nYou also have \"");
-                other.push_str(name);
-                for name in reserved {
-                    other.push_str("\", \"");
-                    other.push_str(name);
-                }
-                if let Some(name) = last {
-                    other.push_str("\" and \"");
-                    other.push_str(name);
-                }
-                other.push_str("\" reserved.\n");
-                telnet.output(&other);
-            }
-        }
-
-        telnet.output_char(NEWLINE);
-    }
-
-    // Process login prompt response.
-    pub fn handle_login_input(&self, input: &str) {
-        let Some(telnet) = self.telnet() else { return };
-        let mut line = input;
-
-        if match_(&mut line, "/bye", 4) {
-            self.do_bye(line);
-            return;
-        }
-
-        if !line.is_empty() {
-            USER_MANAGER.update_all(); // Update user accounts.
-            self.set_user(USER_MANAGER.get_user(line));
-        } else {
-            telnet.show_prompt("login: ");
-            return;
-        }
-
-        if self.user().is_none_or(|user| user.password().is_some_and(|password| !password.is_empty())) {
-            // Warn if echo can't be turned off.
-            if telnet.echo_option() == 0 {
-                telnet.output("\n\x07Sorry, password probably WILL echo.\n\n");
-            } else if telnet.echo_option() != TELNET_ENABLED {
-                telnet.output("\nWarning: password may echo.\n\n");
-            }
-
-            telnet.set_do_echo(false); // Disable echoing.
-            self.switch_login_state(LoginState::AwaitingPassword, Some("Password: ")); // Password prompt.
-        } else {
-            // No password required. (guest account)
-            self.print_reserved_names();
-            self.switch_login_state(LoginState::AwaitingName, Some("Enter name: ")); // Name prompt.
-        }
-    }
-
-    // Process password prompt response.
-    pub fn handle_password_input(&self, line: &str) {
-        let Some(telnet) = self.telnet() else { return };
-
-        telnet.output_char(NEWLINE); // Send newline.
-        telnet.set_do_echo(true); // Enable echoing.
-
-        USER_MANAGER.update_all(); // Update user accounts.
-
-        // Look up account again, in case it was changed or removed.
-        if let Some(user) = self.user() {
-            self.set_user(USER_MANAGER.get_user(&user.username()));
-        }
-
-        // Check against encrypted password.
-        if !self.user().is_some_and(|user| verify_password(line, &user.password().unwrap_or_default())) {
-            telnet.output("Login incorrect.\n");
-            let attempts = self.increment_attempts();
-            if attempts >= Self::MAX_LOGIN_ATTEMPTS {
-                self.close(true);
-                return;
-            }
-
-            self.switch_login_state(LoginState::AwaitingLogin, Some("login: ")); // Login prompt.
-            self.set_user(None);
-            return;
-        }
-
-        self.print_reserved_names();
-        self.switch_login_state(LoginState::AwaitingName, Some("Enter name: ")); // Name prompt.
-    }
-
-    // Check name availability.
-    pub fn check_name_availability(&self, name: &str, double_check: bool, transferring: bool) -> bool {
-        let (Some(user), Some(telnet)) = (self.user(), self.telnet()) else { return false };
-
-        if name.eq_ignore_ascii_case("me") {
-            self.output("The keyword \"me\" is reserved.  Choose another name.\n");
-            self.switch_login_state(LoginState::AwaitingName, Some("Enter name: ")); // Name prompt.
-            return false;
-        }
-
-        if name.eq_ignore_ascii_case("default") {
-            self.output("The keyword \"default\" is reserved.  Choose another name.\n");
-            self.switch_login_state(LoginState::AwaitingName, Some("Enter name: ")); // Name prompt.
-            return false;
-        }
-
-        if name.eq_ignore_ascii_case("A") {
-            self.output("\"A\" is a reserved discussion name.  Choose another name.\n");
-            self.switch_login_state(LoginState::AwaitingName, Some("Enter name: ")); // Name prompt.
-            return false;
-        }
-
-        if let Some((reserved, u)) = USER_MANAGER.find_reserved(name)
-            && user != u
-        {
-            let now = if double_check { " now" } else { "" };
-            telnet.output(&format!("\"{reserved}\" is{now} a reserved name.  Choose another.\n"));
-            self.switch_login_state(LoginState::AwaitingName, Some("Enter name: ")); // Name prompt.
-            return false;
-        }
-
-        match self.find_sendable(name, false, true, true, true) {
-            (Some(session), _, _, _) => {
-                if session.user().is_some_and(|u| u == user) && user.priv_level() > 0 {
-                    if session.telnet().is_some() {
-                        if transferring {
-                            telnet.output("Transferring active session...\n");
-                            session.transfer(&telnet);
-                            self.set_telnet(None);
-                            self.close(true);
-                        } else {
-                            let now = if double_check { " now" } else { "" };
-                            telnet.output(&format!("You are{now} attached elsewhere under that name.\n"));
-                            self.switch_login_state(LoginState::AwaitingTransferConfirmation, Some("Transfer active session? [no] "));
-                        }
-                    } else {
-                        telnet.output("Attaching to detached session...\n");
-                        session.attach(&telnet);
-                        self.set_telnet(None);
-                        self.close(true);
-                    }
-                } else {
-                    let found_name = session.name_only();
-                    let already = if double_check { "now" } else { "already" };
-                    telnet.output(&format!("The name \"{found_name}\" is {already} in use.  Choose another.\n"));
-                    self.switch_login_state(LoginState::AwaitingName, Some("Enter name: "));
-                }
-
-                false
-            }
-            (_, _, Some(discussion), _) => {
-                let already = if double_check { "now" } else { "already" };
-                let found_name = &discussion.name();
-                self.output(&format!("There is {already} a discussion named \"{found_name}\".  Choose another name.\n"));
-                self.switch_login_state(LoginState::AwaitingName, Some("Enter name: "));
-
-                false
-            }
-            _ => true,
-        }
-    }
-
-    // Process name prompt response.
-    pub fn handle_name_input(&self, line: &str) {
-        let (Some(user), Some(telnet)) = (self.user(), self.telnet()) else { return };
-        let mut line = line;
-
-        trim(&mut line);
-        if line.is_empty() {
-            // blank line
-            let reserved = user.reserved().front().cloned();
-            if let Some(reserved) = reserved {
-                self.set_name(reserved);
-            } else {
-                telnet.show_prompt("Enter name: ");
-                return;
-            }
-        } else {
-            self.set_name(line); // Save user's name.
-        }
-
-        if self.check_name_availability(&self.name_only(), false, false) {
-            self.switch_login_state(LoginState::AwaitingBlurb, Some("Enter blurb: "));
-        }
-    }
-
-    // Process transfer prompt response.
-    pub fn handle_transfer_input(&self, input: &str) {
-        let Some(telnet) = self.telnet() else { return };
-        let mut line = input;
-
-        if !match_(&mut line, "yes", 1) {
-            telnet.output("Session not transferred.\n");
-            self.switch_login_state(LoginState::AwaitingName, Some("Enter name: "));
-            return;
-        }
-
-        if self.check_name_availability(&self.name_only(), true, true) {
-            telnet.output("(That session is now gone.)\n");
-            self.switch_login_state(LoginState::AwaitingBlurb, Some("Enter blurb: "));
-        }
-    }
-
-    // Process blurb prompt response.
-    pub fn handle_blurb_input(&self, input: &str) {
-        let (Some(user), Some(telnet)) = (self.user(), self.telnet()) else { return };
-        let mut line = input.to_string();
-
-        if !self.check_name_availability(&self.name_only(), true, false) {
-            return;
-        }
-        if line.is_empty()
-            && let Some(blurb) = user.blurb()
-            && !blurb.is_empty()
-        {
-            line = blurb.to_string();
-        }
-        self.do_blurb(&line, true);
-
-        telnet.login_sequence_finished();
-
-        self.set_signed_on(true); // Session is signed on.
-        self.set_priv_level(user.priv_level()); // Initialize privilege level from User.
-        // Add session to signed-on list.
-        SESSIONS.push_front(self.clone());
-
-        user.add_session(self.clone()); // Add session to user list.
-
-        // Remove session from initializing list.
-        INITS.remove(self);
-
-        self.notify_entry(); // Notify other users of entry.
-
-        // Print welcome banner and do a /who list and a /howmany.
-        self.output("\n\nWelcome to Phoenix.  Type \"/help\" for a list of commands.\n\n");
-
-        // Make sure discussion A exists, in case it was destroyed.
-        Self::ensure_discussion_a();
-
-        // Automatic commands: (all enqueue output)
-        self.do_join("A");
-        self.do_send("A");
-        self.do_who("");
-        self.do_howmany("");
-
-        telnet.reset_history(); // Reset input history.
-
-        self.switch_login_state(LoginState::LoggedIn, None); // Set normal input routine.
     }
 
     // Process normal input.
@@ -3561,7 +3253,6 @@ const fn assert_send_sync_static<T: Send + Sync + 'static>() {}
 const _: () = {
     assert_send_sync_static::<Sendable>();
     assert_send_sync_static::<AwayState>();
-    assert_send_sync_static::<LoginState>();
     assert_send_sync_static::<Session>();
     assert_send_sync_static::<SessionInner>();
 };

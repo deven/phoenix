@@ -10,8 +10,9 @@
 // The telnet command and option codes keep their original names, to match
 // the character constants they are used with.
 use crate::VERSION;
-use crate::atomic::{AtomicAbortHandleOption, AtomicNameOption, AtomicSessionOption, AtomicText, AtomicUsizeOption};
+use crate::atomic::{AtomicAbortHandleOption, AtomicLoginOption, AtomicNameOption, AtomicSessionOption, AtomicText, AtomicUsizeOption};
 use crate::constants::*;
+use crate::login::Login;
 use crate::name::Name;
 use crate::outbuf::OutputBuffer;
 use crate::output::MessageType;
@@ -192,6 +193,72 @@ impl fmt::Debug for Telnet {
     }
 }
 
+// What a connection is attached to: a login in progress, or a session.  (Input lines go to it, and it is told when its
+// output has been acknowledged.)
+#[derive(Debug, Clone)]
+pub enum Attached {
+    Login(Login),
+    Session(Session),
+}
+
+impl Attached {
+    // queue output byte
+    pub fn output_char(&self, byte: char) {
+        match self {
+            Attached::Login(login) => login.output_char(byte),
+            Attached::Session(session) => session.output_char(byte),
+        }
+    }
+
+    // queue output data
+    pub fn output(&self, buf: &str) {
+        match self {
+            Attached::Login(login) => login.output(buf),
+            Attached::Session(session) => session.output(buf),
+        }
+    }
+
+    // Enqueue output buffer.
+    pub fn enqueue_output(&self) {
+        match self {
+            Attached::Login(login) => login.enqueue_output(),
+            Attached::Session(session) => session.enqueue_output(),
+        }
+    }
+
+    // Output acknowledgement.
+    pub fn acknowledge_output(&self) {
+        match self {
+            Attached::Login(login) => login.acknowledge_output(),
+            Attached::Session(session) => session.acknowledge_output(),
+        }
+    }
+
+    // Output next output block.
+    pub fn output_next(&self, telnet: &Telnet) -> bool {
+        match self {
+            Attached::Login(login) => login.output_next(telnet),
+            Attached::Session(session) => session.output_next(telnet),
+        }
+    }
+
+    // Process an input line.
+    pub fn handle_input(&self, line: &str) {
+        match self {
+            Attached::Login(login) => login.handle_input(line),
+            Attached::Session(session) => session.handle_input(line),
+        }
+    }
+
+    // Detach from specified telnet connection.
+    pub fn detach(&self, telnet: &Telnet, intentional: bool) {
+        match self {
+            Attached::Login(login) => login.detach(telnet, intentional),
+            Attached::Session(session) => session.detach(telnet, intentional),
+        }
+    }
+}
+
 // Connections are compared by identity.
 impl PartialEq for Telnet {
     fn eq(&self, other: &Self) -> bool {
@@ -212,8 +279,8 @@ pub struct TelnetInner {
     pub height: AtomicI32,                      // current screen height
     pub naws_width: AtomicI32,                  // NAWS negotiated screen width
     pub naws_height: AtomicI32,                 // NAWS negotiated screen height
+    pub login: AtomicLoginOption,               // link to login object, until logged in
     pub session: AtomicSessionOption,           // link to session object
-    pub login_timeout: AtomicAbortHandleOption, // login timeout task
     pub data: Mutex<Vec<char>>,                 // input data (allocated block)
     pub free: AtomicUsize,                      // start of free area of allocated block
     pub point: AtomicUsize,                     // current point location
@@ -253,7 +320,6 @@ pub struct TelnetInner {
 }
 
 impl Telnet {
-    pub const LOGIN_TIMEOUT_TIME: Duration = Duration::from_secs(60); // login timeout
     pub const CLOSE_TIMEOUT_TIME: Duration = Duration::from_secs(10); // close timeout
     pub const BUF_SIZE: usize = 32768; // size of input buffer
     pub const INPUT_SIZE: usize = 1024; // default size of input line buffer
@@ -595,8 +661,8 @@ impl Telnet {
         }
 
         // Initialize user input processing function, send login prompt.
-        if let Some(session) = self.session() {
-            session.init_input_function();
+        if let Some(login) = self.login() {
+            login.init_input_function();
         }
     }
 
@@ -689,6 +755,23 @@ impl Telnet {
 
     pub fn set_session(&self, value: Option<Session>) {
         self.0.session.set(value);
+    }
+
+    // Get the login for this connection, while it is still logging in.
+    pub fn login(&self) -> Option<Login> {
+        self.0.login.snapshot()
+    }
+
+    pub fn set_login(&self, value: Option<Login>) {
+        self.0.login.set(value);
+    }
+
+    // Get what this connection is attached to: its login while logging in, and its session after that.
+    pub fn attached(&self) -> Option<Attached> {
+        match self.login() {
+            Some(login) => Some(Attached::Login(login)),
+            None => self.session().map(Attached::Session),
+        }
     }
 
     pub fn width(&self) -> i32 {
@@ -917,8 +1000,8 @@ impl Telnet {
             height: AtomicI32::new(Self::DEFAULT_HEIGHT), // Set default terminal height.
             naws_width: AtomicI32::new(0),                // No NAWS subnegotiation yet.
             naws_height: AtomicI32::new(0),               // No NAWS subnegotiation yet.
+            login: AtomicLoginOption::new(None),
             session: AtomicSessionOption::new(None),
-            login_timeout: AtomicAbortHandleOption::new(None),
             data: Mutex::new(vec![NULL; Self::INPUT_SIZE]), // Allocate input line buffer.
             free: AtomicUsize::new(0),                      // Mark input line as empty.
             point: AtomicUsize::new(0),
@@ -959,11 +1042,12 @@ impl Telnet {
 
         telnet.log_caller(); // Log calling host and port.
 
-        telnet.0.session.set(Some(Session::new(server, &telnet))); // Create a new Session for this connection.
+        let login = Login::new(server, &telnet); // Create a new Login for this connection.
+        telnet.0.login.set(Some(login.clone()));
 
         telnet.read_select(); // Select new connection for reading.
 
-        telnet.reset_login_timeout(); // Reset login timeout.
+        login.reset_login_timeout(); // Reset login timeout.
 
         // Initiate TELNET protocol option negotiations.
         telnet.init_telnet_options();
@@ -1004,8 +1088,8 @@ impl Telnet {
 
     // Print and set new prompt.
     pub fn show_prompt(&self, p: &str) {
-        if let Some(session) = self.session() {
-            session.enqueue_output();
+        if let Some(attached) = self.attached() {
+            attached.enqueue_output();
         }
         self.set_prompt(p);
         if !self.undrawn() {
@@ -1112,19 +1196,20 @@ impl Telnet {
             if self.acknowledge() {
                 self.timing_mark(); // Send final acknowledgement.
             } else {
-                while let Some(session) = self.session() {
-                    if !session.output_next(self) {
+                while let Some(attached) = self.attached() {
+                    if !attached.output_next(self) {
                         break;
                     }
-                    session.acknowledge_output();
+                    attached.acknowledge_output();
                 }
             }
             self.write_select();
 
-            // Detach associated session.
-            if let Some(session) = self.session() {
-                session.detach(self, self.closing());
+            // Detach associated login or session.
+            if let Some(attached) = self.attached() {
+                attached.detach(self, self.closing());
             }
+            self.set_login(None);
             let session = self.session();
             self.set_session(None);
             drop(session);
@@ -1136,18 +1221,16 @@ impl Telnet {
 
     // Connection is closed.
     pub fn closed(&self) {
-        // Cancel login and close timeouts, if any.
-        if let Some(handle) = self.0.login_timeout.swap(None) {
-            handle.abort();
-        }
+        // Cancel close timeout, if any.  (The login timeout is cancelled when the login is closed.)
         if let Some(handle) = self.0.close_timeout.swap(None) {
             handle.abort();
         }
 
-        // Detach associated session.
-        if let Some(session) = self.session() {
-            session.detach(self, self.closing());
+        // Detach associated login or session.
+        if let Some(attached) = self.attached() {
+            attached.detach(self, self.closing());
         }
+        self.set_login(None);
         let session = self.session();
         self.set_session(None);
         drop(session);
@@ -1167,44 +1250,6 @@ impl Telnet {
         self.output_buffer().reset(); // Destroy data output buffer.
         COUNT.fetch_sub(1); // Decrement connection count.
         self.0.fd.store(-1, Ordering::Relaxed); // Connection is closed.
-    }
-
-    // Reset login timeout.
-    pub fn reset_login_timeout(&self) {
-        // Cancel the existing login timeout, if any.
-        let login_timeout = self.0.login_timeout.swap(None);
-        if let Some(login_timeout) = login_timeout {
-            login_timeout.abort();
-        }
-
-        // The telnet reference is weak, since the connection refers to its login timeout task; if the connection is
-        // gone, there is nothing to do.
-        let telnet = Arc::downgrade(&self.0);
-        let server = self.server();
-        let handle = tokio::spawn(async move {
-            sleep(Self::LOGIN_TIMEOUT_TIME).await;
-
-            let _server = SERVER.lock();
-            let id = tokio::task::id();
-            if let Some(telnet) = telnet.upgrade().map(Telnet)
-                && telnet.0.login_timeout.borrow().as_ref().is_some_and(|handle| handle.id() == id)
-            {
-                telnet.output("\nLogin timed out!\n");
-                telnet.close(true);
-            }
-            server.notify();
-        });
-
-        self.0.login_timeout.set(Some(handle.abort_handle()));
-    }
-
-    // Login sequence is finished.
-    pub fn login_sequence_finished(&self) {
-        self.set_close_on_eof(false);
-        let login_timeout = self.0.login_timeout.swap(None);
-        if let Some(login_timeout) = login_timeout {
-            login_timeout.abort();
-        }
     }
 
     // Erase input line from screen.
@@ -1494,10 +1539,12 @@ impl Telnet {
 
     // Accept input line.
     pub fn accept_input(&self) {
-        let Some(session) = self.session() else { return };
+        let Some(attached) = self.attached() else { return };
 
-        if self.0.login_timeout.is_some() {
-            self.reset_login_timeout();
+        if let Some(login) = self.login()
+            && login.has_login_timeout()
+        {
+            login.reset_login_timeout();
         }
 
         let free = self.free();
@@ -1544,15 +1591,15 @@ impl Telnet {
 
         // Flush any pending output to connection.
         if !self.acknowledge() {
-            while session.output_next(self) {
-                session.acknowledge_output();
+            while attached.output_next(self) {
+                attached.acknowledge_output();
             }
         }
 
         if self.undrawn() {
             // Line undrawn, queue as text output.
-            session.output(&line);
-            session.output_char(NEWLINE);
+            attached.output(&line);
+            attached.output_char(NEWLINE);
         } else {
             // Jump to end of line and echo newline.
             if !self.at_end() {
@@ -1566,7 +1613,7 @@ impl Telnet {
         self.set_mark(None); // Wipe mark.
         self.set_prompt(Text::default()); // Wipe prompt.
 
-        session.handle_input(&line); // Call state-specific input line processor.
+        attached.handle_input(&line); // Call state-specific input line processor.
 
         let mut data = self.data();
         if data.len() > Self::INPUT_SIZE {
@@ -2022,9 +2069,9 @@ impl Telnet {
                         TELNET_TIMING_MARK => {
                             self.decrement_outstanding();
                             if self.acknowledge()
-                                && let Some(session) = self.session()
+                                && let Some(attached) = self.attached()
                             {
-                                session.acknowledge_output();
+                                attached.acknowledge_output();
                             }
                             if self.outstanding() == 0 {
                                 self.set_acknowledge(true);
@@ -2585,10 +2632,10 @@ impl Telnet {
             // is queued.
 
             if !self.acknowledge()
-                && let Some(session) = self.session()
+                && let Some(attached) = self.attached()
             {
-                session.acknowledge_output();
-                session.output_next(self);
+                attached.acknowledge_output();
+                attached.output_next(self);
             }
         }
 
@@ -2708,6 +2755,7 @@ const _: () = {
     assert_send_sync_static::<TelnetState>();
     assert_send_sync_static::<TelnetSubnegotiationState>();
     assert_send_sync_static::<Select>();
+    assert_send_sync_static::<Attached>();
     assert_send_sync_static::<Telnet>();
     assert_send_sync_static::<TelnetInner>();
 };
