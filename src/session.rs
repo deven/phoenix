@@ -656,7 +656,7 @@ impl Session {
         if let Some(prompt) = prompt
             && let Some(telnet) = self.telnet()
         {
-            telnet.prompt(prompt);
+            telnet.show_prompt(prompt);
         }
 
         // Process any pending lines.
@@ -973,7 +973,7 @@ impl Session {
             USER_MANAGER.update_all(); // Update user accounts.
             self.set_user(USER_MANAGER.get_user(line));
         } else {
-            telnet.prompt("login: ");
+            telnet.show_prompt("login: ");
             return;
         }
 
@@ -1110,7 +1110,7 @@ impl Session {
             if let Some(reserved) = reserved {
                 self.set_name(reserved);
             } else {
-                telnet.prompt("Enter name: ");
+                telnet.show_prompt("Enter name: ");
                 return;
             }
         } else {
@@ -1663,7 +1663,7 @@ impl Session {
                 self.output("Usage: /set height=<number of rows>\n");
                 return;
             }
-            let height = telnet.set_height(atoi(args));
+            let height = telnet.set_new_height(atoi(args));
             self.output(&format!("Terminal height is now set to {height}.\n"));
         } else if match_(&mut var, "idle", 0) {
             self.set_idle(args);
@@ -1686,7 +1686,7 @@ impl Session {
                 self.output("Usage: /set width=<number of columns>\n");
                 return;
             }
-            let width = telnet.set_width(atoi(args));
+            let width = telnet.set_new_width(atoi(args));
             self.output(&format!("Terminal width is now set to {width}.\n"));
         } else {
             self.output(&format!("Unknown system variable: \"{var}\"\n"));
@@ -1718,7 +1718,7 @@ impl Session {
                     self.output("Remote echoing is currently disabled.\n");
                 }
             } else if match_(&mut var, "height", 0) {
-                let height = telnet.set_height(-1);
+                let height = telnet.set_new_height(-1);
                 self.output(&format!("Terminal height is currently set to {height}.\n"));
             } else if match_(&mut var, "idle", 0) {
                 let now = Timestamp::now();
@@ -1762,7 +1762,7 @@ impl Session {
             } else if match_(&mut var, "version", 0) {
                 self.output(&format!("Phoenix server version: {VERSION}\n"));
             } else if match_(&mut var, "width", 0) {
-                let width = telnet.set_width(-1);
+                let width = telnet.set_new_width(-1);
                 self.output(&format!("Terminal width is currently set to {width}.\n"));
             } else {
                 self.output(&format!("Unknown system variable: \"{var}\"\n"));
