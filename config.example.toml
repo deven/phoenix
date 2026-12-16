@@ -1,0 +1,20 @@
+# Example configuration file for the Phoenix server, with the default of every setting.
+#
+# Copy it to "config.toml" in the library directory, and change what you need to.  Options on the command line and
+# environment variables have priority over this file; "phoenixd --help" lists them.
+
+# Library directory, which the server runs in, with the password file and the logs.  A relative path is relative to this
+# file.
+#lib_dir = "/usr/local/lib/phoenix"
+
+# Run in the foreground?
+debug = false
+
+# What to log: "error", "warn", "info", "debug" or "trace", also for single modules, e.g. "info,phoenix_cmc::session=debug".
+log = "info"
+
+[telnet]
+# TCP port to listen on.  Ports below 1024, like the standard port 23, are normally reserved for root.  Don't run the server
+# as root for that; allow the program to use them instead (on Linux):
+#     setcap cap_net_bind_service=+ep /usr/local/sbin/phoenixd
+port = 9999

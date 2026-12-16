@@ -14,17 +14,16 @@
 //! standard library, and the select()-based event loop is replaced by Tokio tasks.  That includes the queue of timed
 //! events (Event and EventQueue): a timed event is a task which sleeps until it is due.
 //!
-//! The server is configured when it is built, like the C++ server:
+//! The server is configured with options on the command line, environment variables, and a file, `config.toml` in the
+//! library directory (see `config.example.toml`).  `phoenixd --help` lists them.  Some defaults can be set when it is built,
+//! like those of the C++ server:
 //!
 //! * `PHOENIX_PORT` - default TCP port to listen on (default 9999)
-//! * `PHOENIX_LIBDIR` - directory the server runs in, which contains the
-//!   "passwd" file and the logs (default "/usr/local/lib/phoenix")
-//! * `PHOENIX_SERVER_PATH` - path of the installed server executable, used
-//!   to restart the server (default "/usr/local/sbin/phoenixd")
+//! * `PHOENIX_LIBDIR` - default library directory, which the server runs in, and which contains the "passwd" file and the
+//!   logs (default "/usr/local/lib/phoenix")
+//! * `PHOENIX_SERVER_PATH` - path of the installed server executable, used to restart the server (default
+//!   "/usr/local/sbin/phoenixd")
 //! * the "guest-access" feature enables the guest account (on by default)
-//!
-//! The log has everything from level "info" up, unless the environment variable `PHOENIX_LOG` says otherwise when the server
-//! starts: e.g. "debug" for everything from level "debug" up, or "info,phoenix_cmc::session=debug" for one module.
 
 #![deny(rust_2018_idioms, nonstandard_style, unused_must_use, clippy::all)]
 // The handle types refer to each other (a connection to its editor and its session, a session to its user and its
@@ -35,6 +34,7 @@
 #[macro_use]
 pub mod atomic;
 pub mod block;
+pub mod config;
 pub mod connection;
 pub mod constants;
 pub mod discussion;
@@ -59,6 +59,7 @@ pub mod text;
 pub mod timestamp;
 pub mod user;
 
+pub use config::Config;
 pub use error::PhoenixError;
 pub use phoenix::{main, run};
 

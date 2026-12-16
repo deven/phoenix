@@ -8,30 +8,32 @@
 //
 
 use crate::VERSION;
+use crate::config::{Config, Options};
 use crate::error::PhoenixError;
 use crate::format_text;
 use crate::logging::{close_log, open_log, report};
 use crate::server::{Server, is_port_busy};
 use crate::session::Session;
 use crate::string::{isspace, scan_int, strerror};
+use clap::Parser;
 use nix::sys::wait::{WaitStatus, wait};
 use nix::unistd::{ForkResult, dup2_stderr, dup2_stdin, dup2_stdout, fork, getpid, setsid};
 use std::error::Error;
 use std::fmt;
 use std::fs::{self, DirBuilder, File, OpenOptions, TryLockError};
-use std::io::{self, ErrorKind, Write};
+use std::io::{self, ErrorKind};
 use std::os::unix::fs::DirBuilderExt;
+use std::path::PathBuf;
 use std::process::exit;
 use tracing::info;
-use tracing_subscriber::filter::ParseError;
 
-// TCP port number to listen on.  (TELNET protocol default is 23.)
-pub const PORT: i32 = match option_env!("PHOENIX_PORT") {
+// Default TCP port number to listen on.  (TELNET protocol default is 23.)
+pub const PORT: u16 = match option_env!("PHOENIX_PORT") {
     Some(port) => parse_port(port),
     None => 9999,
 };
 
-// Directory the server runs in.
+// Default directory the server runs in.
 pub const LIBDIR: &str = match option_env!("PHOENIX_LIBDIR") {
     Some(libdir) => libdir,
     None => "/usr/local/lib/phoenix",
@@ -44,13 +46,13 @@ pub const SERVER_PATH: &str = match option_env!("PHOENIX_SERVER_PATH") {
 };
 
 // Parse the port number configured at build time.
-const fn parse_port(port: &str) -> i32 {
+const fn parse_port(port: &str) -> u16 {
     let port = port.as_bytes();
     let mut value = 0;
     let mut i = 0;
     while i < port.len() {
         assert!(port[i].is_ascii_digit(), "PHOENIX_PORT must be a number");
-        value = value * 10 + (port[i] - b'0') as i32;
+        value = value * 10 + (port[i] - b'0') as u16;
         i += 1;
     }
     value
@@ -59,14 +61,13 @@ const fn parse_port(port: &str) -> i32 {
 // Error which keeps the server from starting.
 #[derive(Debug)]
 pub enum StartupError {
-    OpenLog(String, io::Error),    // the log file can't be opened
-    LinkLog(String, io::Error),    // the link to the log file can't be made
-    CreateDirectory(io::Error),    // LIBDIR can't be created
-    ChangeDirectory(io::Error),    // LIBDIR can't be entered
-    LogFilter(String, ParseError), // what to log isn't valid
-    Lock(String, io::Error),       // the lock file can't be opened or locked
-    Fork(io::Error),               // no process to run in the background
-    Runtime(io::Error),            // Tokio can't start
+    OpenLog(String, io::Error),          // the log file can't be opened
+    LinkLog(String, io::Error),          // the link to the log file can't be made
+    CreateDirectory(PathBuf, io::Error), // the library directory can't be created
+    ChangeDirectory(PathBuf, io::Error), // the library directory can't be entered
+    Lock(String, io::Error),             // the lock file can't be opened or locked
+    Fork(io::Error),                     // no process to run in the background
+    Runtime(io::Error),                  // Tokio can't start
 }
 
 impl Error for StartupError {
@@ -74,12 +75,11 @@ impl Error for StartupError {
         match self {
             Self::OpenLog(_, err)
             | Self::LinkLog(_, err)
-            | Self::CreateDirectory(err)
-            | Self::ChangeDirectory(err)
+            | Self::CreateDirectory(_, err)
+            | Self::ChangeDirectory(_, err)
             | Self::Lock(_, err)
             | Self::Fork(err)
             | Self::Runtime(err) => Some(err),
-            Self::LogFilter(_, err) => Some(err),
         }
     }
 }
@@ -87,11 +87,10 @@ impl Error for StartupError {
 impl fmt::Display for StartupError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let (what, err) = match self {
-            Self::LogFilter(filter, err) => return write!(f, "PHOENIX_LOG=\"{filter}\": {err}"),
             Self::OpenLog(filename, err) => (format!("OpenLog(): {filename}"), err),
             Self::LinkLog(filename, err) => (format!("OpenLog(): log -> {filename}"), err),
-            Self::CreateDirectory(err) => (format!("mkdir(\"{LIBDIR}\", 0700)"), err),
-            Self::ChangeDirectory(err) => (format!("chdir(\"{LIBDIR}\")"), err),
+            Self::CreateDirectory(path, err) => (format!("mkdir(\"{}\", 0700)", path.display()), err),
+            Self::ChangeDirectory(path, err) => (format!("chdir(\"{}\")", path.display()), err),
             Self::Lock(filename, err) => (format!("lock(\"{filename}\")"), err),
             Self::Fork(err) => (String::from("main(): fork()"), err),
             Self::Runtime(err) => (String::from("main(): tokio runtime"), err),
@@ -230,78 +229,30 @@ pub fn run(server: &Server) -> Result<(), PhoenixError> {
     Ok(result?)
 }
 
-// Print usage message.
-fn usage(mut out: impl Write, program: &str) {
-    let _ = writeln!(out, "Usage: {program} [--cron] [--debug] [--port {PORT}]");
-}
-
 // main program
 pub fn main() {
-    let argv: Vec<String> = std::env::args_os().map(|arg| arg.to_string_lossy().into_owned()).collect();
-    let program = argv.first().map(String::as_str).unwrap_or("phoenixd");
-    let mut port = 0; // TCP port to use
-    let mut opts = true; // option parsing flag
-    let mut cron = false; // --cron option
-    let mut debug = false; // --debug option
-
-    // Check for command-line options.
-    let mut arg = 1; // current argument
-    while arg < argv.len() {
-        if opts && argv[arg] == "--" {
-            opts = false;
-        } else if opts && argv[arg] == "--help" {
-            usage(io::stdout(), program);
-            exit(0);
-        } else if opts && argv[arg] == "--version" {
-            println!("Phoenix {VERSION} (Rust version)");
-            exit(0);
-        } else if opts && argv[arg] == "--cron" {
-            cron = true;
-        } else if opts && argv[arg] == "--debug" {
-            debug = true;
-        } else if opts && argv[arg] == "--port" {
-            arg += 1;
-            if arg < argv.len() {
-                let value = &argv[arg];
-                match value.trim_start_matches(isspace).parse::<i64>() {
-                    Ok(num) if (1..=65535).contains(&num) => port = num as i32,
-                    _ => {
-                        eprintln!("{program}: invalid port number \"{value}\"");
-                        exit(1);
-                    }
-                }
-            } else {
-                usage(io::stderr(), program);
-                exit(1);
-            }
-        } else {
-            usage(io::stderr(), program);
-            exit(1);
-        }
-        arg += 1;
-    }
-
-    // Use configured default port if not specified.
-    if port == 0 {
-        port = PORT;
-    }
-
-    if let Err(e) = start(port, debug, cron) {
+    let options = Options::parse();
+    let cron = options.cron;
+    if let Err(e) = Config::load(options).map_err(PhoenixError::from).and_then(|config| start(config, cron)) {
         error(&e);
     }
 }
 
 // Start the server, in the background unless debugging, and run it.  If started by cron, do nothing if there is a server
 // running already.
-pub fn start(port: i32, debug: bool, cron: bool) -> Result<(), PhoenixError> {
-    // Change to LIBDIR (create if necessary).
-    if let Err(e) = std::env::set_current_dir(LIBDIR) {
+pub fn start(config: Config, cron: bool) -> Result<(), PhoenixError> {
+    let port = config.telnet_port;
+    let debug = config.debug;
+
+    // Change to library directory (create if necessary).
+    let lib_dir = &config.lib_dir;
+    if let Err(e) = std::env::set_current_dir(lib_dir) {
         if e.kind() == ErrorKind::NotFound
-            && let Err(e) = DirBuilder::new().mode(0o700).create(LIBDIR)
+            && let Err(e) = DirBuilder::new().mode(0o700).create(lib_dir)
         {
-            return Err(StartupError::CreateDirectory(e).into());
+            return Err(StartupError::CreateDirectory(lib_dir.clone(), e).into());
         }
-        std::env::set_current_dir(LIBDIR).map_err(StartupError::ChangeDirectory)?;
+        std::env::set_current_dir(lib_dir).map_err(|e| StartupError::ChangeDirectory(lib_dir.clone(), e))?;
     }
 
     // Only one server can run on a port.  Binding to the port isn't enough to make sure of that, since there are cases where
@@ -316,13 +267,13 @@ pub fn start(port: i32, debug: bool, cron: bool) -> Result<(), PhoenixError> {
 
     // Create logs subdirectory (ignore errors since it may exist), open log.
     let _ = DirBuilder::new().mode(0o700).create("logs"); // ignore errors
-    open_log()?;
+    open_log(config.log_filter()?)?;
 
     // Create discussion A, so that it exists before anyone signs on.
     Session::ensure_discussion_a();
 
     // Open listening port.
-    let server = Server::new(port, debug)?;
+    let server = Server::new(config)?;
 
     // Fork subprocess and exit parent.
     if debug {

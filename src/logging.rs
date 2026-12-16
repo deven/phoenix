@@ -21,25 +21,17 @@ use std::os::unix::fs::symlink;
 use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Id, Record};
 use tracing::{Event, Level, Subscriber};
-use tracing_subscriber::filter::{LevelFilter, Targets};
+use tracing_subscriber::filter::Targets;
 use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
 use tracing_subscriber::registry::{LookupSpan, Scope};
-
-// Environment variable which says what to log, if it isn't everything from level "info" up, e.g. "debug", or
-// "info,phoenix_cmc::session=debug" for the debugging information of one module.
-const LOG_VARIABLE: &str = "PHOENIX_LOG";
 
 static LOGFILE: Mutex<Option<File>> = Mutex::new(None); // log file
 
 // XXX Should logfile use non-blocking code instead?
 
-// Open log file.
-pub fn open_log() -> Result<(), StartupError> {
-    let filter = match std::env::var(LOG_VARIABLE) {
-        Ok(filter) => filter.parse().map_err(|e| StartupError::LogFilter(filter, e))?,
-        Err(_) => Targets::new().with_default(LevelFilter::INFO),
-    };
-
+// Open log file, for the events which a filter lets through, e.g. "info" for everything from level "info" up, or
+// "info,phoenix_cmc::session=debug" for the debugging information of one module as well.
+pub fn open_log(filter: Targets) -> Result<(), StartupError> {
     let t = Timestamp::now();
     let filename = t.localtime().format("logs/phoenix-%Y%m%d-%H%M%S.log").to_string();
     match OpenOptions::new().append(true).create(true).open(&filename) {

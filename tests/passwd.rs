@@ -25,7 +25,7 @@ async fn unreadable_password_file() {
     let dir = std::env::temp_dir().join(format!("phoenix-passwd-test-{}", std::process::id()));
     fs::create_dir_all(dir.join("logs")).unwrap();
     std::env::set_current_dir(&dir).unwrap();
-    open_log().unwrap();
+    open_log("info".parse().unwrap()).unwrap();
 
     let manager = UserManager::new();
     manager.spawn();

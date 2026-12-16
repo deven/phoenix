@@ -10,6 +10,7 @@
 // (Proving that the server can be run on another thread takes the compiler deeper than its default limit.)
 #![recursion_limit = "256"]
 
+use phoenix_cmc::Config;
 use phoenix_cmc::server::Server;
 use phoenix_cmc::string::{from_latin1, latin1};
 use std::collections::HashMap;
@@ -480,7 +481,7 @@ fn mask(data: &str) -> String {
 fn transcript() {
     // Find an unused port and start the server on it.
     let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap().local_addr().unwrap().port();
-    let server = Server::new(i32::from(port), true).unwrap();
+    let server = Server::new(Config { telnet_port: port, debug: true, ..Config::default() }).unwrap();
     thread::spawn(move || phoenix_cmc::run(&server));
 
     // Run the scripted session.

@@ -1,0 +1,316 @@
+// -*- Rust -*-
+//
+// Configuration, from the command line, the environment and a file.
+//
+// A setting on the command line has priority over the same setting in the environment, which has priority over the file,
+// which has priority over the default.  Options has each of them once, for all three places: "clap" reads the first two, and
+// "serde" reads the file.  Config has the result.
+//
+// Copyright 1992-2026 Deven T. Corzine <deven@ties.org>
+//
+// SPDX-License-Identifier: MIT
+//
+
+use crate::phoenix::{LIBDIR, PORT};
+use crate::string::strerror;
+use clap::builder::BoolishValueParser;
+use clap::{Args, Parser};
+use serde::Deserialize;
+use std::error::Error;
+use std::ffi::OsString;
+use std::fmt;
+use std::fs;
+use std::io::{self, ErrorKind};
+use std::path::{Path, PathBuf, absolute};
+use tracing_subscriber::filter::{LevelFilter, ParseError, Targets};
+
+// Name of the configuration file in the library directory, which is read if there is one.
+const CONFIG_FILE: &str = "config.toml";
+
+// Configuration of the server.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Config {
+    pub config_file: Option<PathBuf>, // configuration file, if it isn't the usual one
+    pub lib_dir: PathBuf,             // directory the server runs in
+    pub debug: bool,                  // run in the foreground?
+    pub log: String,                  // what to log
+    pub telnet_port: u16,             // TCP port to listen on for TELNET
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Config { config_file: None, lib_dir: PathBuf::from(LIBDIR), debug: false, log: String::from("info"), telnet_port: PORT }
+    }
+}
+
+// Conferencing system server.
+#[derive(Debug, Default, Deserialize, Parser)]
+#[command(name = "Phoenix", version = concat!(env!("CARGO_PKG_VERSION"), " (Rust version)"), about, args_override_self = true)]
+#[serde(default, deny_unknown_fields)]
+pub struct Options {
+    /// Do nothing if a server is running already (to start it from cron)
+    #[arg(long)]
+    #[serde(skip)]
+    pub cron: bool,
+
+    /// Configuration file [default: config.toml in the library directory, if there is one]
+    #[arg(long, value_name = "FILE", env = "PHOENIX_CONFIG_FILE")]
+    #[serde(skip)]
+    pub config_file: Option<PathBuf>,
+
+    // Library directory.
+    #[arg(long, value_name = "DIR", env = "PHOENIX_LIB_DIR", help = format!("Library directory, with the password file and the logs [default: {LIBDIR}]"))]
+    pub lib_dir: Option<PathBuf>,
+
+    /// Run in the foreground
+    #[arg(long, value_name = "BOOL", env = "PHOENIX_DEBUG", num_args = 0..=1, require_equals = true, default_missing_value = "true", value_parser = BoolishValueParser::new())]
+    pub debug: Option<bool>,
+
+    /// What to log: "error", "warn", "info", "debug" or "trace", also for single modules, e.g.
+    /// "info,phoenix_cmc::session=debug" [default: info]
+    #[arg(long, value_name = "LEVEL", env = "PHOENIX_LOG")]
+    pub log: Option<String>,
+
+    #[command(flatten)]
+    pub telnet: TelnetOptions,
+}
+
+#[derive(Args, Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TelnetOptions {
+    // TCP port to listen on for TELNET.
+    #[arg(long = "telnet-port", value_name = "PORT", env = "PHOENIX_TELNET_PORT", help = format!("TCP port to listen on for TELNET [default: {PORT}]"))]
+    pub port: Option<u16>,
+}
+
+// Error in the configuration.
+#[derive(Debug)]
+pub enum ConfigError {
+    Read(PathBuf, io::Error),        // the file can't be read
+    Parse(PathBuf, toml::de::Error), // the file isn't valid
+    Value(&'static str, String),     // a setting has a value which can't be used, for this reason
+}
+
+impl Error for ConfigError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Read(_, err) => Some(err),
+            Self::Parse(_, err) => Some(err),
+            Self::Value(..) => None,
+        }
+    }
+}
+
+impl fmt::Display for ConfigError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Read(path, err) => write!(f, "{}: {}", path.display(), strerror(err)),
+            Self::Parse(path, err) => write!(f, "{}: {}", path.display(), err.to_string().trim_end()),
+            Self::Value(name, reason) => write!(f, "{name}: {reason}"),
+        }
+    }
+}
+
+impl Config {
+    // Get the configuration from the options given on the command line and in the environment, and from the file.
+    pub fn load(options: Options) -> Result<Self, ConfigError> {
+        let defaults = Self::default();
+
+        // A configuration file which is asked for has to exist.  The usual one doesn't.
+        let config_file = options.config_file.as_deref().map(absolute_path).transpose()?;
+        let file = match &config_file {
+            Some(path) => Options::read(path)?,
+            None => {
+                let path = options.lib_dir.as_ref().unwrap_or(&defaults.lib_dir).join(CONFIG_FILE);
+                match Options::read(&path) {
+                    Err(ConfigError::Read(_, e)) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => Options::default(),
+                    result => result?,
+                }
+            }
+        };
+
+        // (The server changes its current directory, and starts itself again, so paths have to be absolute.)
+        let config = Config {
+            config_file,
+            lib_dir: absolute_path(&options.lib_dir.or(file.lib_dir).unwrap_or(defaults.lib_dir))?,
+            debug: options.debug.or(file.debug).unwrap_or(defaults.debug),
+            log: options.log.or(file.log).unwrap_or(defaults.log),
+            telnet_port: options.telnet.port.or(file.telnet.port).unwrap_or(defaults.telnet_port),
+        };
+        config.check()?;
+        Ok(config)
+    }
+
+    // Check the values which their types allow, but which can't be used.
+    fn check(&self) -> Result<(), ConfigError> {
+        if self.telnet_port == 0 {
+            return Err(ConfigError::Value("telnet port", String::from("must be from 1 to 65535")));
+        }
+        self.log_filter()?;
+        Ok(())
+    }
+
+    // Get the filter for what to log.
+    pub fn log_filter(&self) -> Result<Targets, ConfigError> {
+        // (A single word which isn't a level would be taken for the name of a module, so a misspelled level would turn off
+        // everything.  Nothing at all would stand for "error".)
+        for part in self.log.split(',').filter(|part| !part.contains('=')) {
+            if part.is_empty() || part.parse::<LevelFilter>().is_err() {
+                return Err(ConfigError::Value("log", format!("\"{part}\" isn't a level")));
+            }
+        }
+        self.log.parse().map_err(|e: ParseError| ConfigError::Value("log", e.to_string()))
+    }
+
+    // Get the arguments to start the server again with the same options as this one, given its own arguments.  The file and
+    // the environment are looked at again.
+    pub fn restart_args(&self, args: impl IntoIterator<Item = OsString>) -> Vec<OsString> {
+        // (The server to be started replaces this one, so "--cron" would be wrong.  Later options replace earlier ones.)
+        let mut args: Vec<OsString> = args.into_iter().filter(|arg| arg != "--cron").collect();
+        let mut paths: Vec<OsString> = vec!["--lib-dir".into(), self.lib_dir.clone().into()];
+        if let Some(config_file) = &self.config_file {
+            paths.extend(["--config-file".into(), config_file.clone().into()]);
+        }
+        if !args.ends_with(&paths) {
+            args.extend(paths); // (They are there already if the server was restarted before.)
+        }
+        args
+    }
+}
+
+impl Options {
+    // Read a configuration file.  (Paths in it are relative to the directory it is in.)
+    fn read(path: &Path) -> Result<Self, ConfigError> {
+        let text = fs::read_to_string(path).map_err(|e| ConfigError::Read(path.to_path_buf(), e))?;
+        let mut options: Options = toml::from_str(&text).map_err(|e| ConfigError::Parse(path.to_path_buf(), e))?;
+        if let (Some(lib_dir), Some(dir)) = (&mut options.lib_dir, path.parent()) {
+            *lib_dir = dir.join(&lib_dir);
+        }
+        Ok(options)
+    }
+}
+
+// Make a path absolute.
+fn absolute_path(path: &Path) -> Result<PathBuf, ConfigError> {
+    absolute(path).map_err(|e| ConfigError::Read(path.to_path_buf(), e))
+}
+
+const fn assert_send_sync_static<T: Send + Sync + 'static>() {}
+const _: () = {
+    assert_send_sync_static::<Config>();
+    assert_send_sync_static::<ConfigError>();
+    assert_send_sync_static::<Options>();
+    assert_send_sync_static::<TelnetOptions>();
+};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    // Make a directory with a configuration file in it.
+    fn directory(name: &str, config: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("phoenix-config-test-{}-{name}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(CONFIG_FILE), config).unwrap();
+        dir
+    }
+
+    // Load the configuration for a command line.
+    fn load(args: &[&str]) -> Result<Config, ConfigError> {
+        Config::load(Options::try_parse_from([&["phoenixd"], args].concat()).unwrap())
+    }
+
+    #[test]
+    fn test_options() {
+        Options::command().debug_assert();
+        for args in [&["--telnet-port"][..], &["--telnet-port", "x"], &["--telnet-port", "65536"], &["--debug=maybe"], &["--nosuch"], &["extra"]] {
+            assert!(Options::try_parse_from([&["phoenixd"], args].concat()).is_err(), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn test_example_file() {
+        // The example file has all settings, with their defaults.
+        let example = include_str!("../config.example.toml");
+        let dir = directory("example", example);
+        let config = load(&["--lib-dir", dir.to_str().unwrap()]).unwrap();
+        assert_eq!(config, Config { lib_dir: dir.clone(), ..Config::default() });
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn test_priority() {
+        let dir = directory("priority", "debug = true\nlog = \"warn\"\n[telnet]\nport = 1234\n");
+        let lib_dir = dir.to_str().unwrap();
+
+        // The file has priority over the defaults, and the command line over the file.
+        let config = load(&["--lib-dir", lib_dir]).unwrap();
+        assert_eq!((config.debug, config.log.as_str(), config.telnet_port), (true, "warn", 1234));
+        let config = load(&["--lib-dir", lib_dir, "--telnet-port", "2345", "--debug=false", "--log", "debug"]).unwrap();
+        assert_eq!((config.debug, config.log.as_str(), config.telnet_port), (false, "debug", 2345));
+
+        // A file which is asked for replaces the usual one.  The library directory in it is relative to the file.
+        let other = dir.join("other.toml");
+        fs::write(&other, "lib_dir = \"lib\"\n").unwrap();
+        let config = load(&["--config-file", other.to_str().unwrap()]).unwrap();
+        assert_eq!(config, Config { config_file: Some(other), lib_dir: dir.join("lib"), ..Config::default() });
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn test_errors() {
+        let dir = directory("errors", "");
+        let file = dir.join(CONFIG_FILE);
+        let lib_dir = dir.to_str().unwrap();
+        for (text, expected) in [
+            ("debugg = true\n", "unknown field `debugg`"),
+            ("cron = true\n", "unknown field `cron`"),
+            ("[telnet]\nprot = 23\n", "unknown field `prot`"),
+            ("[telnet]\nport = 70000\n", "invalid value: integer `70000`"),
+            ("debug = \"maybe\"\n", "invalid type: string \"maybe\""),
+            ("debug\n", "TOML parse error at line 1"),
+        ] {
+            fs::write(&file, text).unwrap();
+            let error = load(&["--lib-dir", lib_dir]).unwrap_err().to_string();
+            assert!(error.starts_with(file.to_str().unwrap()) && error.contains(expected), "{text:?}: {error}");
+        }
+        fs::write(&file, "[telnet]\nport = 0\n").unwrap();
+        assert_eq!(load(&["--lib-dir", lib_dir]).unwrap_err().to_string(), "telnet port: must be from 1 to 65535");
+        fs::write(&file, "").unwrap();
+        for (log, expected) in [
+            ("loud", Some("log: \"loud\" isn't a level")),
+            ("", Some("log: \"\" isn't a level")),
+            ("info,phoenix_cmc::session", Some("log: \"phoenix_cmc::session\" isn't a level")),
+            ("phoenix_cmc=loud", Some("log: error parsing level filter")),
+            ("info,phoenix_cmc::session=debug", None),
+            ("off", None),
+        ] {
+            let error = load(&["--lib-dir", lib_dir, "--log", log]).err().map(|e| e.to_string());
+            assert!(
+                error.as_deref().zip(expected).is_some_and(|(error, expected)| error.starts_with(expected)) || error.is_none() && expected.is_none(),
+                "{log:?}: {error:?}"
+            );
+        }
+
+        // The usual file doesn't have to exist, but one which is asked for does.
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(load(&["--lib-dir", lib_dir]).is_ok());
+        let error = load(&["--config-file", file.to_str().unwrap()]).unwrap_err().to_string();
+        assert_eq!(error, format!("{}: No such file or directory", file.display()));
+    }
+
+    #[test]
+    fn test_restart_args() {
+        // Restarting gives the same configuration, from another directory, and without "--cron".
+        let args = ["--cron", "--lib-dir", "some/dir", "--telnet-port", "1234", "--debug"];
+        let config = load(&args).unwrap();
+        let args = config.restart_args(args.map(OsString::from));
+        let options = Options::try_parse_from([vec![OsString::from("phoenixd")], args.clone()].concat()).unwrap();
+        assert!(!options.cron);
+        assert_eq!(options.lib_dir.as_ref(), Some(&config.lib_dir));
+        assert!(config.lib_dir.is_absolute());
+        assert_eq!(Config::load(options).unwrap(), config);
+        assert_eq!(config.restart_args(args.clone()), args); // (They don't get longer every time.)
+    }
+}

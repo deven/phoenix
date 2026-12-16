@@ -9,6 +9,7 @@
 
 #![recursion_limit = "256"]
 
+use phoenix_cmc::Config;
 use phoenix_cmc::logging::open_log;
 use phoenix_cmc::server::Server;
 use std::fs;
@@ -42,9 +43,7 @@ fn nothing_typed_is_logged() {
     let hash = phoenix_cmc::user::hash_password("OpenSesame").unwrap();
     fs::write("passwd", format!("alice:{hash}:Alice:50\n")).unwrap();
 
-    // SAFETY: No other threads use the environment; there is only this test, and the server hasn't started yet.
-    unsafe { std::env::set_var("PHOENIX_LOG", "trace") };
-    open_log().unwrap();
+    open_log("trace".parse().unwrap()).unwrap();
 
     // The log file is named after the time, and "log" is a link to it.
     let filename = fs::read_link("log").unwrap();
@@ -52,7 +51,7 @@ fn nothing_typed_is_logged() {
     assert_eq!(digits, "logs/phoenix-99999999-999999.log");
 
     let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap().local_addr().unwrap().port();
-    let server = Server::new(i32::from(port), true).unwrap();
+    let server = Server::new(Config { telnet_port: port, debug: true, ..Config::default() }).unwrap();
     thread::spawn(move || phoenix_cmc::run(&server));
 
     let mut alice = connect(port);

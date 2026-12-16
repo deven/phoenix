@@ -8,6 +8,7 @@
 //
 
 use crate::atomic::AtomicAbortHandleOption;
+use crate::config::Config;
 use crate::connection::{Connection, ConnectionMsg};
 use crate::discussion::Discussion;
 use crate::logging::close_log;
@@ -61,7 +62,7 @@ pub enum ServerMsg {
 pub enum ServerError {
     Socket(io::Error),       // no listening socket
     ReuseAddress(io::Error), // the address can't be marked for reuse
-    Bind(i32, io::Error),    // the port can't be used, other than by being busy
+    Bind(u16, io::Error),    // the port can't be used, other than by being busy
     Listen(io::Error),       // the socket can't listen
     Nonblocking(io::Error),  // the socket can't be given to Tokio
     Signal(i32, io::Error),  // a signal can't be handled
@@ -110,8 +111,7 @@ pub struct Creation {
 // Data about the server.
 #[derive(Debug)]
 pub struct ServerInner {
-    pub port: i32,                                             // TCP port the server listens on
-    pub debug: AtomicBool,                                     // Running in the foreground?
+    pub config: Config,                                        // configuration of the server
     pub listener: Mutex<Option<std::net::TcpListener>>,        // Listening socket (until the server runs).
     pub connections: Mutex<BTreeMap<usize, Connection>>,       // Open connections, by number.
     pub ready: Notify,                                         // Notified after an event is handled.
@@ -136,14 +136,14 @@ const COUNTDOWN: [u64; 11] = [300, 180, 120, 60, 30, 10, 5, 4, 3, 2, 1];
 impl Server {
     // Listen on a port.  (This is done before the server runs, so that it can be done before the process forks to run
     // in the background.)
-    pub fn listen(port: i32) -> Result<std::net::TcpListener, ServerError> {
+    pub fn listen(port: u16) -> Result<std::net::TcpListener, ServerError> {
         // Backlog on socket (for listen()): the one Tokio and the standard library use.  (The C++ server used 8, which
         // a burst of connections overflows; the ones left out have to try again a second later.)
         const BACKLOG: i32 = 128;
         let mut tries = 0; // number of tries so far
 
         // Initialize listening socket.
-        let saddr = SockAddr::from(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, port as u16));
+        let saddr = SockAddr::from(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, port));
         let socket = Socket::new(Domain::IPV4, Type::STREAM, None).map_err(ServerError::Socket)?;
         socket.set_reuse_address(true).map_err(ServerError::ReuseAddress)?;
 
@@ -165,17 +165,16 @@ impl Server {
         Ok(socket.into())
     }
 
-    // Create the server, listening on a port.
-    pub fn new(port: i32, debug: bool) -> Result<Self, ServerError> {
+    // Create the server, listening on its port.
+    pub fn new(config: Config) -> Result<Self, ServerError> {
         // Mark server start with current time and system uptime if available.
         let server_start_time = Timestamp::now().time();
         let server_start_uptime = system_uptime();
 
         let (tx, rx) = mpsc::unbounded_channel();
         Ok(Server(Arc::new(ServerInner {
-            port,
-            debug: AtomicBool::new(debug),
-            listener: Mutex::new(Some(Self::listen(port)?)),
+            listener: Mutex::new(Some(Self::listen(config.telnet_port)?)),
+            config,
             connections: Mutex::new(BTreeMap::new()),
             ready: Notify::new(),
             tx,
@@ -187,16 +186,8 @@ impl Server {
         })))
     }
 
-    pub fn port(&self) -> i32 {
-        self.0.port
-    }
-
-    pub fn debug(&self) -> bool {
-        self.0.debug.load(Ordering::Relaxed)
-    }
-
-    pub fn set_debug(&self, value: bool) {
-        self.0.debug.store(value, Ordering::Relaxed);
+    pub fn config(&self) -> &Config {
+        &self.0.config
     }
 
     pub fn shutdown_handle(&self) -> Option<AbortHandle> {
@@ -581,14 +572,9 @@ impl Server {
         info!("Restarting server.");
         self.close_all().await; // (The log file will be closed by exec().)
 
-        // Restart server with the same port and debug mode.
-        let port = self.port();
-        let mut command = Command::new(SERVER_PATH);
-        if self.debug() {
-            command.arg("--debug");
-        }
-        command.arg("--port").arg(port.to_string());
-        ServerError::Restart(command.exec())
+        // Restart server with the same options.
+        let args = self.config().restart_args(std::env::args_os().skip(1));
+        ServerError::Restart(Command::new(SERVER_PATH).args(args).exec())
     }
 }
 
@@ -625,9 +611,9 @@ pub fn shutdown_server() -> ! {
 }
 
 // Check if the specified TCP port number is busy.
-pub fn is_port_busy(port: i32) -> bool {
+pub fn is_port_busy(port: u16) -> bool {
     // Initialize listening socket.
-    let saddr = SockAddr::from(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, port as u16));
+    let saddr = SockAddr::from(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, port));
     let Ok(socket) = Socket::new(Domain::IPV4, Type::STREAM, None) else { return false };
     if socket.set_reuse_address(true).is_err() {
         return false;

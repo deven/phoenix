@@ -10,6 +10,7 @@
 // (Proving that the server can be run on another thread takes the compiler deeper than its default limit.)
 #![recursion_limit = "256"]
 
+use phoenix_cmc::Config;
 use phoenix_cmc::connection::Protocol;
 use phoenix_cmc::login::{Login, LoginState};
 use phoenix_cmc::server::Server;
@@ -40,7 +41,7 @@ fn drain(stream: &mut TcpStream) {
 fn debug_formatting_terminates() {
     // Find an unused port and start the server on it.
     let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap().local_addr().unwrap().port();
-    let server = Server::new(i32::from(port), true).unwrap();
+    let server = Server::new(Config { telnet_port: port, debug: true, ..Config::default() }).unwrap();
     {
         let server = server.clone();
         thread::spawn(move || phoenix_cmc::run(&server));

@@ -7,6 +7,7 @@
 // SPDX-License-Identifier: MIT
 //
 
+use crate::config::ConfigError;
 use crate::phoenix::StartupError;
 use crate::server::ServerError;
 use crate::user::UserError;
@@ -16,6 +17,7 @@ use std::fmt;
 // Any error in the library.  Each module which can fail has an error type of its own, and this is any one of them.
 #[derive(Debug)]
 pub enum PhoenixError {
+    Config(ConfigError),
     Server(ServerError),
     Startup(StartupError),
     User(UserError),
@@ -24,6 +26,7 @@ pub enum PhoenixError {
 impl Error for PhoenixError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
+            Self::Config(err) => err.source(),
             Self::Server(err) => err.source(),
             Self::Startup(err) => err.source(),
             Self::User(err) => err.source(),
@@ -34,10 +37,17 @@ impl Error for PhoenixError {
 impl fmt::Display for PhoenixError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Config(err) => err.fmt(f),
             Self::Server(err) => err.fmt(f),
             Self::Startup(err) => err.fmt(f),
             Self::User(err) => err.fmt(f),
         }
+    }
+}
+
+impl From<ConfigError> for PhoenixError {
+    fn from(err: ConfigError) -> Self {
+        Self::Config(err)
     }
 }
 
@@ -67,9 +77,10 @@ const _: () = {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::phoenix::{LIBDIR, SERVER_PATH};
+    use crate::phoenix::SERVER_PATH;
     use argon2::password_hash;
     use std::io;
+    use std::path::PathBuf;
 
     // The messages are those of the C++ server: what failed, and the system's message.
     #[test]
@@ -78,8 +89,8 @@ mod tests {
         for (err, message) in [
             (StartupError::OpenLog(String::from("logs/x"), denied()).into(), String::from("OpenLog(): logs/x: Permission denied")),
             (StartupError::LinkLog(String::from("logs/x"), denied()).into(), String::from("OpenLog(): log -> logs/x: Permission denied")),
-            (StartupError::CreateDirectory(denied()).into(), format!("mkdir(\"{LIBDIR}\", 0700): Permission denied")),
-            (StartupError::ChangeDirectory(denied()).into(), format!("chdir(\"{LIBDIR}\"): Permission denied")),
+            (StartupError::CreateDirectory(PathBuf::from("/x"), denied()).into(), String::from("mkdir(\"/x\", 0700): Permission denied")),
+            (StartupError::ChangeDirectory(PathBuf::from("/x"), denied()).into(), String::from("chdir(\"/x\"): Permission denied")),
             (StartupError::Fork(denied()).into(), String::from("main(): fork(): Permission denied")),
             (StartupError::Runtime(denied()).into(), String::from("main(): tokio runtime: Permission denied")),
             (ServerError::Socket(denied()).into(), String::from("Listen::Listen(): socket(): Permission denied")),
