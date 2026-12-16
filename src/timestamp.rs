@@ -2,7 +2,7 @@
 //
 // Timestamp class interface and implementation.
 //
-// Copyright 1992-2021 Deven T. Corzine <deven@ties.org>
+// Copyright 1992-2026 Deven T. Corzine <deven@ties.org>
 //
 // SPDX-License-Identifier: MIT
 //
