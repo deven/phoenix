@@ -70,34 +70,36 @@ pub const TELNET_DO_DONT: u8 = 2;
 pub const TELNET_ENABLED: u8 = TELNET_DO_DONT | TELNET_WILL_WONT;
 
 // Telnet input states.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
-pub enum TelnetState {
-    Data = 0,
-    IAC = 1,
-    Will = 2,
-    Wont = 3,
-    Do = 4,
-    Dont = 5,
-    SubnegotiationBegin = 6,
-    SubnegotiationEnd = 7,
-    Return = 8,
-    Escape = 9,
-    CSI = 10,
-    // Compose states
-    ControlC = 11,
-    ControlX = 12,
-    ControlI = 13,
-    ControlL = 14,
-    ControlO = 15,
-    Umlaut = 16,
-    Backquote = 17,
-    AcuteAccent = 18,
-    Carat = 19,
-    Tilde = 20,
-    Slash = 21,
-    Cedilla = 22,
-    DegreeSign = 23,
+repr_u8_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum TelnetState {
+        Data = 0,
+        IAC = 1,
+        Will = 2,
+        Wont = 3,
+        Do = 4,
+        Dont = 5,
+        SubnegotiationBegin = 6,
+        SubnegotiationEnd = 7,
+        Return = 8,
+        Escape = 9,
+        CSI = 10,
+        // Compose states
+        ControlC = 11,
+        ControlX = 12,
+        ControlI = 13,
+        ControlL = 14,
+        ControlO = 15,
+        Umlaut = 16,
+        Backquote = 17,
+        AcuteAccent = 18,
+        Carat = 19,
+        Tilde = 20,
+        Slash = 21,
+        Cedilla = 22,
+        DegreeSign = 23,
+    }
+    default = Data
 }
 
 impl TelnetState {
@@ -107,66 +109,21 @@ impl TelnetState {
     pub fn is_editing(self) -> bool {
         self as u8 >= Self::Return as u8
     }
-
-    #[inline]
-    pub fn from_u8(n: u8) -> Self {
-        match n {
-            0 => Self::Data,
-            1 => Self::IAC,
-            2 => Self::Will,
-            3 => Self::Wont,
-            4 => Self::Do,
-            5 => Self::Dont,
-            6 => Self::SubnegotiationBegin,
-            7 => Self::SubnegotiationEnd,
-            8 => Self::Return,
-            9 => Self::Escape,
-            10 => Self::CSI,
-            11 => Self::ControlC,
-            12 => Self::ControlX,
-            13 => Self::ControlI,
-            14 => Self::ControlL,
-            15 => Self::ControlO,
-            16 => Self::Umlaut,
-            17 => Self::Backquote,
-            18 => Self::AcuteAccent,
-            19 => Self::Carat,
-            20 => Self::Tilde,
-            21 => Self::Slash,
-            22 => Self::Cedilla,
-            23 => Self::DegreeSign,
-            _ => Self::Data,
-        }
-    }
 }
 
 // Telnet subnegotiation states.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
-pub enum TelnetSubnegotiationState {
-    Idle = 0,
-    NawsWidthHigh = 1,
-    NawsWidthLow = 2,
-    NawsHeightHigh = 3,
-    NawsHeightLow = 4,
-    NawsDone = 5,
-    Unknown = 6,
-}
-
-impl TelnetSubnegotiationState {
-    #[inline]
-    pub fn from_u8(n: u8) -> Self {
-        match n {
-            0 => Self::Idle,
-            1 => Self::NawsWidthHigh,
-            2 => Self::NawsWidthLow,
-            3 => Self::NawsHeightHigh,
-            4 => Self::NawsHeightLow,
-            5 => Self::NawsDone,
-            6 => Self::Unknown,
-            _ => Self::Idle,
-        }
+repr_u8_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum TelnetSubnegotiationState {
+        Idle = 0,
+        NawsWidthHigh = 1,
+        NawsWidthLow = 2,
+        NawsHeightHigh = 3,
+        NawsHeightLow = 4,
+        NawsDone = 5,
+        Unknown = 6,
     }
+    default = Idle
 }
 
 static COUNT: AtomicCell<i32> = AtomicCell::new(0); // Count of telnet connections. (global)
@@ -850,7 +807,7 @@ impl Telnet {
     }
 
     pub fn state(&self) -> TelnetState {
-        TelnetState::from_u8(self.0.state.load(Ordering::Relaxed))
+        TelnetState::from(self.0.state.load(Ordering::Relaxed))
     }
 
     pub fn set_state(&self, value: TelnetState) {
@@ -942,7 +899,7 @@ impl Telnet {
     }
 
     pub fn sb_state(&self) -> TelnetSubnegotiationState {
-        TelnetSubnegotiationState::from_u8(self.0.sb_state.load(Ordering::Relaxed))
+        TelnetSubnegotiationState::from(self.0.sb_state.load(Ordering::Relaxed))
     }
 
     pub fn set_sb_state(&self, value: TelnetSubnegotiationState) {
