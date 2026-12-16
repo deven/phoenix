@@ -46,6 +46,11 @@ fn nothing_typed_is_logged() {
     unsafe { std::env::set_var("PHOENIX_LOG", "trace") };
     open_log().unwrap();
 
+    // The log file is named after the time, and "log" is a link to it.
+    let filename = fs::read_link("log").unwrap();
+    let digits: String = filename.to_str().unwrap().chars().map(|c| if c.is_ascii_digit() { '9' } else { c }).collect();
+    assert_eq!(digits, "logs/phoenix-99999999-999999.log");
+
     let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap().local_addr().unwrap().port();
     let server = Server::new(i32::from(port), true).unwrap();
     thread::spawn(move || phoenix_cmc::run(&server));

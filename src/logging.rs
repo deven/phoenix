@@ -41,7 +41,7 @@ pub fn open_log() -> Result<(), StartupError> {
     };
 
     let t = Timestamp::now();
-    let filename = t.localtime().format("logs/%Y%m%d-%H%M%S").to_string();
+    let filename = t.localtime().format("logs/phoenix-%Y%m%d-%H%M%S.log").to_string();
     match OpenOptions::new().append(true).create(true).open(&filename) {
         Ok(logfile) => *LOGFILE.lock() = Some(logfile),
         Err(e) => return Err(StartupError::OpenLog(filename, e)),
