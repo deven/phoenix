@@ -11,7 +11,7 @@ use crate::phoenix::{SERVER, SERVER_PATH, close_log, crash, duration, error, log
 use crate::session::Session;
 use crate::telnet::Telnet;
 use crate::text::Text;
-use crossbeam_utils::atomic::AtomicCell;
+use arc_swap::ArcSwapOption;
 use parking_lot::Mutex;
 use socket2::{Domain, SockAddr, Socket, Type};
 use std::collections::BTreeMap;
@@ -21,6 +21,7 @@ use std::os::fd::RawFd;
 use std::os::unix::process::CommandExt;
 use std::process::{Command, exit};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::signal::unix::{Signal, SignalKind, signal};
@@ -36,12 +37,12 @@ pub struct Server(pub Arc<ServerInner>);
 #[derive(Debug)]
 pub struct ServerInner {
     pub port: i32,                                      // TCP port the server listens on
-    pub debug: AtomicCell<bool>,                        // Running in the foreground?
+    pub debug: AtomicBool,                              // Running in the foreground?
     pub listener: Mutex<Option<std::net::TcpListener>>, // Listening socket (until the server runs).
     pub connections: Mutex<BTreeMap<RawFd, Telnet>>,    // Open telnet connections, by file descriptor.
     pub ready: Notify,                                  // Notified after an event is handled.
-    pub shutdown_handle: Mutex<Option<AbortHandle>>,    // Handle of shutdown or restart task, if any.
-    pub restarting: AtomicCell<bool>,                   // Is the server restarting, not shutting down?
+    pub shutdown_handle: ArcSwapOption<AbortHandle>,    // Handle of shutdown or restart task, if any.
+    pub restarting: AtomicBool,                         // Is the server restarting, not shutting down?
 }
 
 // Time between the final warning and the shutdown or restart.
@@ -95,12 +96,12 @@ impl Server {
     pub fn new(port: i32, debug: bool) -> Self {
         Server(Arc::new(ServerInner {
             port,
-            debug: AtomicCell::new(debug),
+            debug: AtomicBool::new(debug),
             listener: Mutex::new(Some(Self::listen(port))),
             connections: Mutex::new(BTreeMap::new()),
             ready: Notify::new(),
-            shutdown_handle: Mutex::new(None),
-            restarting: AtomicCell::new(false),
+            shutdown_handle: ArcSwapOption::new(None),
+            restarting: AtomicBool::new(false),
         }))
     }
 
@@ -109,31 +110,31 @@ impl Server {
     }
 
     pub fn debug(&self) -> bool {
-        self.0.debug.load()
+        self.0.debug.load(Ordering::Relaxed)
     }
 
     pub fn set_debug(&self, value: bool) {
-        self.0.debug.store(value);
+        self.0.debug.store(value, Ordering::Relaxed);
     }
 
     pub fn shutdown_handle(&self) -> Option<AbortHandle> {
-        self.0.shutdown_handle.lock().clone()
+        self.0.shutdown_handle.load_full().map(|arc| (*arc).clone())
     }
 
     pub fn set_shutdown_handle(&self, value: Option<AbortHandle>) {
-        *self.0.shutdown_handle.lock() = value;
+        self.0.shutdown_handle.store(value.map(Arc::new));
     }
 
     pub fn take_shutdown_handle(&self) -> Option<AbortHandle> {
-        self.0.shutdown_handle.lock().take()
+        self.0.shutdown_handle.swap(None).map(|arc| Arc::try_unwrap(arc).unwrap_or_else(|arc| (*arc).clone()))
     }
 
     pub fn restarting(&self) -> bool {
-        self.0.restarting.load()
+        self.0.restarting.load(Ordering::Relaxed)
     }
 
     pub fn set_restarting(&self, value: bool) {
-        self.0.restarting.store(value);
+        self.0.restarting.store(value, Ordering::Relaxed);
     }
 
     // Open a telnet connection.
