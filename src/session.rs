@@ -28,9 +28,8 @@ use crate::telnet::{TELNET_ENABLED, Telnet};
 use crate::text::Text;
 use crate::timestamp::Timestamp;
 use crate::user::{USER_MANAGER, User, verify_password};
-use arc_swap::ArcSwap;
 use parking_lot::{Mutex, MutexGuard};
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock};
 use unicase::UniCase;
@@ -141,32 +140,32 @@ pub struct Session(pub Arc<SessionInner>);
 // Data about a particular session.
 #[derive(Debug)]
 pub struct SessionInner {
-    pub id: usize,                                   // session ID, unique while the server runs
-    pub server: Server,                              // server this session belongs to
-    pub user: AtomicUserOption,                      // user this session belongs to
-    pub telnet: AtomicTelnetOption,                  // telnet connection for this session
-    pub login_state: AtomicLoginState,               // login state, for input processor
-    pub lines: Mutex<VecDeque<String>>,              // unprocessed input lines
-    pub output_buffer: Mutex<OutputBuffer>,          // temporary output buffer
-    pub pending: OutputStream,                       // pending output stream
-    pub user_vars: ArcSwap<HashMap<String, String>>, // session-level user variables
-    pub sys_vars: ArcSwap<HashMap<String, String>>,  // session-level system variables
-    pub login_time: AtomicTimestamp,                 // time logged in
-    pub idle_since: AtomicTimestamp,                 // time session has been idle since
-    pub away: AtomicAwayState,                       // here/away/busy/gone state
-    pub signal_public: AtomicBool,                   // Signal for public messages?
-    pub signal_private: AtomicBool,                  // Signal for private messages?
-    pub signed_on: AtomicBool,                       // Session signed on?
-    pub closing: AtomicBool,                         // Session closing?
-    pub attempts: AtomicI32,                         // login attempts
-    pub priv_level: AtomicI32,                       // current privilege level
-    pub name: AtomicName,                            // current user name (pseudo) and blurb
-    pub last_message: AtomicMessageOption,           // last message sent
-    pub default_sendlist: AtomicSendlistOption,      // current default sendlist
-    pub last_sendlist: AtomicSendlistOption,         // last explicit sendlist
-    pub last_explicit: AtomicText,                   // last explicit sendlist typed
-    pub reply_sendlist: AtomicText,                  // last explicit sendlist typed
-    pub oops_text: AtomicText,                       // /oops message text
+    pub id: usize,                                // session ID, unique while the server runs
+    pub server: Server,                           // server this session belongs to
+    pub user: AtomicUserOption,                   // user this session belongs to
+    pub telnet: AtomicTelnetOption,               // telnet connection for this session
+    pub login_state: AtomicLoginState,            // login state, for input processor
+    pub lines: Mutex<VecDeque<String>>,           // unprocessed input lines
+    pub output_buffer: Mutex<OutputBuffer>,       // temporary output buffer
+    pub pending: OutputStream,                    // pending output stream
+    pub user_vars: AtomicHashMap<String, String>, // session-level user variables
+    pub sys_vars: AtomicHashMap<String, String>,  // session-level system variables
+    pub login_time: AtomicTimestamp,              // time logged in
+    pub idle_since: AtomicTimestamp,              // time session has been idle since
+    pub away: AtomicAwayState,                    // here/away/busy/gone state
+    pub signal_public: AtomicBool,                // Signal for public messages?
+    pub signal_private: AtomicBool,               // Signal for private messages?
+    pub signed_on: AtomicBool,                    // Session signed on?
+    pub closing: AtomicBool,                      // Session closing?
+    pub attempts: AtomicI32,                      // login attempts
+    pub priv_level: AtomicI32,                    // current privilege level
+    pub name: AtomicName,                         // current user name (pseudo) and blurb
+    pub last_message: AtomicMessageOption,        // last message sent
+    pub default_sendlist: AtomicSendlistOption,   // current default sendlist
+    pub last_sendlist: AtomicSendlistOption,      // last explicit sendlist
+    pub last_explicit: AtomicText,                // last explicit sendlist typed
+    pub reply_sendlist: AtomicText,               // last explicit sendlist typed
+    pub oops_text: AtomicText,                    // /oops message text
 }
 
 // Sessions are compared by identity.
@@ -212,8 +211,8 @@ impl Session {
             lines: Mutex::new(VecDeque::new()),                       // No pending input lines.
             output_buffer: Mutex::new(OutputBuffer::new()),
             pending: OutputStream::new(),
-            user_vars: ArcSwap::new(Arc::new(HashMap::new())),
-            sys_vars: ArcSwap::new(Arc::new(HashMap::new())),
+            user_vars: AtomicHashMap::empty(),
+            sys_vars: AtomicHashMap::empty(),
             login_time: AtomicTimestamp::new(Timestamp::now()),
             idle_since: AtomicTimestamp::new(Timestamp::now()),
             away: AtomicAwayState::new(AwayState::Here), // Default to "here".
@@ -306,57 +305,35 @@ impl Session {
     }
 
     pub fn get_user_var(&self, key: impl AsRef<str>) -> Option<String> {
-        self.0.user_vars.load().get(key.as_ref()).cloned()
+        self.0.user_vars.get(key.as_ref())
     }
 
     pub fn set_user_var(&self, key: impl Into<String>, value: impl Into<String>) {
-        let (key, value) = (key.into(), value.into());
-        self.0.user_vars.rcu(|vars| {
-            let mut vars = (**vars).clone();
-            vars.insert(key.clone(), value.clone());
-            vars
-        });
+        self.0.user_vars.insert(key.into(), value.into());
     }
 
     pub fn remove_user_var(&self, key: impl AsRef<str>) -> Option<String> {
-        let key = key.as_ref();
-        let prev = self.0.user_vars.rcu(|vars| {
-            let mut vars = (**vars).clone();
-            vars.remove(key);
-            vars
-        });
-        prev.get(key).cloned()
+        self.0.user_vars.remove(key.as_ref())
     }
 
     pub fn clear_user_vars(&self) {
-        self.0.user_vars.store(Arc::new(HashMap::new()));
+        self.0.user_vars.set(im::HashMap::new());
     }
 
     pub fn get_sys_var(&self, key: impl AsRef<str>) -> Option<String> {
-        self.0.sys_vars.load().get(key.as_ref()).cloned()
+        self.0.sys_vars.get(key.as_ref())
     }
 
     pub fn set_sys_var(&self, key: impl Into<String>, value: impl Into<String>) {
-        let (key, value) = (key.into(), value.into());
-        self.0.sys_vars.rcu(|vars| {
-            let mut vars = (**vars).clone();
-            vars.insert(key.clone(), value.clone());
-            vars
-        });
+        self.0.sys_vars.insert(key.into(), value.into());
     }
 
     pub fn remove_sys_var(&self, key: impl AsRef<str>) -> Option<String> {
-        let key = key.as_ref();
-        let prev = self.0.sys_vars.rcu(|vars| {
-            let mut vars = (**vars).clone();
-            vars.remove(key);
-            vars
-        });
-        prev.get(key).cloned()
+        self.0.sys_vars.remove(key.as_ref())
     }
 
     pub fn clear_sys_vars(&self) {
-        self.0.sys_vars.store(Arc::new(HashMap::new()));
+        self.0.sys_vars.set(im::HashMap::new());
     }
 
     pub fn login_time(&self) -> Timestamp {

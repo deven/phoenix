@@ -10,7 +10,7 @@
 // The telnet command and option codes keep their original names, to match
 // the character constants they are used with.
 use crate::VERSION;
-use crate::atomic::{AtomicNameOption, AtomicSessionOption, AtomicText, AtomicUsizeOption};
+use crate::atomic::{AtomicAbortHandleOption, AtomicNameOption, AtomicSessionOption, AtomicText, AtomicUsizeOption};
 use crate::constants::*;
 use crate::name::Name;
 use crate::outbuf::OutputBuffer;
@@ -22,7 +22,6 @@ use crate::session::Session;
 use crate::string::{isalpha, islower, isupper, length};
 use crate::text::Text;
 use crate::timestamp::Timestamp;
-use arc_swap::ArcSwapOption;
 use crossbeam_utils::atomic::AtomicCell;
 use parking_lot::{Mutex, MutexGuard};
 use std::collections::VecDeque;
@@ -34,7 +33,6 @@ use std::time::Duration;
 use tokio::io::Interest;
 use tokio::net::TcpStream;
 use tokio::sync::Notify;
-use tokio::task::AbortHandle;
 use tokio::time::sleep;
 
 // Telnet commands.
@@ -241,42 +239,42 @@ impl Eq for Telnet {}
 // Data about a particular telnet connection.
 #[derive(Debug)]
 pub struct TelnetInner {
-    pub server: Server,                            // server this connection belongs to
-    pub fd: AtomicI32,                             // file descriptor
-    pub select: Select,                            // I/O events selected
-    pub stream: Mutex<Option<Arc<TcpStream>>>,     // TCP connection
-    pub width: AtomicI32,                          // current screen width
-    pub height: AtomicI32,                         // current screen height
-    pub naws_width: AtomicI32,                     // NAWS negotiated screen width
-    pub naws_height: AtomicI32,                    // NAWS negotiated screen height
-    pub session: AtomicSessionOption,              // link to session object
-    pub login_timeout: ArcSwapOption<AbortHandle>, // login timeout task
-    pub data: Mutex<Vec<char>>,                    // input data (allocated block)
-    pub free: AtomicUsize,                         // start of free area of allocated block
-    pub point: AtomicUsize,                        // current point location
-    pub mark: AtomicUsizeOption,                   // current mark location
-    pub prompt: AtomicText,                        // current prompt
-    pub history: Mutex<VecDeque<String>>,          // history lines
-    pub history_position: AtomicUsizeOption,       // history position
-    pub kill_ring: Mutex<VecDeque<String>>,        // kill-ring
-    pub reply_to: AtomicNameOption,                // sender of last private message
-    pub output_buffer: Mutex<OutputBuffer>,        // pending data output
-    pub command_buffer: Mutex<OutputBuffer>,       // pending command output
-    pub outstanding: AtomicI32,                    // outstanding acknowledgement count
-    pub state: AtomicU8,                           // input state (0/\r/IAC/WILL/WONT/DO/DONT/SB)
-    pub resume_state: AtomicU8,                    // input state to resume after telnet command
-    pub undrawn: AtomicBool,                       // input line undrawn for output?
-    pub closing: AtomicBool,                       // connection closing?
-    pub close_timeout: ArcSwapOption<AbortHandle>, // close timeout task
-    pub close_on_eof: AtomicBool,                  // close connection on EOF?
-    pub acknowledge: AtomicBool,                   // use telnet TIMING-MARK option?
-    pub do_echo: AtomicBool,                       // should server be echoing?
-    pub echo: AtomicU8,                            // ECHO option (local)
-    pub lsga: AtomicU8,                            // SUPPRESS-GO-AHEAD option (local)
-    pub rsga: AtomicU8,                            // SUPPRESS-GO-AHEAD option (remote)
-    pub lbin: AtomicU8,                            // TRANSMIT-BINARY option (local)
-    pub rbin: AtomicU8,                            // TRANSMIT-BINARY option (remote)
-    pub naws: AtomicU8,                            // NAWS option (remote)
+    pub server: Server,                         // server this connection belongs to
+    pub fd: AtomicI32,                          // file descriptor
+    pub select: Select,                         // I/O events selected
+    pub stream: Mutex<Option<Arc<TcpStream>>>,  // TCP connection
+    pub width: AtomicI32,                       // current screen width
+    pub height: AtomicI32,                      // current screen height
+    pub naws_width: AtomicI32,                  // NAWS negotiated screen width
+    pub naws_height: AtomicI32,                 // NAWS negotiated screen height
+    pub session: AtomicSessionOption,           // link to session object
+    pub login_timeout: AtomicAbortHandleOption, // login timeout task
+    pub data: Mutex<Vec<char>>,                 // input data (allocated block)
+    pub free: AtomicUsize,                      // start of free area of allocated block
+    pub point: AtomicUsize,                     // current point location
+    pub mark: AtomicUsizeOption,                // current mark location
+    pub prompt: AtomicText,                     // current prompt
+    pub history: Mutex<VecDeque<String>>,       // history lines
+    pub history_position: AtomicUsizeOption,    // history position
+    pub kill_ring: Mutex<VecDeque<String>>,     // kill-ring
+    pub reply_to: AtomicNameOption,             // sender of last private message
+    pub output_buffer: Mutex<OutputBuffer>,     // pending data output
+    pub command_buffer: Mutex<OutputBuffer>,    // pending command output
+    pub outstanding: AtomicI32,                 // outstanding acknowledgement count
+    pub state: AtomicU8,                        // input state (0/\r/IAC/WILL/WONT/DO/DONT/SB)
+    pub resume_state: AtomicU8,                 // input state to resume after telnet command
+    pub undrawn: AtomicBool,                    // input line undrawn for output?
+    pub closing: AtomicBool,                    // connection closing?
+    pub close_timeout: AtomicAbortHandleOption, // close timeout task
+    pub close_on_eof: AtomicBool,               // close connection on EOF?
+    pub acknowledge: AtomicBool,                // use telnet TIMING-MARK option?
+    pub do_echo: AtomicBool,                    // should server be echoing?
+    pub echo: AtomicU8,                         // ECHO option (local)
+    pub lsga: AtomicU8,                         // SUPPRESS-GO-AHEAD option (local)
+    pub rsga: AtomicU8,                         // SUPPRESS-GO-AHEAD option (remote)
+    pub lbin: AtomicU8,                         // TRANSMIT-BINARY option (local)
+    pub rbin: AtomicU8,                         // TRANSMIT-BINARY option (remote)
+    pub naws: AtomicU8,                         // NAWS option (remote)
     // One-shot option callbacks: call check_options() when the reply to the
     // option's initial negotiation arrives, then disarm.  (The C++ called the
     // function pointer and then set it to NULL.)
@@ -957,7 +955,7 @@ impl Telnet {
             naws_width: AtomicI32::new(0),                // No NAWS subnegotiation yet.
             naws_height: AtomicI32::new(0),               // No NAWS subnegotiation yet.
             session: AtomicSessionOption::new(None),
-            login_timeout: ArcSwapOption::new(None),
+            login_timeout: AtomicAbortHandleOption::new(None),
             data: Mutex::new(vec![NULL; Self::INPUT_SIZE]), // Allocate input line buffer.
             free: AtomicUsize::new(0),                      // Mark input line as empty.
             point: AtomicUsize::new(0),
@@ -974,7 +972,7 @@ impl Telnet {
             resume_state: AtomicU8::new(TelnetState::Data as u8),           // no input state to resume
             undrawn: AtomicBool::new(false),                                // Input line not undrawn.
             closing: AtomicBool::new(false),                                // connection not closing
-            close_timeout: ArcSwapOption::new(None),                        // no close timeout
+            close_timeout: AtomicAbortHandleOption::new(None),              // no close timeout
             close_on_eof: AtomicBool::new(true),                            // close on EOF
             acknowledge: AtomicBool::new(false),                            // Test TIMING-MARK option before use.
             do_echo: AtomicBool::new(true),                                 // Do echoing, if ECHO option enabled.
@@ -1227,7 +1225,7 @@ impl Telnet {
             let _server = SERVER.lock();
             let id = tokio::task::id();
             if let Some(telnet) = telnet.upgrade().map(Telnet)
-                && telnet.0.login_timeout.load().as_ref().is_some_and(|handle| handle.id() == id)
+                && telnet.0.login_timeout.borrow().as_ref().is_some_and(|handle| handle.id() == id)
             {
                 telnet.output("\nLogin timed out!\n");
                 telnet.close(true);
@@ -1235,7 +1233,7 @@ impl Telnet {
             server.notify();
         });
 
-        self.0.login_timeout.store(Some(Arc::new(handle.abort_handle())));
+        self.0.login_timeout.set(Some(handle.abort_handle()));
     }
 
     // Login sequence is finished.
@@ -1536,7 +1534,7 @@ impl Telnet {
     pub fn accept_input(&self) {
         let Some(session) = self.session() else { return };
 
-        if self.0.login_timeout.load().is_some() {
+        if self.0.login_timeout.is_some() {
             self.reset_login_timeout();
         }
 
@@ -2649,7 +2647,7 @@ impl Telnet {
 
         // If closing, only TIMING-MARK replies are still awaited.  Don't wait for them forever, since raw TCP clients
         // never reply.
-        if self.closing() && self.0.close_timeout.load().is_none() {
+        if self.closing() && self.0.close_timeout.snapshot().is_none() {
             // The connection reference is weak, since the connection refers to its close timeout task.
             let telnet = Arc::downgrade(&self.0);
             let handle = tokio::spawn(async move {
@@ -2658,14 +2656,14 @@ impl Telnet {
                 let _server = SERVER.lock();
                 let id = tokio::task::id();
                 if let Some(telnet) = telnet.upgrade().map(Telnet)
-                    && telnet.0.close_timeout.load().as_ref().is_some_and(|handle| handle.id() == id)
+                    && telnet.0.close_timeout.snapshot().is_some_and(|handle| handle.id() == id)
                 {
-                    telnet.0.close_timeout.store(None);
+                    telnet.0.close_timeout.set(None);
                     telnet.closed(); // Stop waiting for TIMING-MARK replies.
                     telnet.server().notify();
                 }
             });
-            self.0.close_timeout.store(Some(Arc::new(handle.abort_handle())));
+            self.0.close_timeout.set(Some(handle.abort_handle()));
         }
 
         // We are NOT going to do the Go Ahead thing, it isn't worth the problems.

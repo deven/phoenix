@@ -7,12 +7,12 @@
 // SPDX-License-Identifier: MIT
 //
 
+use crate::atomic::AtomicAbortHandleOption;
 use crate::phoenix::{SERVER, SERVER_PATH, close_log, crash, duration, error, log, quit, system_uptime, warn};
 use crate::session::Session;
 use crate::telnet::Telnet;
 use crate::text::Text;
 use crate::timestamp::Timestamp;
-use arc_swap::ArcSwapOption;
 use parking_lot::Mutex;
 use socket2::{Domain, SockAddr, Socket, Type};
 use std::collections::BTreeMap;
@@ -42,7 +42,7 @@ pub struct ServerInner {
     pub listener: Mutex<Option<std::net::TcpListener>>, // Listening socket (until the server runs).
     pub connections: Mutex<BTreeMap<RawFd, Telnet>>,    // Open telnet connections, by file descriptor.
     pub ready: Notify,                                  // Notified after an event is handled.
-    pub shutdown_handle: ArcSwapOption<AbortHandle>,    // Handle of shutdown or restart task, if any.
+    pub shutdown_handle: AtomicAbortHandleOption,       // Handle of shutdown or restart task, if any.
     pub restarting: AtomicBool,                         // Is the server restarting, not shutting down?
     pub server_start_time: i64,                         // time server started
     pub server_start_uptime: i32,                       // system uptime when server started
@@ -107,7 +107,7 @@ impl Server {
             listener: Mutex::new(Some(Self::listen(port))),
             connections: Mutex::new(BTreeMap::new()),
             ready: Notify::new(),
-            shutdown_handle: ArcSwapOption::new(None),
+            shutdown_handle: AtomicAbortHandleOption::new(None),
             restarting: AtomicBool::new(false),
             server_start_time,
             server_start_uptime,
@@ -127,15 +127,15 @@ impl Server {
     }
 
     pub fn shutdown_handle(&self) -> Option<AbortHandle> {
-        self.0.shutdown_handle.load_full().map(|arc| (*arc).clone())
+        self.0.shutdown_handle.snapshot()
     }
 
     pub fn set_shutdown_handle(&self, value: Option<AbortHandle>) {
-        self.0.shutdown_handle.store(value.map(Arc::new));
+        self.0.shutdown_handle.set(value);
     }
 
     pub fn take_shutdown_handle(&self) -> Option<AbortHandle> {
-        self.0.shutdown_handle.swap(None).map(|arc| Arc::try_unwrap(arc).unwrap_or_else(|arc| (*arc).clone()))
+        self.0.shutdown_handle.swap(None)
     }
 
     pub fn restarting(&self) -> bool {

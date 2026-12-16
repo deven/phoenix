@@ -47,6 +47,7 @@ use im::{HashMap, HashSet, OrdMap, OrdSet, Vector};
 use std::hash::Hash;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI8, AtomicI16, AtomicI32, AtomicI64, AtomicIsize, AtomicU8, AtomicU16, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use tokio::task::AbortHandle;
 
 // ---------------------------------------------------------------------------
 // Macros
@@ -546,6 +547,11 @@ macro_rules! atomic_value {
                 self.0.store(value.map(Arc::new))
             }
 
+            /// Atomically replace the value, returning the previous one.
+            pub fn swap(&self, value: Option<$value>) -> Option<$value> {
+                self.0.swap(value.map(Arc::new)).map(|arc| arc.as_ref().clone())
+            }
+
             pub fn is_some(&self) -> bool {
                 self.0.load().is_some()
             }
@@ -728,6 +734,7 @@ impl AtomicTelnetOption {
 atomic_value!(@required Text, AtomicText, TextBorrow);
 atomic_value!(@option Text, AtomicTextOption, OptionTextBorrow);
 atomic_value!(@required Timestamp, AtomicTimestamp, TimestampBorrow);
+atomic_value!(@option AbortHandle, AtomicAbortHandleOption, OptionAbortHandleBorrow);
 
 impl PartialEq for AtomicText {
     fn eq(&self, other: &Self) -> bool {
@@ -737,6 +744,7 @@ impl PartialEq for AtomicText {
 
 const fn assert_send_sync_static<T: Send + Sync + 'static>() {}
 const _: () = {
+    assert_send_sync_static::<AtomicAbortHandleOption>();
     assert_send_sync_static::<AtomicAwayState>();
     assert_send_sync_static::<AtomicBoolOption>();
     assert_send_sync_static::<AtomicDiscussion>();
@@ -777,6 +785,7 @@ const _: () = {
     assert_send_sync_static::<HashSetBorrow<u8>>();
     assert_send_sync_static::<MessageBorrow>();
     assert_send_sync_static::<NameBorrow>();
+    assert_send_sync_static::<OptionAbortHandleBorrow>();
     assert_send_sync_static::<OptionDiscussionBorrow>();
     assert_send_sync_static::<OptionMessageBorrow>();
     assert_send_sync_static::<OptionNameBorrow>();
