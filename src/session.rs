@@ -60,7 +60,12 @@ static SESSIONS: Mutex<Vec<Session>> = Mutex::new(Vec::new()); // List of signed
 static DISCUSSIONS: Mutex<Vec<Discussion>> = Mutex::new(Vec::new()); // List of active discussions.
 
 // default session-level system variables
-pub static DEFAULTS: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+pub static DEFAULTS: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(|| {
+    // Default session-level system variables for all users.
+    let mut map = HashMap::new();
+    map.insert(String::from("time_format"), String::from("verbose"));
+    Mutex::new(map)
+});
 
 // Session handle.  (This is cheap to clone; all clones refer to the same session.)
 #[derive(Clone, Debug)]
@@ -130,9 +135,6 @@ impl Session {
 
     // constructor
     pub fn new(server: &Server, t: &Telnet) -> Self {
-        if DEFAULTS.lock().is_empty() {
-            Self::init_defaults(); // Initialize defaults if not done.
-        }
         let id = SESSION_COUNTER.fetch_add(1);
         let session = Session(Arc::new(SessionInner {
             id,
@@ -165,11 +167,6 @@ impl Session {
         }));
         INITS.lock().push(session.clone()); // Add session to initializing list.
         session
-    }
-
-    // Initialize default session-level system variables for all users.
-    pub fn init_defaults() {
-        DEFAULTS.lock().insert(String::from("time_format"), String::from("verbose"));
     }
 
     // Get a copy of the list of sessions initializing.
