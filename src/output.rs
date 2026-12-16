@@ -237,11 +237,8 @@ impl OutputObj for DetachNotify {
     fn output(&self, telnet: &Telnet) {
         let name = &self.name;
         let stamp = self.base.time.stamp();
-        if self.intentional {
-            telnet.output(&format!("*** {name} has intentionally detached. [{stamp}] ***\n"));
-        } else {
-            telnet.output(&format!("*** {name} has accidentally detached. [{stamp}] ***\n"));
-        }
+        let intentionally = if self.intentional { "intentionally" } else { "accidentally" };
+        telnet.output(&format!("*** {name} has {intentionally} detached. [{stamp}] ***\n"));
     }
 }
 
