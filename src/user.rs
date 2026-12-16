@@ -10,13 +10,15 @@
 use crate::atomic::{AtomicBTreeSet, AtomicText, AtomicTextOption, AtomicVec};
 use crate::session::{Session, SessionMsg};
 use crate::string::{atoi, from_latin1, isspace, latin1, strerror};
-use crate::text::Text;
+use crate::text::{Text, TextStr};
 use crate::timestamp::Timestamp;
+use arc_swap::ArcSwap;
 use argon2::Argon2;
 use argon2::password_hash::rand_core::OsRng;
 use argon2::password_hash::{self, PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
 use parking_lot::Mutex;
-use std::collections::BTreeSet;
+use std::collections::hash_map::Entry;
+use std::collections::{BTreeSet, HashMap};
 use std::error::Error;
 use std::fmt;
 use std::fs;
@@ -26,12 +28,6 @@ use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock};
 use tokio::sync::{mpsc, oneshot};
 use tracing::{instrument, warn};
-
-// List of users in system, in the order they appear in the "passwd" file.
-pub static USERS: LazyLock<AtomicVec<User>> = LazyLock::new(AtomicVec::empty);
-
-// Users removed from password file.
-pub static REMOVED: LazyLock<AtomicVec<User>> = LazyLock::new(AtomicVec::empty);
 
 // The user manager, which reads the users from the "passwd" file.
 pub static USER_MANAGER: LazyLock<UserManager> = LazyLock::new(UserManager::new);
@@ -166,13 +162,36 @@ impl User {
     // Check if the user has been removed from the password file.  (Update the user accounts first, if it matters that
     // they are up to date.)
     pub fn removed(&self) -> bool {
-        !USERS.contains(self)
+        USER_MANAGER.get_user(&self.username()).as_ref() != Some(self)
+    }
+}
+
+// The users in the system, in the order they appear in the "passwd" file, with the "guest" account after them (unless it is in
+// the file).  This never changes: when the file is read again, it is replaced as a whole.
+#[derive(Debug, Default)]
+pub struct Accounts {
+    users: Vec<User>,
+    logins: HashMap<Text, User>,   // users by account name, in any case
+    reserved: HashMap<Text, User>, // users by reserved name, in any case; the first one, if several reserve the same name
+}
+
+impl Accounts {
+    // Add a user, unless there is one with the same account name.
+    fn add(&mut self, user: &User) {
+        if let Entry::Vacant(entry) = self.logins.entry(user.username()) {
+            entry.insert(user.clone());
+            self.users.push(user.clone());
+        }
     }
 
-    // Find the reserved name (if any) of this user which matches the given name.
-    pub fn find_reserved(&self, name: &str) -> Option<Text> {
-        let reserved = self.0.reserved.snapshot();
-        reserved.iter().find(|reserved| **reserved == name).cloned()
+    // Find the users by their reserved names, once these are known.
+    fn index_reserved(&mut self) {
+        self.reserved.clear();
+        for user in &self.users {
+            for name in user.reserved().iter() {
+                self.reserved.entry(name.clone()).or_insert_with(|| user.clone());
+            }
+        }
     }
 }
 
@@ -191,13 +210,15 @@ pub struct UserManager(pub Arc<UserManagerInner>);
 pub struct UserManagerInner {
     pub tx: mpsc::UnboundedSender<UserManagerMsg>,                  // mailbox of the user manager
     pub rx: Mutex<Option<mpsc::UnboundedReceiver<UserManagerMsg>>>, // receiver for the mailbox, until the task starts
+    pub accounts: ArcSwap<Accounts>,                                // the users in the system
 }
 
-// User manager actor: its task is the only one which changes the list of users.
+// User manager actor: its task is the only one which changes the accounts.
 #[derive(Debug)]
 pub struct UserManagerObj {
     manager: UserManager,                        // handle of the user manager
     rx: mpsc::UnboundedReceiver<UserManagerMsg>, // mailbox of the user manager
+    removed: HashMap<Text, User>,                // users removed from the password file, by account name
     guests: bool,                                // is there a guest account?
     last_update: i64,                            // when the password file read last was modified
     error: Option<ErrorKind>,                    // error from reading the password file last, if any
@@ -206,14 +227,14 @@ pub struct UserManagerObj {
 impl UserManager {
     pub fn new() -> Self {
         let (tx, rx) = mpsc::unbounded_channel();
-        UserManager(Arc::new(UserManagerInner { tx, rx: Mutex::new(Some(rx)) }))
+        UserManager(Arc::new(UserManagerInner { tx, rx: Mutex::new(Some(rx)), accounts: ArcSwap::default() }))
     }
 
     // Start the task of the user manager.
     pub fn spawn(&self, guests: bool) {
         let rx = self.0.rx.lock().take();
         if let Some(rx) = rx {
-            tokio::spawn(UserManagerObj { manager: self.clone(), rx, guests, last_update: 0, error: None }.run());
+            tokio::spawn(UserManagerObj { manager: self.clone(), rx, removed: HashMap::new(), guests, last_update: 0, error: None }.run());
         }
     }
 
@@ -233,19 +254,13 @@ impl UserManager {
     }
 
     pub fn get_user(&self, login: &str) -> Option<User> {
-        USERS.snapshot().iter().find(|u| u.username() == login).cloned()
+        self.0.accounts.load().logins.get(TextStr::new(login)).cloned()
     }
 
     // Find the user (if any) with a reserved name matching the given name.  (Update the user accounts first, if it
     // matters that they are up to date.)
     pub fn find_reserved(&self, name: &str) -> Option<(Text, User)> {
-        let users = USERS.snapshot();
-        for u in users.iter() {
-            if let Some(reserved) = u.find_reserved(name) {
-                return Some((reserved, u.clone()));
-            }
-        }
-        None
+        self.0.accounts.load().reserved.get_key_value(TextStr::new(name)).map(|(reserved, u)| (reserved.clone(), u.clone()))
     }
 }
 
@@ -262,25 +277,22 @@ impl UserManagerObj {
         }
     }
 
-    fn update(&self, login: &str, pass: Option<&str>, names: Option<&str>, defblurb: Option<&str>, p: i32) -> User {
-        let u = self.manager.get_user(login).unwrap_or_else(|| {
-            // Reuse the user object if the user was removed from the password file and then restored, so existing
-            // sessions still refer to the same user.
-            let u = match REMOVED.snapshot().iter().find(|u| u.username() == login) {
-                Some(u) => {
-                    REMOVED.remove(u);
-                    u.clone()
-                }
-                None => User::new(login, pass, names, defblurb, p),
-            };
-            USERS.push_back(u.clone());
-            u
-        });
+    // Update a user, or create one, and add it to the accounts being read.
+    fn update(&mut self, accounts: &mut Accounts, login: &str, pass: Option<&str>, names: Option<&str>, defblurb: Option<&str>, p: i32) {
+        // Reuse the user object if the user was removed from the password file and then restored, so existing sessions
+        // still refer to the same user.
+        let u = accounts
+            .logins
+            .get(TextStr::new(login))
+            .cloned()
+            .or_else(|| self.manager.get_user(login))
+            .or_else(|| self.removed.remove(TextStr::new(login)))
+            .unwrap_or_else(|| User::new(login, pass, names, defblurb, p));
         u.set_password(pass.map(Text::new));
         u.set_reserved(names);
         u.set_blurb(defblurb.map(Text::new));
         u.set_priv_level(p);
-        u
+        accounts.add(&u);
     }
 
     // Update all user entries from password file.
@@ -311,9 +323,11 @@ impl UserManagerObj {
         }
         self.error = error;
 
-        if let Ok(pw) = pw {
-            let mut found = Vec::new(); // Users found in password file.
+        // Read all accounts before replacing the ones there are.
+        let before = self.manager.0.accounts.load_full();
+        let mut accounts = Accounts::default();
 
+        if let Ok(pw) = pw {
             // (Each line is read whole, however long it is.)
             for line in pw.split_inclusive(|&byte| byte == b'\n') {
                 let line = from_latin1(line);
@@ -325,33 +339,33 @@ impl UserManagerObj {
                 let (Some(username), Some(password), Some(names), Some(privilege)) = (fields.next(), fields.next(), fields.next(), fields.next()) else {
                     continue;
                 };
-                found.push(self.update(username, Some(password), Some(names), None, atoi(privilege)));
-            }
-
-            // Keep the "guest" account.
-            if self.guests {
-                found.extend(self.manager.get_user("guest"));
-            }
-
-            // Remove any users no longer in the password file.
-            for g in USERS.snapshot().iter().filter(|u| !found.contains(u)) {
-                REMOVED.push_back(g.clone());
-                USERS.remove(g);
-
-                // Close any detached sessions, which could never be reattached.  (Not immediately, since sessions may
-                // be in use by the caller.)
-                for s in g.sessions().iter().filter(|s| s.editor().is_none()) {
-                    s.send(SessionMsg::UserRemoved);
-                }
+                self.update(&mut accounts, username, Some(password), Some(names), None, atoi(privilege));
             }
 
             // Save modification time, unless the file could still be modified again within the same second.
             self.last_update = if mtime < Timestamp::now().time() { mtime } else { 0 };
+        } else {
+            before.users.iter().for_each(|u| accounts.add(u));
         }
 
         // Create the "guest" account.
         if self.guests {
-            self.update("guest", None, None, None, 0);
+            self.update(&mut accounts, "guest", None, None, None, 0);
+        }
+
+        accounts.index_reserved();
+        let accounts = Arc::new(accounts);
+        self.manager.0.accounts.store(accounts.clone());
+
+        // Remember any users no longer in the password file.
+        for u in before.users.iter().filter(|u| !accounts.logins.contains_key(&u.username())) {
+            self.removed.insert(u.username(), u.clone());
+
+            // Close any detached sessions, which could never be reattached.  (Not immediately, since sessions may be in
+            // use by the caller.)
+            for s in u.sessions().iter().filter(|s| s.editor().is_none()) {
+                s.send(SessionMsg::UserRemoved);
+            }
         }
     }
 }
@@ -419,6 +433,7 @@ pub fn hash_password(password: &str) -> Result<String, UserError> {
 
 const fn assert_send_sync_static<T: Send + Sync + 'static>() {}
 const _: () = {
+    assert_send_sync_static::<Accounts>();
     assert_send_sync_static::<User>();
     assert_send_sync_static::<UserError>();
     assert_send_sync_static::<UserInner>();
