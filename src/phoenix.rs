@@ -19,7 +19,7 @@ use nix::unistd::{ForkResult, dup2_stderr, dup2_stdin, dup2_stdout, fork, getpid
 use parking_lot::Mutex;
 use std::error::Error;
 use std::fmt;
-use std::fs::{self, DirBuilder, File, OpenOptions};
+use std::fs::{self, DirBuilder, File, OpenOptions, TryLockError};
 use std::io::{self, ErrorKind, Write};
 use std::os::unix::fs::{DirBuilderExt, symlink};
 use std::process::exit;
@@ -65,6 +65,7 @@ pub enum StartupError {
     LinkLog(String, io::Error), // the link to the log file can't be made
     CreateDirectory(io::Error), // LIBDIR can't be created
     ChangeDirectory(io::Error), // LIBDIR can't be entered
+    Lock(String, io::Error),    // the lock file can't be opened or locked
     Fork(io::Error),            // no process to run in the background
     Runtime(io::Error),         // Tokio can't start
 }
@@ -72,9 +73,13 @@ pub enum StartupError {
 impl Error for StartupError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
-            Self::OpenLog(_, err) | Self::LinkLog(_, err) | Self::CreateDirectory(err) | Self::ChangeDirectory(err) | Self::Fork(err) | Self::Runtime(err) => {
-                Some(err)
-            }
+            Self::OpenLog(_, err)
+            | Self::LinkLog(_, err)
+            | Self::CreateDirectory(err)
+            | Self::ChangeDirectory(err)
+            | Self::Lock(_, err)
+            | Self::Fork(err)
+            | Self::Runtime(err) => Some(err),
         }
     }
 }
@@ -86,6 +91,7 @@ impl fmt::Display for StartupError {
             Self::LinkLog(filename, err) => (format!("OpenLog(): log -> {filename}"), err),
             Self::CreateDirectory(err) => (format!("mkdir(\"{LIBDIR}\", 0700)"), err),
             Self::ChangeDirectory(err) => (format!("chdir(\"{LIBDIR}\")"), err),
+            Self::Lock(filename, err) => (format!("lock(\"{filename}\")"), err),
             Self::Fork(err) => (String::from("main(): fork()"), err),
             Self::Runtime(err) => (String::from("main(): tokio runtime"), err),
         };
@@ -112,6 +118,27 @@ pub fn open_log() -> Result<(), StartupError> {
     }
     eprintln!("Logging on \"{filename}\".");
     Ok(())
+}
+
+// Lock a file which is locked for as long as a server runs, or return None if another server has it locked.  If asked to
+// wait, wait for the other server to exit instead.
+//
+// (The lock belongs to the open file, so it passes to the process in the background, and is gone when the server exits for
+// any reason.  The file itself stays, and means nothing by itself.)
+pub fn lock_server(filename: &str, wait: bool) -> Result<Option<File>, StartupError> {
+    let error = |e| StartupError::Lock(filename.to_string(), e);
+
+    let file = OpenOptions::new().write(true).create(true).truncate(false).open(filename).map_err(error)?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(TryLockError::WouldBlock) if wait => {
+            eprintln!("Waiting for the running server to exit.");
+            file.lock().map_err(error)?;
+            Ok(Some(file))
+        }
+        Err(TryLockError::WouldBlock) => Ok(None),
+        Err(TryLockError::Error(e)) => Err(error(e)),
+    }
 }
 
 // Close log file.
@@ -327,18 +354,14 @@ pub fn main() {
         port = PORT;
     }
 
-    // If --cron option was given, check if the listening port is busy.
-    if cron && is_port_busy(port) {
-        exit(0);
-    }
-
-    if let Err(e) = start(port, debug) {
+    if let Err(e) = start(port, debug, cron) {
         error(&e);
     }
 }
 
-// Start the server, in the background unless debugging, and run it.
-pub fn start(port: i32, debug: bool) -> Result<(), PhoenixError> {
+// Start the server, in the background unless debugging, and run it.  If started by cron, do nothing if there is a server
+// running already.
+pub fn start(port: i32, debug: bool, cron: bool) -> Result<(), PhoenixError> {
     // Change to LIBDIR (create if necessary).
     if let Err(e) = std::env::set_current_dir(LIBDIR) {
         if e.kind() == ErrorKind::NotFound
@@ -347,6 +370,16 @@ pub fn start(port: i32, debug: bool) -> Result<(), PhoenixError> {
             return Err(StartupError::CreateDirectory(e).into());
         }
         std::env::set_current_dir(LIBDIR).map_err(StartupError::ChangeDirectory)?;
+    }
+
+    // Only one server can run on a port.  Binding to the port isn't enough to make sure of that, since there are cases where
+    // the system lets two servers do so, e.g. while neither is listening yet.
+    let Some(_lock) = lock_server(&format!("phoenixd-{port}.lock"), !cron)? else { return Ok(()) };
+
+    // The port can also be used by something which doesn't have this lock.  Don't wait for it if started by cron, or there
+    // would be one more server waiting each time.
+    if cron && is_port_busy(port) {
+        return Ok(());
     }
 
     // Create logs subdirectory (ignore errors since it may exist), open log.
@@ -407,6 +440,33 @@ const _: () = {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_lock_server() {
+        let path = std::env::temp_dir().join(format!("phoenix-lock-test-{}", std::process::id()));
+        let filename = path.to_str().unwrap();
+
+        // Only one server can have the lock.
+        let lock = lock_server(filename, false).unwrap().unwrap();
+        assert!(lock_server(filename, false).unwrap().is_none());
+
+        // Another can wait for it.
+        std::thread::scope(|scope| {
+            let waiting = scope.spawn(|| lock_server(filename, true).unwrap().is_some());
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            assert!(!waiting.is_finished());
+            drop(lock);
+            assert!(waiting.join().unwrap());
+        });
+
+        // The file which is left over doesn't matter.
+        assert!(path.exists());
+        assert!(lock_server(filename, false).unwrap().is_some());
+        fs::remove_file(&path).unwrap();
+
+        let err = lock_server("/nonexistent/lock", false).unwrap_err();
+        assert_eq!(err.to_string(), "lock(\"/nonexistent/lock\"): No such file or directory");
+    }
 
     #[test]
     fn test_duration() {
