@@ -147,11 +147,11 @@ impl TelnetState {
 #[repr(u8)]
 pub enum TelnetSubnegotiationState {
     Idle = 0,
-    NAWSWidthHigh = 1,
-    NAWSWidthLow = 2,
-    NAWSHeightHigh = 3,
-    NAWSHeightLow = 4,
-    NAWSDone = 5,
+    NawsWidthHigh = 1,
+    NawsWidthLow = 2,
+    NawsHeightHigh = 3,
+    NawsHeightLow = 4,
+    NawsDone = 5,
     Unknown = 6,
 }
 
@@ -160,11 +160,11 @@ impl TelnetSubnegotiationState {
     pub fn from_u8(n: u8) -> Self {
         match n {
             0 => Self::Idle,
-            1 => Self::NAWSWidthHigh,
-            2 => Self::NAWSWidthLow,
-            3 => Self::NAWSHeightHigh,
-            4 => Self::NAWSHeightLow,
-            5 => Self::NAWSDone,
+            1 => Self::NawsWidthHigh,
+            2 => Self::NawsWidthLow,
+            3 => Self::NawsHeightHigh,
+            4 => Self::NawsHeightLow,
+            5 => Self::NawsDone,
             6 => Self::Unknown,
             _ => Self::Idle,
         }
@@ -2209,7 +2209,7 @@ impl Telnet {
                         if n == TELNET_SUBNEGOTIATION_END {
                             // Subnegotiation sequence is complete.
                             match self.sb_state() {
-                                TelnetSubnegotiationState::NAWSDone => {
+                                TelnetSubnegotiationState::NawsDone => {
                                     // NAWS subnegotiation was successful; set the new size.
                                     self.set_new_width(self.naws_width());
                                     self.set_new_height(self.naws_height());
@@ -2239,7 +2239,7 @@ impl Telnet {
                             match n {
                                 TELNET_NAWS => {
                                     // NAWS subnegotiation started.
-                                    self.set_sb_state(TelnetSubnegotiationState::NAWSWidthHigh);
+                                    self.set_sb_state(TelnetSubnegotiationState::NawsWidthHigh);
                                 }
                                 _ => {
                                     // Unknown option subnegotiation started; ignore it.
@@ -2247,25 +2247,25 @@ impl Telnet {
                                 }
                             }
                         }
-                        TelnetSubnegotiationState::NAWSWidthHigh => {
+                        TelnetSubnegotiationState::NawsWidthHigh => {
                             // Get high byte of terminal width.
                             self.set_naws_width(n as i32 * 256);
-                            self.set_sb_state(TelnetSubnegotiationState::NAWSWidthLow);
+                            self.set_sb_state(TelnetSubnegotiationState::NawsWidthLow);
                         }
-                        TelnetSubnegotiationState::NAWSWidthLow => {
+                        TelnetSubnegotiationState::NawsWidthLow => {
                             // Get low byte of terminal width.
                             self.set_naws_width(self.naws_width() + n as i32);
-                            self.set_sb_state(TelnetSubnegotiationState::NAWSHeightHigh);
+                            self.set_sb_state(TelnetSubnegotiationState::NawsHeightHigh);
                         }
-                        TelnetSubnegotiationState::NAWSHeightHigh => {
+                        TelnetSubnegotiationState::NawsHeightHigh => {
                             // Get high byte of terminal height.
                             self.set_naws_height(n as i32 * 256);
-                            self.set_sb_state(TelnetSubnegotiationState::NAWSHeightLow);
+                            self.set_sb_state(TelnetSubnegotiationState::NawsHeightLow);
                         }
-                        TelnetSubnegotiationState::NAWSHeightLow => {
+                        TelnetSubnegotiationState::NawsHeightLow => {
                             // Get low byte of terminal height.
                             self.set_naws_height(self.naws_height() + n as i32);
-                            self.set_sb_state(TelnetSubnegotiationState::NAWSDone);
+                            self.set_sb_state(TelnetSubnegotiationState::NawsDone);
                         }
                         _ => {
                             // Ignore subnegotiation data in other states.
