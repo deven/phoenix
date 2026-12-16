@@ -27,6 +27,7 @@
 
 #![deny(rust_2018_idioms, nonstandard_style, unused_must_use, clippy::all)]
 
+pub mod atomic;
 pub mod block;
 pub mod constants;
 pub mod discussion;

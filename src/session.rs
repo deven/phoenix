@@ -31,24 +31,83 @@ use std::sync::{Arc, LazyLock};
 use unicase::UniCase;
 
 // Degrees of "away" status.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum AwayState {
-    Here,
-    Away,
-    Busy,
-    Gone,
+    Here = 0,
+    Away = 1,
+    Busy = 2,
+    Gone = 3,
+}
+
+impl Default for AwayState {
+    #[inline]
+    fn default() -> Self {
+        AwayState::Here
+    }
+}
+
+impl From<AwayState> for u8 {
+    #[inline]
+    fn from(state: AwayState) -> u8 {
+        state as u8
+    }
+}
+
+impl From<u8> for AwayState {
+    #[inline]
+    fn from(value: u8) -> Self {
+        match value {
+            0 => AwayState::Here,
+            1 => AwayState::Away,
+            2 => AwayState::Busy,
+            3 => AwayState::Gone,
+            _ => AwayState::default(),
+        }
+    }
 }
 
 // Login states, which select the function to process an input line.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum LoginState {
-    PreLogin,
-    AwaitingLogin,
-    AwaitingPassword,
-    AwaitingName,
-    AwaitingBlurb,
-    AwaitingTransferConfirmation,
-    LoggedIn,
+    PreLogin = 0,
+    AwaitingLogin = 1,
+    AwaitingPassword = 2,
+    AwaitingName = 3,
+    AwaitingBlurb = 4,
+    AwaitingTransferConfirmation = 5,
+    LoggedIn = 6,
+}
+
+impl Default for LoginState {
+    #[inline]
+    fn default() -> Self {
+        LoginState::PreLogin
+    }
+}
+
+impl From<LoginState> for u8 {
+    #[inline]
+    fn from(state: LoginState) -> u8 {
+        state as u8
+    }
+}
+
+impl From<u8> for LoginState {
+    #[inline]
+    fn from(value: u8) -> Self {
+        match value {
+            0 => LoginState::PreLogin,
+            1 => LoginState::AwaitingLogin,
+            2 => LoginState::AwaitingPassword,
+            3 => LoginState::AwaitingName,
+            4 => LoginState::AwaitingBlurb,
+            5 => LoginState::AwaitingTransferConfirmation,
+            6 => LoginState::LoggedIn,
+            _ => LoginState::default(),
+        }
+    }
 }
 
 // Session and/or discussion found to match a sendlist string, each with the
