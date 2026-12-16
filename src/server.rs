@@ -12,7 +12,7 @@ use crate::config::Config;
 use crate::connection::{Connection, ConnectionMsg};
 use crate::directory::Directory;
 use crate::discussion::Discussion;
-use crate::inherit::{Inherited, pass_on};
+use crate::inherit::pass_on;
 use crate::logging::close_log;
 use crate::login::Login;
 use crate::phoenix::{SERVER_PATH, crash, duration, quit, system_uptime};
@@ -183,17 +183,12 @@ impl Server {
 
     // Create the server, listening on its port.
     pub fn new(config: Config) -> Result<Self, ServerError> {
-        Self::with_files(config, &mut Inherited::default(), None)
+        let listener = Self::listen(config.telnet_addr())?;
+        Ok(Self::with_files(config, listener, None))
     }
 
-    // Create the server, with the listening socket it inherited, if any, and its lock file.
-    pub fn with_files(config: Config, inherited: &mut Inherited, lock: Option<File>) -> Result<Self, ServerError> {
-        let addr = config.telnet_addr();
-        let listener = match inherited.listener(addr) {
-            Some(listener) => listener,
-            None => Self::listen(addr)?,
-        };
-
+    // Create the server, with its listening socket and its lock file.
+    pub fn with_files(config: Config, listener: std::net::TcpListener, lock: Option<File>) -> Self {
         // Mark server start with current time and system uptime if available.
         let server_start_time = Timestamp::now().time();
         let server_start_uptime = system_uptime();
@@ -202,7 +197,7 @@ impl Server {
         DEFAULTS.insert(String::from("time_format"), String::from(config.time_format.as_str()));
 
         let (tx, rx) = mpsc::unbounded_channel();
-        Ok(Server(Arc::new(ServerInner {
+        Server(Arc::new(ServerInner {
             listener,
             lock,
             stopping: AtomicBool::new(false),
@@ -215,7 +210,7 @@ impl Server {
             restarting: AtomicBool::new(false),
             server_start_time,
             server_start_uptime,
-        })))
+        }))
     }
 
     pub fn config(&self) -> &Config {

@@ -35,6 +35,7 @@ pub struct Config {
     pub config_file: Option<PathBuf>, // configuration file, if it isn't the usual one
     pub lib_dir: PathBuf,             // directory the server runs in
     pub debug: bool,                  // run in the foreground?
+    pub user: Option<String>,         // user to run as, if started by root
     pub log: String,                  // what to log
     pub bind_addr: IpAddr,            // address to listen on
     pub telnet_port: u16,             // TCP port to listen on for TELNET
@@ -86,6 +87,7 @@ impl Default for Config {
             config_file: None,
             lib_dir: PathBuf::from(LIBDIR),
             debug: false,
+            user: None,
             log: String::from("info"),
             bind_addr: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
             telnet_port: PORT,
@@ -120,6 +122,10 @@ pub struct Options {
     /// Run in the foreground
     #[arg(long, value_name = "BOOL", env = "PHOENIX_DEBUG", num_args = 0..=1, require_equals = true, default_missing_value = "true", value_parser = BoolishValueParser::new())]
     pub debug: Option<bool>,
+
+    /// User to run as once the port is open, if started by root
+    #[arg(long, value_name = "USER", env = "PHOENIX_USER")]
+    pub user: Option<String>,
 
     /// What to log: "error", "warn", "info", "debug" or "trace", also for single modules, e.g.
     /// "info,phoenix_cmc::session=debug" [default: info]
@@ -252,6 +258,7 @@ impl Config {
             config_file,
             lib_dir: absolute_path(&options.lib_dir.or(file.lib_dir).unwrap_or(defaults.lib_dir))?,
             debug: options.debug.or(file.debug).unwrap_or(defaults.debug),
+            user: options.user.or(file.user),
             log: options.log.or(file.log).unwrap_or(defaults.log),
             bind_addr: match (options.bind_addr.or(file.bind_addr), options.ipv6.or(file.ipv6)) {
                 (Some(IpAddr::V4(addr)), Some(true)) => {

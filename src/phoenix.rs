@@ -17,9 +17,13 @@ use crate::server::{Server, is_port_busy};
 use crate::session::Session;
 use crate::string::{isspace, scan_int, strerror};
 use clap::Parser;
+use nix::errno::Errno;
 use nix::sys::wait::{WaitStatus, wait};
-use nix::unistd::{ForkResult, dup2_stderr, dup2_stdin, dup2_stdout, fork, getpid, setsid};
+use nix::unistd::{
+    ForkResult, ROOT, Uid, User, dup2_stderr, dup2_stdin, dup2_stdout, fork, geteuid, getpid, initgroups, setegid, seteuid, setresgid, setresuid, setsid,
+};
 use std::error::Error;
+use std::ffi::CString;
 use std::fmt;
 use std::fs::{self, DirBuilder, File, OpenOptions, TryLockError};
 use std::io::{self, ErrorKind};
@@ -67,6 +71,10 @@ pub enum StartupError {
     CreateDirectory(PathBuf, io::Error), // the library directory can't be created
     ChangeDirectory(PathBuf, io::Error), // the library directory can't be entered
     Lock(String, io::Error),             // the lock file can't be opened or locked
+    Root,                                // started by root, with no user to run as
+    UnknownUser(String),                 // there is no such user to run as
+    OtherUser(String),                   // not started by root, so the server can't run as this user
+    ChangeUser(String, io::Error),       // the server can't change to this user
     Fork(io::Error),                     // no process to run in the background
     Runtime(io::Error),                  // Tokio can't start
 }
@@ -79,8 +87,10 @@ impl Error for StartupError {
             | Self::CreateDirectory(_, err)
             | Self::ChangeDirectory(_, err)
             | Self::Lock(_, err)
+            | Self::ChangeUser(_, err)
             | Self::Fork(err)
             | Self::Runtime(err) => Some(err),
+            Self::Root | Self::UnknownUser(_) | Self::OtherUser(_) => None,
         }
     }
 }
@@ -93,6 +103,10 @@ impl fmt::Display for StartupError {
             Self::CreateDirectory(path, err) => (format!("mkdir(\"{}\", 0700)", path.display()), err),
             Self::ChangeDirectory(path, err) => (format!("chdir(\"{}\")", path.display()), err),
             Self::Lock(filename, err) => (format!("lock(\"{filename}\")"), err),
+            Self::Root => return write!(f, "The server shouldn't run as root.  Set \"user\" to the user to run as, e.g. with \"--user\"."),
+            Self::UnknownUser(user) => return write!(f, "user: There is no user \"{user}\"."),
+            Self::OtherUser(user) => return write!(f, "user: Only root can start the server as user \"{user}\"."),
+            Self::ChangeUser(user, err) => (format!("user \"{user}\""), err),
             Self::Fork(err) => (String::from("main(): fork()"), err),
             Self::Runtime(err) => (String::from("main(): tokio runtime"), err),
         };
@@ -120,6 +134,42 @@ pub fn lock_server(filename: &str, wait: bool) -> Result<Option<File>, StartupEr
         Err(TryLockError::WouldBlock) => Ok(None),
         Err(TryLockError::Error(e)) => Err(error(e)),
     }
+}
+
+// Find out which user the server has to change to after it has opened its port, if any.  (Only root can do that, and the server
+// never stays root unless it is asked to.)
+pub fn user_to_run_as(name: Option<&str>, current: Uid) -> Result<Option<User>, StartupError> {
+    let Some(name) = name else {
+        return if current.is_root() { Err(StartupError::Root) } else { Ok(None) };
+    };
+    let user = User::from_name(name).map_err(|e| StartupError::ChangeUser(name.to_string(), e.into()))?;
+    let user = user.ok_or_else(|| StartupError::UnknownUser(name.to_string()))?;
+    if user.uid == current {
+        Ok(None) // (This is the case when the server restarts.)
+    } else if current.is_root() {
+        Ok(Some(user))
+    } else {
+        Err(StartupError::OtherUser(name.to_string()))
+    }
+}
+
+// Act as another user, so that root never opens files in a directory which this user can change.  The privileges of root can be
+// taken back to open a port which is reserved for it.
+fn act_as(user: &User) -> Result<(), StartupError> {
+    let error = |e: Errno| StartupError::ChangeUser(user.name.clone(), e.into());
+
+    let name = CString::new(user.name.as_str()).map_err(|e| StartupError::ChangeUser(user.name.clone(), e.into()))?;
+    initgroups(&name, user.gid).map_err(error)?;
+    setegid(user.gid).map_err(error)?;
+    seteuid(user.uid).map_err(error)
+}
+
+// Give up the privileges of root for good.  (The user ID goes last, since only root can change the group ID.)
+fn change_to(user: &User) -> Result<(), StartupError> {
+    let error = |e: Errno| StartupError::ChangeUser(user.name.clone(), e.into());
+
+    setresgid(user.gid, user.gid, user.gid).map_err(error)?;
+    setresuid(user.uid, user.uid, user.uid).map_err(error)
 }
 
 // Report an error and exit.
@@ -248,6 +298,12 @@ pub fn start(config: Config, mut inherited: Inherited, cron: bool) -> Result<(),
     let port = config.telnet_port;
     let debug = config.debug;
 
+    // Act as the user to run as, if started by root.
+    let user = user_to_run_as(config.user.as_deref(), geteuid())?;
+    if let Some(user) = &user {
+        act_as(user)?;
+    }
+
     // Change to library directory (create if necessary).
     let lib_dir = &config.lib_dir;
     if let Err(e) = std::env::set_current_dir(lib_dir) {
@@ -270,10 +326,22 @@ pub fn start(config: Config, mut inherited: Inherited, cron: bool) -> Result<(),
         },
     };
 
+    // Take the privileges of root back to open the port, if started by root.
+    if user.is_some() {
+        seteuid(ROOT).map_err(|e| StartupError::ChangeUser(String::from("root"), e.into()))?;
+    }
+
     // The port can also be used by something which doesn't have this lock.  Don't wait for it if started by cron, or there
     // would be one more server waiting each time.
-    if cron && is_port_busy(config.telnet_addr()) {
+    let addr = config.telnet_addr();
+    if cron && is_port_busy(addr) {
         return Ok(());
+    }
+
+    // Open listening port, and change to the user to run as for good.
+    let listener = inherited.listener(addr).map_or_else(|| Server::listen(addr), Ok)?;
+    if let Some(user) = &user {
+        change_to(user)?;
     }
 
     // Create logs subdirectory (ignore errors since it may exist), open log.
@@ -283,8 +351,7 @@ pub fn start(config: Config, mut inherited: Inherited, cron: bool) -> Result<(),
     // Create discussion A, so that it exists before anyone signs on.
     Session::ensure_discussion_a();
 
-    // Open listening port.
-    let server = Server::with_files(config, &mut inherited, Some(lock))?;
+    let server = Server::with_files(config, listener, Some(lock));
 
     // Fork subprocess and exit parent.
     if debug {
@@ -334,6 +401,24 @@ const _: () = {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_user_to_run_as() {
+        let current = User::from_uid(Uid::current()).unwrap().unwrap();
+        let other = Uid::from_raw(current.uid.as_raw() + 1); // (Not root.)
+        let name = |name, current| user_to_run_as(name, current).map(|user| user.map(|user| user.name)).map_err(|e| e.to_string());
+
+        // Root has to say which user to run as, even if it is root.
+        assert!(name(None, ROOT).unwrap_err().starts_with("The server shouldn't run as root."));
+        assert_eq!(name(Some("root"), ROOT), Ok(None));
+        assert_eq!(name(Some("nobody"), ROOT), Ok(Some(String::from("nobody"))));
+        assert_eq!(name(Some("no such user"), ROOT).unwrap_err(), "user: There is no user \"no such user\".");
+
+        // Anyone else can only run the server as themselves.  (This is also how it is restarted.)
+        assert_eq!(name(None, other), Ok(None));
+        assert_eq!(name(Some(&current.name), current.uid), Ok(None));
+        assert_eq!(name(Some("root"), other).unwrap_err(), "user: Only root can start the server as user \"root\".");
+    }
 
     #[test]
     fn test_lock_server() {

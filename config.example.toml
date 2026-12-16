@@ -10,6 +10,10 @@
 # Run in the foreground?
 debug = false
 
+# User to run as, if started by root.  The port is opened before that, so it can be one which is reserved for root.  The
+# server doesn't run as root unless this is "root", which isn't recommended.
+#user = "phoenix"
+
 # What to log: "error", "warn", "info", "debug" or "trace", also for single modules, e.g. "info,phoenix_cmc::session=debug".
 log = "info"
 
@@ -21,8 +25,8 @@ ipv6 = false
 #bind_addr = "0.0.0.0"
 
 [telnet]
-# TCP port to listen on.  Ports below 1024, like the standard port 23, are normally reserved for root.  Don't run the server
-# as root for that; allow the program to use them instead (on Linux):
+# TCP port to listen on.  Ports below 1024, like the standard port 23, are normally reserved for root.  To use one, either start
+# the server as root, with "user" set to the user it should run as, or allow the program to use them (on Linux):
 #     setcap cap_net_bind_service=+ep /usr/local/sbin/phoenixd
 port = 9999
 
