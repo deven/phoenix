@@ -15,7 +15,7 @@ use crate::output::*;
 use crate::outstr::OutputStream;
 use crate::phoenix::{SERVER, match_, trim};
 use crate::server::Server;
-use crate::session::Session;
+use crate::session::{Session, SessionMsg};
 use crate::terminal::Terminal;
 use crate::text::Text;
 use crate::timestamp::Timestamp;
@@ -276,8 +276,24 @@ impl Login {
         terminal.set_prompt(prompt);
     }
 
-    // Process an input line: call the input line processor for the current login state.  (The response isn't
-    // recorded; a login has no history.)
+    // Process an input line, as an event of its own.  The terminal then goes home with the response, unless the login
+    // is finished: the session which it created or attached its connection to takes the terminal.
+    pub fn input_line(&self, editor: &Editor, mut terminal: Terminal) {
+        let login = self.clone();
+        let editor = editor.clone();
+        tokio::spawn(async move {
+            let _server = SERVER.lock().await;
+            login.handle_input(&mut terminal).await;
+            match editor.session() {
+                Some(session) => session.send(SessionMsg::Attach(terminal, editor)),
+                None => terminal.release(),
+            }
+            login.server().notify();
+        });
+    }
+
+    // Call the input line processor for the current login state.  (The response isn't recorded; a login has no
+    // history.)
     pub async fn handle_input(&self, terminal: &mut Terminal) {
         self.0.pending.dequeue(); // Dequeue all acknowledged output.
 
@@ -289,11 +305,6 @@ impl Login {
             LoginState::AwaitingBlurb => self.handle_blurb_input(terminal, &line).await,
             LoginState::AwaitingTransferConfirmation => self.handle_transfer_input(terminal, &line).await,
         }
-    }
-
-    // The response to an input line has been displayed.
-    pub fn input_done(&self, editor: &Editor) {
-        self.0.pending.send(Some(editor));
     }
 
     // queue output byte
@@ -318,8 +329,10 @@ impl Login {
     }
 
     // Output acknowledgement.
-    pub fn acknowledge_output(&self) {
-        self.0.pending.acknowledge();
+    pub fn acknowledge_output(&self, count: usize) {
+        for _ in 0..count {
+            self.0.pending.acknowledge();
+        }
     }
 
     // Print user's reserved names.

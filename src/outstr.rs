@@ -96,9 +96,7 @@ impl OutputStream {
         let mut queue = self.0.lock();
         let sent = queue.sent;
         queue.sent = queue.objects.len();
-        for output in queue.objects.iter().skip(sent).filter_map(|node| node.output.clone()) {
-            editor.deliver(output);
-        }
+        editor.deliver(queue.objects.iter().skip(sent).filter_map(|node| node.output.clone()).collect());
     }
 
     // Remove an output object from the queue: that very object, as the C++ compares pointers.

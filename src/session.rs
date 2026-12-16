@@ -18,7 +18,6 @@ use crate::editor::Editor;
 use crate::format_text;
 use crate::login::Login;
 use crate::name::Name;
-use crate::outbuf::OutputBuffer;
 use crate::output::*;
 use crate::outstr::OutputStream;
 use crate::phoenix::{SERVER, getword, log, match_, system_uptime, trim};
@@ -30,10 +29,11 @@ use crate::terminal::Terminal;
 use crate::text::Text;
 use crate::timestamp::Timestamp;
 use crate::user::{USER_MANAGER, User};
-use parking_lot::{Mutex, MutexGuard};
+use std::collections::VecDeque;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock};
+use tokio::sync::mpsc;
 use unicase::UniCase;
 
 // Degrees of "away" status.
@@ -66,6 +66,118 @@ pub static DEFAULTS: LazyLock<AtomicHashMap<String, String>> = LazyLock::new(|| 
     AtomicHashMap::new(map)
 });
 
+// Messages to a session.
+#[derive(Debug)]
+pub enum SessionMsg {
+    Enqueue(Arc<Output>),        // output for the session history
+    Acknowledged(Editor, usize), // the editor's connection has acknowledged this many more entries of the history
+    InputLine(Terminal),         // an input line, in the terminal it was typed on
+    Attach(Terminal, Editor),    // a login has created this session or attached to it, and is finished with the terminal
+    Detached(Editor),            // the session was detached from the editor
+    Closed,                      // the session has closed
+}
+
+// Session actor: the state of a session which only its own task uses.  The task lasts for as long as the session is
+// signed on, attached to a connection or not.
+#[derive(Debug)]
+pub struct SessionObj {
+    session: Session,                        // handle of this session
+    rx: mpsc::UnboundedReceiver<SessionMsg>, // mailbox of this session
+    history: OutputStream,                   // session history: output which hasn't been acknowledged
+    to: Option<Editor>,                      // editor which the history is sent to, while attached
+}
+
+impl SessionObj {
+    // Act on the messages sent to this session, until it has closed.
+    pub async fn run(mut self) {
+        let mut batch = VecDeque::new();
+        loop {
+            let msg = match batch.pop_front() {
+                Some(msg) => msg,
+                None => match self.rx.recv().await {
+                    Some(msg) => msg,
+                    None => return,
+                },
+            };
+            match msg {
+                SessionMsg::Enqueue(out) => {
+                    self.history.enqueue(None, out);
+
+                    // Take the rest of the output which the same event is sending, so that the editor gets all of it
+                    // together.  (Every event is handled under the server lock, so when the lock has been taken, that
+                    // event is over and its output is waiting.)
+                    if batch.is_empty() {
+                        drop(SERVER.lock().await);
+                        while let Ok(msg) = self.rx.try_recv() {
+                            batch.push_back(msg);
+                        }
+                    }
+                    while let Some(SessionMsg::Enqueue(_)) = batch.front()
+                        && let Some(SessionMsg::Enqueue(out)) = batch.pop_front()
+                    {
+                        self.history.enqueue(None, out);
+                    }
+                    self.history.send(self.to.as_ref());
+                }
+                SessionMsg::Acknowledged(editor, count) => {
+                    // (An acknowledgement from a connection which the session has left means nothing now.)
+                    if self.to.as_ref() == Some(&editor) {
+                        for _ in 0..count {
+                            self.history.acknowledge();
+                        }
+                    }
+                }
+                SessionMsg::InputLine(mut terminal) => {
+                    self.history.dequeue(); // Dequeue all acknowledged output.
+
+                    let _server = SERVER.lock().await;
+                    let line = terminal.take_line();
+                    if self.session.signed_on() {
+                        self.session.process_input(&mut terminal, &line).await;
+                    }
+                    let line = terminal.line_echoed().then_some(line);
+                    self.respond(terminal, line);
+                    self.session.server().notify();
+                }
+                SessionMsg::Attach(terminal, editor) => {
+                    if self.to.as_ref() == Some(&editor) {
+                        // The session was just created for this connection.  (The blurb was typed at the last prompt of
+                        // the login, so it isn't recorded as an input line.)
+                        self.respond(terminal, None);
+                    } else {
+                        terminal.release();
+
+                        // Review detached output.
+                        self.history.enqueue(None, TextOutput::new("*** End of reviewed output. ***\n").into());
+                        self.history.attach(Some(&editor));
+                        self.to = Some(editor);
+                    }
+                }
+                SessionMsg::Detached(editor) => {
+                    if self.to.as_ref() == Some(&editor) {
+                        self.to = None;
+                    }
+                }
+                SessionMsg::Closed => return,
+            }
+        }
+    }
+
+    // Send the terminal home with the response to an input line, after recording the line and its response in the
+    // session history, if they are to be recorded.
+    fn respond(&self, mut terminal: Terminal, line: Option<String>) {
+        if terminal.recorded() && self.session.signed_on() && self.session.editor().is_some() {
+            let response = terminal.take_response();
+            if line.as_ref().is_some_and(|line| !line.is_empty()) || !response.is_empty() {
+                let entry: Arc<Output> = Interaction::new(terminal.id(), line.map(Text::from), response).into();
+                self.history.enqueue_sent(entry.clone());
+                terminal.set_entry(entry);
+            }
+        }
+        terminal.release();
+    }
+}
+
 // Session handle.  (This is cheap to clone; all clones refer to the same session.)
 #[derive(Clone)]
 pub struct Session(pub Arc<SessionInner>);
@@ -87,11 +199,7 @@ pub struct SessionInner {
     pub server: Server,                           // server this session belongs to
     pub user: AtomicUserOption,                   // user this session belongs to
     pub editor: AtomicEditorOption,               // editor of the connection for this session
-    pub output_buffer: Mutex<OutputBuffer>,       // temporary output buffer
-    pub pending: OutputStream,                    // pending output stream
-    pub handling: AtomicBool,                     // input line being processed?
-    pub deferred: Mutex<Vec<Arc<Output>>>,        // output held back while an input line is processed
-    pub review: AtomicBool,                       // detached output to be reviewed?
+    pub tx: mpsc::UnboundedSender<SessionMsg>,    // mailbox of this session
     pub user_vars: AtomicHashMap<String, String>, // session-level user variables
     pub sys_vars: AtomicHashMap<String, String>,  // session-level system variables
     pub login_time: AtomicTimestamp,              // time logged in
@@ -143,16 +251,13 @@ impl Session {
     pub fn new(login: &Login, user: &User, t: &Editor) -> Self {
         let id = SESSION_COUNTER.fetch_add(1, Ordering::Relaxed);
         let created = login.created();
+        let (tx, rx) = mpsc::unbounded_channel();
         let session = Session(Arc::new(SessionInner {
             id,
             server: login.server(),
             user: AtomicUserOption::new(Some(user.clone())),
             editor: AtomicEditorOption::new(Some(t.clone())), // Save Editor handle.
-            output_buffer: Mutex::new(OutputBuffer::new()),
-            pending: OutputStream::new(),
-            handling: AtomicBool::new(true), // The session is created while the blurb is processed.
-            deferred: Mutex::new(Vec::new()),
-            review: AtomicBool::new(false),
+            tx,
             user_vars: AtomicHashMap::empty(),
             sys_vars: AtomicHashMap::empty(),
             login_time: AtomicTimestamp::new(created),
@@ -173,13 +278,10 @@ impl Session {
             oops_text: AtomicText::new(Text::from("Oops!  Sorry, that last message was intended for someone else...")),
         }));
 
-        // Take over the output of the login: anything which the connection hasn't acknowledged yet, and anything
-        // still in its output buffer.
-        session.0.pending.take_over(&login.0.pending);
-        let buf = login.output_buffer().get_data();
-        if let Some(buf) = buf {
-            session.output(&buf);
-        }
+        // Start the task of this session.  Its history begins with the output of the login which hasn't been acknowledged.
+        let history = OutputStream::new();
+        history.take_over(&login.0.pending);
+        tokio::spawn(SessionObj { session: session.clone(), rx, history, to: Some(t.clone()) }.run());
 
         session
     }
@@ -225,11 +327,6 @@ impl Session {
     // Return a single-character detached indicator.
     pub fn detached_indicator(&self) -> &str {
         if self.editor().is_some() { " " } else { "~" }
-    }
-
-    // Get the temporary output buffer.
-    pub fn output_buffer(&self) -> MutexGuard<'_, OutputBuffer> {
-        self.0.output_buffer.lock()
     }
 
     pub fn get_user_var(&self, key: impl AsRef<str>) -> Option<String> {
@@ -480,9 +577,6 @@ impl Session {
         self.do_howmany(terminal, "").await;
 
         editor.clear_history(); // Reset input history.
-
-        // (The blurb was typed at the last prompt of the login, so it isn't recorded as an input line.)
-        self.record_response(terminal, None);
     }
 
     // Close session.
@@ -525,7 +619,7 @@ impl Session {
         self.set_last_message(None);
         self.set_default_sendlist(None);
         self.set_last_sendlist(None);
-        self.0.pending.reset();
+        self.send(SessionMsg::Closed);
     }
 
     // Transfer session to the editor of a connection.
@@ -542,7 +636,6 @@ impl Session {
         old.display("*** This session has been transferred to a new connection. ***\n");
         old.close(true);
         self.enqueue_others(TransferNotify::new(self.name()));
-        self.0.review.store(true, Ordering::Relaxed); // Review detached output.
     }
 
     // Attach session to the editor of a connection.
@@ -553,7 +646,6 @@ impl Session {
         let fd = t.fd();
         log!("Attach: {who} on fd {fd}.");
         self.enqueue_others(AttachNotify::new(self.name()));
-        self.0.review.store(true, Ordering::Relaxed); // Review detached output.
     }
 
     // Detach session from the editor of a connection.
@@ -572,50 +664,11 @@ impl Session {
                 }
                 self.enqueue_others(DetachNotify::new(self.name(), intentional));
                 self.set_editor(None);
-                self.enqueue_deferred(); // (Nothing is being processed for a detached session.)
+                self.send(SessionMsg::Detached(t.clone()));
             }
         } else {
             self.close(true, None);
         }
-    }
-
-    // Process an input line.
-    pub async fn handle_input(&self, terminal: &mut Terminal) {
-        self.0.pending.dequeue(); // Dequeue all acknowledged output.
-
-        // Any output for this session while the line is processed waits until its response has been displayed.
-        self.0.handling.store(true, Ordering::Relaxed);
-        let line = terminal.take_line();
-        self.process_input(terminal, &line).await;
-        let line = terminal.line_echoed().then_some(line);
-        self.record_response(terminal, line);
-    }
-
-    // Record an input line and the response to it in the session history, if they are to be recorded.  The response goes
-    // home to the editor with the terminal, so the editor already has it.
-    pub fn record_response(&self, terminal: &mut Terminal, line: Option<String>) {
-        if !terminal.recorded() || !self.signed_on() || self.editor().is_none() {
-            return;
-        }
-        let response = terminal.take_response();
-        if line.as_ref().is_none_or(|line| line.is_empty()) && response.is_empty() {
-            return;
-        }
-        let entry: Arc<Output> = Interaction::new(terminal.id(), line.map(Text::from), response).into();
-        self.0.pending.enqueue_sent(entry.clone());
-        terminal.set_entry(entry);
-    }
-
-    // The response to an input line has been displayed.  Send any output for this session which arrived while the
-    // line was processed, and review the detached output if the session was just attached.
-    pub fn input_done(&self, editor: &Editor) {
-        if self.editor().is_some_and(|e| e == *editor) && self.0.review.swap(false, Ordering::Relaxed) {
-            self.0.handling.store(false, Ordering::Relaxed);
-            self.0.pending.attach(Some(editor));
-            self.output("*** End of reviewed output. ***\n");
-            self.enqueue_output();
-        }
-        self.enqueue_deferred();
     }
 
     // Remove a discussion from the user's list of discussions.
@@ -632,24 +685,10 @@ impl Session {
         }
     }
 
-    // queue output byte
-    pub fn output_char(&self, byte: char) {
-        self.output_buffer().out(&[byte as u8]);
-    }
-
-    // queue output data
-    pub fn output(&self, buf: &str) {
-        let mut output = self.output_buffer();
-        for byte in buf.chars() {
-            output.out(&[byte as u8]);
-        }
-    }
-
     // Print to all sessions.
     pub fn announce(msg: &str) {
         for session in Self::sessions() {
-            session.output(msg);
-            session.enqueue_output();
+            session.enqueue(TextOutput::new(msg));
         }
 
         for login in Login::logins() {
@@ -658,39 +697,15 @@ impl Session {
         }
     }
 
-    // Enqueue output buffer.
-    pub fn enqueue_output(&self) {
-        let buf = self.output_buffer().get_data();
-        if let Some(buf) = buf {
-            self.enqueue_object(TextOutput::new(buf).into());
-        }
+    // Send a message to this session.  (If the session has closed, the message means nothing.)
+    pub fn send(&self, msg: SessionMsg) {
+        let _ = self.0.tx.send(msg);
     }
 
-    // Enqueue output buffer and object.
+    // Enqueue an output object.  (It joins the session history when the session receives it: if the session is
+    // processing an input line, that is after the line and its response.)
     pub fn enqueue(&self, out: impl Into<Arc<Output>>) {
-        let out = out.into();
-        self.enqueue_output();
-        self.enqueue_object(out);
-    }
-
-    // Enqueue an output object.  While an input line of this session is being processed, output for the session is
-    // held back: it follows the response to the line, in the session history and on the terminal.  (An actor wouldn't
-    // receive it until it had finished with the line.)
-    pub fn enqueue_object(&self, out: Arc<Output>) {
-        if self.0.handling.load(Ordering::Relaxed) {
-            self.0.deferred.lock().push(out);
-        } else {
-            self.0.pending.enqueue(self.editor().as_ref(), out);
-        }
-    }
-
-    // Enqueue the output which was held back while an input line was processed.
-    pub fn enqueue_deferred(&self) {
-        self.0.handling.store(false, Ordering::Relaxed);
-        let deferred = std::mem::take(&mut *self.0.deferred.lock());
-        for out in deferred {
-            self.0.pending.enqueue(self.editor().as_ref(), out);
-        }
+        self.send(SessionMsg::Enqueue(out.into()));
     }
 
     // Enqueue output to others.
@@ -701,11 +716,6 @@ impl Session {
                 session.enqueue(out.clone());
             }
         }
-    }
-
-    // Output acknowledgement.
-    pub fn acknowledge_output(&self) {
-        self.0.pending.acknowledge();
     }
 
     // Find sessions/discussions matching sendlist string.
@@ -3325,6 +3335,8 @@ const fn assert_send_sync_static<T: Send + Sync + 'static>() {}
 const _: () = {
     assert_send_sync_static::<Sendable>();
     assert_send_sync_static::<AwayState>();
+    assert_send_sync_static::<SessionMsg>();
+    assert_send_sync_static::<SessionObj>();
     assert_send_sync_static::<Session>();
     assert_send_sync_static::<SessionInner>();
 };

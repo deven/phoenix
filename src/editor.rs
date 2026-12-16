@@ -14,7 +14,7 @@ use crate::name::Name;
 use crate::output::{MessageType, Output, TextOutput};
 use crate::phoenix::SERVER;
 use crate::sendlist::Sendlist;
-use crate::session::Session;
+use crate::session::{Session, SessionMsg};
 use crate::string::{isalpha, islower, isupper, length};
 use crate::telnet::{ConnectionMsg, Telnet, TelnetInner};
 use crate::terminal::{Terminal, TerminalType};
@@ -66,17 +66,17 @@ pub enum EchoControl {
 // acts on them in the order they arrive.
 #[derive(Debug)]
 pub enum EditorMsg {
-    Input(Vec<u8>),      // from the connection: input which isn't part of the connection's protocol
-    EraseChar,           // from the connection: its protocol's command to erase the last character
-    EraseLine,           // from the connection: its protocol's command to erase the input line
-    Resized(i32, i32),   // from the connection: the width and height of the client's window
-    Delivered(usize),    // from the connection: this many more entries of the session history have been acknowledged
-    Closed,              // from the connection: it has closed
-    Output(Arc<Output>), // an entry of the session history to display, and to have acknowledged
-    Text(String),        // text to display which isn't in a session history
-    Terminal(Terminal),  // the terminal coming home, with the response to an input line or with the first prompt
-    ResetHistory,        // forget the input history
-    Close(bool),         // close the connection (draining it first, or not)
+    Input(Vec<u8>),           // from the connection: input which isn't part of the connection's protocol
+    EraseChar,                // from the connection: its protocol's command to erase the last character
+    EraseLine,                // from the connection: its protocol's command to erase the input line
+    Resized(i32, i32),        // from the connection: the width and height of the client's window
+    Delivered(usize),         // from the connection: this many more entries of the session history have been acknowledged
+    Closed,                   // from the connection: it has closed
+    Output(Vec<Arc<Output>>), // entries of the session history to display, and to have acknowledged
+    Text(String),             // text to display which isn't in a session history
+    Terminal(Terminal),       // the terminal coming home, with the response to an input line or with the first prompt
+    ResetHistory,             // forget the input history
+    Close(bool),              // close the connection (draining it first, or not)
 }
 
 // Input kept while the terminal is away.
@@ -96,35 +96,19 @@ pub enum Attached {
 }
 
 impl Attached {
-    // Enqueue output buffer.
-    pub fn enqueue_output(&self) {
+    // Entries of the output have been acknowledged.
+    pub fn acknowledge_output(&self, editor: &Editor, count: usize) {
         match self {
-            Attached::Login(login) => login.enqueue_output(),
-            Attached::Session(session) => session.enqueue_output(),
+            Attached::Login(login) => login.acknowledge_output(count),
+            Attached::Session(session) => session.send(SessionMsg::Acknowledged(editor.clone(), count)),
         }
     }
 
-    // Output acknowledgement.
-    pub fn acknowledge_output(&self) {
+    // Process an input line, which is in the terminal.  The terminal goes home with the response.
+    pub fn input_line(&self, editor: &Editor, terminal: Terminal) {
         match self {
-            Attached::Login(login) => login.acknowledge_output(),
-            Attached::Session(session) => session.acknowledge_output(),
-        }
-    }
-
-    // Process an input line, which is in the terminal.  The response is left in the terminal.
-    pub async fn handle_input(&self, terminal: &mut Terminal) {
-        match self {
-            Attached::Login(login) => login.handle_input(terminal).await,
-            Attached::Session(session) => session.handle_input(terminal).await,
-        }
-    }
-
-    // The response to an input line has been displayed.
-    pub fn input_done(&self, editor: &Editor) {
-        match self {
-            Attached::Login(login) => login.input_done(editor),
-            Attached::Session(session) => session.input_done(editor),
+            Attached::Login(login) => login.input_line(editor, terminal),
+            Attached::Session(session) => session.send(SessionMsg::InputLine(terminal)),
         }
     }
 
@@ -261,9 +245,11 @@ impl Editor {
         self.send(EditorMsg::Closed);
     }
 
-    // Display an entry of the session history, and have it acknowledged.
-    pub fn deliver(&self, output: Arc<Output>) {
-        self.send(EditorMsg::Output(output));
+    // Display entries of the session history, and have them acknowledged.
+    pub fn deliver(&self, output: Vec<Arc<Output>>) {
+        if !output.is_empty() {
+            self.send(EditorMsg::Output(output));
+        }
     }
 
     // Display text which isn't in a session history.
@@ -314,7 +300,11 @@ impl Editor {
             let mut waited = false;
             loop {
                 match batch.pop_front() {
-                    Some(EditorMsg::Output(output)) => self.display_output(output, true, &mut displaying),
+                    Some(EditorMsg::Output(entries)) => {
+                        for output in entries {
+                            self.display_output(output, true, &mut displaying);
+                        }
+                    }
                     Some(EditorMsg::Text(text)) => self.display_output(TextOutput::new(text).into(), false, &mut displaying),
                     Some(EditorMsg::Delivered(count)) => self.delivered(count), // (This doesn't interrupt the output.)
                     Some(msg) => {
@@ -362,9 +352,7 @@ impl Editor {
     // Entries of the session history have been acknowledged.
     pub fn delivered(&self, count: usize) {
         if let Some(attached) = self.attached() {
-            for _ in 0..count {
-                attached.acknowledge_output();
-            }
+            attached.acknowledge_output(self, count);
         }
     }
 
@@ -808,9 +796,6 @@ impl Editor {
 
     // Print and set new prompt.
     pub fn show_prompt(&self, p: &str) {
-        if let Some(attached) = self.attached() {
-            attached.enqueue_output();
-        }
         self.set_prompt(p);
         if !self.undrawn() {
             self.output(p);
@@ -1186,9 +1171,7 @@ impl Editor {
     // The line goes to the login or session in the terminal, which is away until the line has been processed.  The
     // line stays displayed as it is meanwhile; the newline after it is displayed with the response.
     pub fn accept_input(&self) {
-        if self.attached().is_none() {
-            return;
-        }
+        let Some(attached) = self.attached() else { return };
 
         if let Some(login) = self.login()
             && login.has_login_timeout()
@@ -1232,26 +1215,9 @@ impl Editor {
         }
         self.0.submitted_echo.store(self.echoing(), Ordering::Relaxed);
 
-        // Process the line as an event of its own, while this editor carries on: it keeps whatever is typed, and
-        // whatever output arrives, until the terminal comes home.
-        let editor = self.clone();
-        tokio::spawn(async move {
-            let _server = SERVER.lock().await;
-
-            // Call state-specific input line processor.
-            if let Some(attached) = editor.attached() {
-                attached.handle_input(&mut terminal).await;
-            }
-            terminal.release();
-
-            // Whatever the terminal is attached to now (which may be a new session) can send what it kept back.
-            if let Some(attached) = editor.attached() {
-                attached.input_done(&editor);
-            }
-            if let Some(telnet) = editor.telnet() {
-                telnet.server().notify();
-            }
-        });
+        // The line is processed while this editor carries on: it keeps whatever is typed, and whatever output arrives,
+        // until the terminal comes home.
+        attached.input_line(self, terminal);
     }
 
     // The terminal comes home, from the connection (for the first prompt) or with the response to an input line.
