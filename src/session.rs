@@ -473,7 +473,7 @@ impl Session {
         self.do_who("");
         self.do_howmany("");
 
-        telnet.reset_history(); // Reset input history.
+        telnet.editor().reset_history(); // Reset input history.
 
         // Process any pending lines, as long as the session is still connected.
         while self.telnet().is_some() {
@@ -1227,9 +1227,9 @@ impl Session {
                 if let Some(telnet) = session.telnet() {
                     let fd = telnet.fd();
                     log!("{who} on fd {fd} has been nuked by {by_who}.");
-                    telnet.undraw_input();
+                    telnet.editor().undraw_input();
                     telnet.output(&format!("\x07\x07\x07*** You have been nuked by {by_name}. ***\n"));
-                    telnet.redraw_input();
+                    telnet.editor().redraw_input();
                     // Detach the session (unintentionally), notifying others, or close the session if it can't be
                     // detached, then close the connection.
                     session.detach(&telnet, false);
@@ -1281,7 +1281,7 @@ impl Session {
                 self.output("Usage: /set height=<number of rows>\n");
                 return;
             }
-            let height = telnet.set_new_height(atoi(args));
+            let height = telnet.editor().set_new_height(atoi(args));
             self.output(&format!("Terminal height is now set to {height}.\n"));
         } else if match_(&mut var, "idle", 0) {
             self.set_idle(args);
@@ -1304,7 +1304,7 @@ impl Session {
                 self.output("Usage: /set width=<number of columns>\n");
                 return;
             }
-            let width = telnet.set_new_width(atoi(args));
+            let width = telnet.editor().set_new_width(atoi(args));
             self.output(&format!("Terminal width is now set to {width}.\n"));
         } else {
             self.output(&format!("Unknown system variable: \"{var}\"\n"));
@@ -1336,7 +1336,7 @@ impl Session {
                     self.output("Remote echoing is currently disabled.\n");
                 }
             } else if match_(&mut var, "height", 0) {
-                let height = telnet.set_new_height(-1);
+                let height = telnet.editor().set_new_height(-1);
                 self.output(&format!("Terminal height is currently set to {height}.\n"));
             } else if match_(&mut var, "idle", 0) {
                 let now = Timestamp::now();
@@ -1381,7 +1381,7 @@ impl Session {
             } else if match_(&mut var, "version", 0) {
                 self.output(&format!("Phoenix server version: {VERSION}\n"));
             } else if match_(&mut var, "width", 0) {
-                let width = telnet.set_new_width(-1);
+                let width = telnet.editor().set_new_width(-1);
                 self.output(&format!("Terminal width is currently set to {width}.\n"));
             } else {
                 self.output(&format!("Unknown system variable: \"{var}\"\n"));
@@ -1392,7 +1392,7 @@ impl Session {
     // Do /clear command.
     pub fn do_clear(&self, _args: &str) {
         // Clear the screen, if the terminal can.
-        if let Some(terminal_type) = self.telnet().and_then(|telnet| telnet.terminal_type()) {
+        if let Some(terminal_type) = self.telnet().and_then(|telnet| telnet.editor().terminal_type()) {
             let mut out = String::new();
             terminal_type.clear_screen(&mut out);
             self.output(&out);

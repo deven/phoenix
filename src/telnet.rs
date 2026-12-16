@@ -10,8 +10,9 @@
 // The telnet command and option codes keep their original names, to match
 // the character constants they are used with.
 use crate::VERSION;
-use crate::atomic::{AtomicAbortHandleOption, AtomicLoginOption, AtomicNameOption, AtomicSessionOption, AtomicText, AtomicUsizeOption};
+use crate::atomic::{AtomicAbortHandleOption, AtomicLoginOption, AtomicNameOption, AtomicSessionOption};
 use crate::constants::*;
+use crate::editor::{Editor, EditorState};
 use crate::login::Login;
 use crate::name::Name;
 use crate::outbuf::OutputBuffer;
@@ -20,18 +21,14 @@ use crate::phoenix::{SERVER, log, warn};
 use crate::sendlist::Sendlist;
 use crate::server::Server;
 use crate::session::Session;
-use crate::string::{isalpha, islower, isupper, length};
-use crate::terminal::{Terminal, TerminalType};
-use crate::text::Text;
 use crate::timestamp::Timestamp;
 use crossbeam_utils::atomic::AtomicCell;
 use parking_lot::{Mutex, MutexGuard};
-use std::collections::VecDeque;
 use std::fmt;
 use std::io::{self, ErrorKind};
 use std::os::fd::{AsRawFd, RawFd};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, Ordering};
 use std::time::Duration;
 use tokio::io::Interest;
 use tokio::net::TcpStream;
@@ -72,6 +69,7 @@ pub const TELNET_DO_DONT: u8 = 2;
 pub const TELNET_ENABLED: u8 = TELNET_DO_DONT | TELNET_WILL_WONT;
 
 // Telnet input states.
+// Telnet input states.  (Data is anything which isn't part of a telnet command; it goes to the editor.)
 repr_u8_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum TelnetState {
@@ -83,34 +81,8 @@ repr_u8_enum! {
         Dont = 5,
         SubnegotiationBegin = 6,
         SubnegotiationEnd = 7,
-        Return = 8,
-        Escape = 9,
-        CSI = 10,
-        // Compose states
-        ControlC = 11,
-        ControlX = 12,
-        ControlI = 13,
-        ControlL = 14,
-        ControlO = 15,
-        Umlaut = 16,
-        Backquote = 17,
-        AcuteAccent = 18,
-        Carat = 19,
-        Tilde = 20,
-        Slash = 21,
-        Cedilla = 22,
-        DegreeSign = 23,
     }
     default = Data
-}
-
-impl TelnetState {
-    // Is this the state of an editing sequence (such as an escape sequence or a compose sequence), and not that of
-    // plain data or of a telnet command?
-    #[inline]
-    pub fn is_editing(self) -> bool {
-        self as u8 >= Self::Return as u8
-    }
 }
 
 // Telnet subnegotiation states.
@@ -273,34 +245,23 @@ impl Eq for Telnet {}
 #[derive(Debug)]
 pub struct TelnetInner {
     pub server: Server,                         // server this connection belongs to
+    pub editor: Editor,                         // line editor for this connection
     pub fd: AtomicI32,                          // file descriptor
     pub select: Select,                         // I/O events selected
     pub stream: Mutex<Option<Arc<TcpStream>>>,  // TCP connection
-    pub terminal: Mutex<Terminal>,              // terminal: its type and current screen size
     pub naws_width: AtomicI32,                  // NAWS negotiated screen width
     pub naws_height: AtomicI32,                 // NAWS negotiated screen height
     pub login: AtomicLoginOption,               // link to login object, until logged in
     pub session: AtomicSessionOption,           // link to session object
-    pub data: Mutex<Vec<char>>,                 // input data (allocated block)
-    pub free: AtomicUsize,                      // start of free area of allocated block
-    pub point: AtomicUsize,                     // current point location
-    pub mark: AtomicUsizeOption,                // current mark location
-    pub prompt: AtomicText,                     // current prompt
-    pub history: Mutex<VecDeque<String>>,       // history lines
-    pub history_position: AtomicUsizeOption,    // history position
-    pub kill_ring: Mutex<VecDeque<String>>,     // kill-ring
     pub reply_to: AtomicNameOption,             // sender of last private message
     pub output_buffer: Mutex<OutputBuffer>,     // pending data output
     pub command_buffer: Mutex<OutputBuffer>,    // pending command output
     pub outstanding: AtomicI32,                 // outstanding acknowledgement count
     pub state: AtomicU8,                        // input state (0/\r/IAC/WILL/WONT/DO/DONT/SB)
-    pub resume_state: AtomicU8,                 // input state to resume after telnet command
-    pub undrawn: AtomicBool,                    // input line undrawn for output?
     pub closing: AtomicBool,                    // connection closing?
     pub close_timeout: AtomicAbortHandleOption, // close timeout task
     pub close_on_eof: AtomicBool,               // close connection on EOF?
     pub acknowledge: AtomicBool,                // use telnet TIMING-MARK option?
-    pub do_echo: AtomicBool,                    // should server be echoing?
     pub echo: AtomicU8,                         // ECHO option (local)
     pub lsga: AtomicU8,                         // SUPPRESS-GO-AHEAD option (local)
     pub rsga: AtomicU8,                         // SUPPRESS-GO-AHEAD option (remote)
@@ -322,12 +283,6 @@ pub struct TelnetInner {
 impl Telnet {
     pub const CLOSE_TIMEOUT_TIME: Duration = Duration::from_secs(10); // close timeout
     pub const BUF_SIZE: usize = 32768; // size of input buffer
-    pub const INPUT_SIZE: usize = 1024; // default size of input line buffer
-    pub const DEFAULT_WIDTH: i32 = 80; // XXX Hardcoded default screen width
-    pub const MINIMUM_WIDTH: i32 = 10; // XXX Hardcoded minimum screen width
-    pub const DEFAULT_HEIGHT: i32 = 24; // XXX Hardcoded default screen height
-    pub const HISTORY_MAX: usize = 200; // XXX Save last 200 input lines.
-    pub const KILL_RING_MAX: usize = 1; // XXX Save last kill.
 
     // Log calling host and port.
     pub fn log_caller(&self) {
@@ -386,50 +341,6 @@ impl Telnet {
                 NEWLINE => output.out(&[RETURN as u8, NEWLINE as u8]),           // newline: send "\r\n"
                 _ => output.out(&[byte as u8]),                                  // normal character: send it
             };
-        }
-    }
-
-    // Should input be echoed right now?
-    pub fn echoing(&self) -> bool {
-        self.echo_option() == TELNET_ENABLED && self.do_echo() && !self.undrawn()
-    }
-
-    // echo output byte
-    pub fn echo_char(&self, byte: char) {
-        if self.echoing() {
-            self.output_char(byte);
-        }
-    }
-
-    // echo output data
-    pub fn echo(&self, buf: &str) {
-        if self.echoing() {
-            self.output(buf);
-        }
-    }
-
-    // Output terminal codes, which depend on the type of the terminal.  (A dumb terminal, which has no terminal type,
-    // gets nothing.)
-    pub fn output_codes(&self, codes: impl FnOnce(TerminalType, &mut String)) {
-        if let Some(terminal_type) = self.terminal_type() {
-            let mut out = String::new();
-            codes(terminal_type, &mut out);
-            self.output(&out);
-        }
-    }
-
-    // Echo terminal codes, which depend on the type of the terminal.  (A dumb terminal, which has no terminal type,
-    // gets nothing.)
-    pub fn echo_codes(&self, codes: impl FnOnce(TerminalType, &mut String)) {
-        if self.echoing() {
-            self.output_codes(codes);
-        }
-    }
-
-    // echo output data (with length)
-    pub fn echo_chars(&self, buf: &[char]) {
-        if self.echoing() {
-            self.output_chars(buf);
         }
     }
 
@@ -572,7 +483,7 @@ impl Telnet {
             let mut p = start;
             let mut col = 0;
 
-            while p < text.len() && col < self.width() - 4 {
+            while p < text.len() && col < self.editor().width() - 4 {
                 if text[p] == SPACE {
                     wrap = Some(p);
                 }
@@ -761,6 +672,33 @@ impl Telnet {
         self.0.server.clone()
     }
 
+    // Get the line editor for this connection.
+    pub fn editor(&self) -> &Editor {
+        &self.0.editor
+    }
+
+    // A line was entered.  If no reply to any of the initial option negotiations has arrived by now (every callback is
+    // still armed), assume a raw TCP connection.  Returns true if that was decided by this line.
+    pub fn line_entered(&self) -> bool {
+        if self.0.echo_callback.load(Ordering::Relaxed)
+            && self.0.lsga_callback.load(Ordering::Relaxed)
+            && self.0.rsga_callback.load(Ordering::Relaxed)
+            && self.0.lbin_callback.load(Ordering::Relaxed)
+            && self.0.rbin_callback.load(Ordering::Relaxed)
+        {
+            self.0.echo_callback.store(false, Ordering::Relaxed);
+            self.0.lsga_callback.store(false, Ordering::Relaxed);
+            self.0.rsga_callback.store(false, Ordering::Relaxed);
+            self.0.lbin_callback.store(false, Ordering::Relaxed);
+            self.0.rbin_callback.store(false, Ordering::Relaxed);
+            self.0.naws_callback.store(false, Ordering::Relaxed);
+            self.check_options(true);
+            true
+        } else {
+            false
+        }
+    }
+
     // file descriptor
     pub fn fd(&self) -> RawFd {
         self.0.fd.load(Ordering::Relaxed)
@@ -792,32 +730,6 @@ impl Telnet {
         }
     }
 
-    // Get the terminal of this connection.
-    pub fn terminal(&self) -> MutexGuard<'_, Terminal> {
-        self.0.terminal.lock()
-    }
-
-    // Get the terminal type, or None for a dumb terminal.
-    pub fn terminal_type(&self) -> Option<TerminalType> {
-        self.terminal().kind()
-    }
-
-    pub fn width(&self) -> i32 {
-        self.terminal().width()
-    }
-
-    pub fn set_width(&self, value: i32) {
-        self.terminal().set_width(value);
-    }
-
-    pub fn height(&self) -> i32 {
-        self.terminal().height()
-    }
-
-    pub fn set_height(&self, value: i32) {
-        self.terminal().set_height(value);
-    }
-
     pub fn naws_width(&self) -> i32 {
         self.0.naws_width.load(Ordering::Relaxed)
     }
@@ -832,53 +744,6 @@ impl Telnet {
 
     pub fn set_naws_height(&self, value: i32) {
         self.0.naws_height.store(value, Ordering::Relaxed);
-    }
-
-    // Get the input data.
-    pub fn data(&self) -> MutexGuard<'_, Vec<char>> {
-        self.0.data.lock()
-    }
-
-    pub fn free(&self) -> usize {
-        self.0.free.load(Ordering::Relaxed)
-    }
-
-    pub fn set_free(&self, value: usize) {
-        self.0.free.store(value, Ordering::Relaxed);
-    }
-
-    pub fn set_point(&self, value: usize) {
-        self.0.point.store(value, Ordering::Relaxed);
-    }
-
-    pub fn prompt(&self) -> Text {
-        self.0.prompt.snapshot()
-    }
-
-    pub fn set_prompt(&self, value: impl Into<Text>) {
-        self.0.prompt.set(value.into());
-    }
-
-    pub fn set_mark(&self, value: Option<usize>) {
-        self.0.mark.store(value, Ordering::Relaxed);
-    }
-
-    // Get the history lines.
-    pub fn history(&self) -> MutexGuard<'_, VecDeque<String>> {
-        self.0.history.lock()
-    }
-
-    pub fn history_position(&self) -> Option<usize> {
-        self.0.history_position.load(Ordering::Relaxed)
-    }
-
-    pub fn set_history_position(&self, value: Option<usize>) {
-        self.0.history_position.store(value, Ordering::Relaxed);
-    }
-
-    // Get the kill-ring.
-    pub fn kill_ring(&self) -> MutexGuard<'_, VecDeque<String>> {
-        self.0.kill_ring.lock()
     }
 
     pub fn reply_to(&self) -> Option<Name> {
@@ -925,20 +790,6 @@ impl Telnet {
         self.0.state.store(value as u8, Ordering::Relaxed);
     }
 
-    // Resume the input state which a telnet command interrupted, if any.
-    pub fn resume_state(&self) {
-        let state = self.0.resume_state.swap(TelnetState::Data as u8, Ordering::Relaxed);
-        self.0.state.store(state, Ordering::Relaxed);
-    }
-
-    pub fn undrawn(&self) -> bool {
-        self.0.undrawn.load(Ordering::Relaxed)
-    }
-
-    pub fn set_undrawn(&self, value: bool) {
-        self.0.undrawn.store(value, Ordering::Relaxed);
-    }
-
     pub fn closing(&self) -> bool {
         self.0.closing.load(Ordering::Relaxed)
     }
@@ -961,14 +812,6 @@ impl Telnet {
 
     pub fn set_acknowledge(&self, value: bool) {
         self.0.acknowledge.store(value, Ordering::Relaxed);
-    }
-
-    pub fn do_echo(&self) -> bool {
-        self.0.do_echo.load(Ordering::Relaxed)
-    }
-
-    pub fn set_do_echo(&self, value: bool) {
-        self.0.do_echo.store(value, Ordering::Relaxed);
     }
 
     pub fn welcome_sent(&self) -> bool {
@@ -1019,37 +862,26 @@ impl Telnet {
 
     // Telnet constructor.
     pub fn new(server: &Server, stream: TcpStream) -> Self {
-        let telnet = Telnet(Arc::new(TelnetInner {
+        // (The editor refers back to its connection.)
+        let telnet = Telnet(Arc::new_cyclic(|telnet| TelnetInner {
             server: server.clone(),
+            editor: Editor::new(telnet.clone()),
             fd: AtomicI32::new(stream.as_raw_fd()), // Accepted TCP connection.
             select: Select::new(),
             stream: Mutex::new(Some(Arc::new(stream))),
-            // Assume an ANSI terminal of the default size.
-            terminal: Mutex::new(Terminal::new(Some(TerminalType::Ansi), Self::DEFAULT_WIDTH, Self::DEFAULT_HEIGHT)),
             naws_width: AtomicI32::new(0),  // No NAWS subnegotiation yet.
             naws_height: AtomicI32::new(0), // No NAWS subnegotiation yet.
             login: AtomicLoginOption::new(None),
             session: AtomicSessionOption::new(None),
-            data: Mutex::new(vec![NULL; Self::INPUT_SIZE]), // Allocate input line buffer.
-            free: AtomicUsize::new(0),                      // Mark input line as empty.
-            point: AtomicUsize::new(0),
-            mark: AtomicUsizeOption::new(None), // No mark set initially.
-            prompt: AtomicText::new(Text::default()),
-            history: Mutex::new(VecDeque::new()),
-            history_position: AtomicUsizeOption::new(None), // Initialize history iterator.
-            kill_ring: Mutex::new(VecDeque::new()),
             reply_to: AtomicNameOption::new(None), // No last sender.
             output_buffer: Mutex::new(OutputBuffer::new()),
             command_buffer: Mutex::new(OutputBuffer::new()),
             outstanding: AtomicI32::new(0),
             state: AtomicU8::new(TelnetState::Data as u8),                  // telnet input state = 0 (data)
-            resume_state: AtomicU8::new(TelnetState::Data as u8),           // no input state to resume
-            undrawn: AtomicBool::new(false),                                // Input line not undrawn.
             closing: AtomicBool::new(false),                                // connection not closing
             close_timeout: AtomicAbortHandleOption::new(None),              // no close timeout
             close_on_eof: AtomicBool::new(true),                            // close on EOF
             acknowledge: AtomicBool::new(false),                            // Test TIMING-MARK option before use.
-            do_echo: AtomicBool::new(true),                                 // Do echoing, if ECHO option enabled.
             echo: AtomicU8::new(0),                                         // ECHO option off (local)
             lsga: AtomicU8::new(0),                                         // SUPPRESS-GO-AHEAD option off (local)
             rsga: AtomicU8::new(0),                                         // SUPPRESS-GO-AHEAD option off (remote)
@@ -1114,17 +946,6 @@ impl Telnet {
         COUNT.load()
     }
 
-    // Print and set new prompt.
-    pub fn show_prompt(&self, p: &str) {
-        if let Some(attached) = self.attached() {
-            attached.enqueue_output();
-        }
-        self.set_prompt(p);
-        if !self.undrawn() {
-            self.output(p);
-        }
-    }
-
     pub fn get_echo(&self) -> bool {
         self.echo_option() == TELNET_ENABLED
     }
@@ -1133,94 +954,12 @@ impl Telnet {
         self.0.echo.store(if flag { TELNET_ENABLED } else { 0 }, Ordering::Relaxed);
     }
 
-    // Reset input history.
-    pub fn reset_history(&self) {
-        self.history().clear();
-        self.set_history_position(None);
-    }
-
-    // at start of input?
-    pub fn at_start(&self) -> bool {
-        self.0.point.load(Ordering::Relaxed) == 0
-    }
-
-    // at end of input?
-    pub fn at_end(&self) -> bool {
-        self.0.point.load(Ordering::Relaxed) == self.free()
-    }
-
-    // start (after prompt)
-    pub fn start(&self) -> i32 {
-        length(&self.prompt()) as i32
-    }
-
-    // start line
-    pub fn start_line(&self) -> i32 {
-        self.start() / self.width()
-    }
-
-    // start column
-    pub fn start_column(&self) -> i32 {
-        self.start() % self.width()
-    }
-
-    // cursor position
-    pub fn point(&self) -> i32 {
-        self.0.point.load(Ordering::Relaxed) as i32
-    }
-
-    // point line
-    pub fn point_line(&self) -> i32 {
-        (self.start() + self.point()) / self.width()
-    }
-
-    // point column
-    pub fn point_column(&self) -> i32 {
-        (self.start() + self.point()) % self.width()
-    }
-
-    // saved position
-    pub fn mark(&self) -> i32 {
-        self.0.mark.load(Ordering::Relaxed).unwrap_or(0) as i32
-    }
-
-    // mark line
-    pub fn mark_line(&self) -> i32 {
-        (self.start() + self.mark()) / self.width()
-    }
-
-    // mark column
-    pub fn mark_column(&self) -> i32 {
-        (self.start() + self.mark()) % self.width()
-    }
-
-    // end of input
-    pub fn end(&self) -> i32 {
-        self.free() as i32
-    }
-
-    // end line
-    pub fn end_line(&self) -> i32 {
-        (self.start() + self.end()) / self.width()
-    }
-
-    // end column
-    pub fn end_column(&self) -> i32 {
-        (self.start() + self.end()) % self.width()
-    }
-
-    // Get a character from the input line buffer.  (This may be past the end of the input, as in the C++ code, but not
-    // past the end of the buffer.)
-    pub fn data_at(&self, pos: usize) -> char {
-        self.data().get(pos).copied().unwrap_or(NULL)
-    }
-
     // Close telnet connection.
     pub fn close(&self, drain: bool) {
         self.set_closing(true); // Closing intentionally.
         if !self.output_buffer().is_empty() && drain {
             // Drain connection, then close.
-            self.set_do_echo(false);
+            self.editor().set_do_echo(false);
             if self.acknowledge() {
                 self.timing_mark(); // Send final acknowledgement.
             } else {
@@ -1280,666 +1019,6 @@ impl Telnet {
         self.0.fd.store(-1, Ordering::Relaxed); // Connection is closed.
     }
 
-    // Erase input line from screen.
-    pub fn undraw_input(&self) {
-        if self.undrawn() {
-            return;
-        }
-        self.set_undrawn(true);
-        let lines = if self.echo_option() == TELNET_ENABLED && self.do_echo() {
-            if self.start() == 0 && self.end() == 0 {
-                return;
-            }
-            self.point_line()
-        } else {
-            if self.start() == 0 {
-                return;
-            }
-            self.start_line()
-        };
-        if lines != 0 {
-            // Move cursor up and erase.
-            self.output_codes(|t, out| {
-                out.push('\r');
-                t.cursor_up(lines, out);
-                t.erase_to_end(out);
-            });
-        } else {
-            // Erase line.
-            self.output_codes(|t, out| {
-                out.push('\r');
-                t.erase_to_end(out);
-            });
-        }
-    }
-
-    // Redraw input line on screen.
-    pub fn redraw_input(&self) {
-        if !self.undrawn() {
-            return;
-        }
-        self.set_undrawn(false);
-        let prompt = self.prompt();
-        if !prompt.is_empty() {
-            self.output(&prompt);
-        }
-        if self.end() != 0 {
-            let data = self.data()[..self.free()].to_vec();
-            self.echo_chars(&data);
-            if self.end_column() == 0 {
-                self.echo(" \x08"); // Force line wrap.
-            }
-            if !self.at_end() {
-                // Move cursor back to point.
-                let lines = self.end_line() - self.point_line();
-                let columns = self.end_column() - self.point_column();
-                if lines != 0 {
-                    self.echo_codes(|t, out| t.cursor_up(lines, out));
-                }
-                if columns > 0 {
-                    self.echo_codes(|t, out| t.cursor_left(columns, out));
-                } else if columns < 0 {
-                    let columns = -columns;
-                    self.echo_codes(|t, out| t.cursor_right(columns, out));
-                }
-            }
-        }
-    }
-
-    // Set terminal width.
-    pub fn set_new_width(&self, n: i32) -> i32 {
-        let mut new_width = self.width();
-
-        // Determine new terminal width, if any.
-        if n == 0 {
-            new_width = Self::DEFAULT_WIDTH;
-        } else if n > 0 && n < Self::MINIMUM_WIDTH {
-            new_width = Self::MINIMUM_WIDTH;
-        } else if n > 0 {
-            new_width = n;
-        }
-
-        // Redraw line if terminal width changed.
-        if self.width() != new_width {
-            self.undraw_input();
-            self.set_width(new_width);
-            self.redraw_input();
-        }
-
-        // Return new terminal width.
-        self.width()
-    }
-
-    // Set terminal height.
-    pub fn set_new_height(&self, n: i32) -> i32 {
-        // XXX Keep this one simple; height isn't currently used.
-        if n == 0 {
-            self.set_height(Self::DEFAULT_HEIGHT);
-        } else if n > 0 {
-            self.set_height(n);
-        }
-
-        // Return new terminal height.
-        self.height()
-    }
-
-    // Insert string at point.
-    pub fn insert_string(&self, s: &str) {
-        let s: Vec<char> = s.chars().collect();
-        let slen = s.len();
-        let (point, free) = (self.0.point.load(Ordering::Relaxed), self.free());
-
-        if s.is_empty() {
-            return;
-        }
-        {
-            let mut data = self.data();
-            if free + slen >= data.len() {
-                let n = data.len();
-                data.resize(n + slen, NULL);
-            }
-            if let Some(mark) = self.0.mark.load(Ordering::Relaxed)
-                && mark >= point
-            {
-                self.set_mark(Some(mark + slen));
-            }
-            data.copy_within(point..=free, point + slen);
-            data[point..point + slen].copy_from_slice(&s);
-        }
-        let (point, free) = (point + slen, free + slen);
-        self.set_point(point);
-        self.set_free(free);
-        // XXX This kludge simply redraws the rest of the line!
-        let data = self.data()[point - slen..free].to_vec();
-        self.echo_chars(&data);
-        if self.end_column() == 0 {
-            self.echo(" \x08"); // Force line wrap.
-        }
-        if !self.at_end() {
-            // Move cursor back to point.
-            let lines = self.end_line() - self.point_line();
-            let columns = self.end_column() - self.point_column();
-            if lines != 0 {
-                self.echo_codes(|t, out| t.cursor_up(lines, out));
-            }
-            if columns > 0 {
-                self.echo_codes(|t, out| t.cursor_left(columns, out));
-            } else if columns < 0 {
-                let columns = -columns;
-                self.echo_codes(|t, out| t.cursor_right(columns, out));
-            }
-        }
-    }
-
-    // Jump to beginning of line.
-    pub fn beginning_of_line(&self) {
-        if self.point() != 0 {
-            let lines = self.point_line() - self.start_line();
-            let columns = self.point_column() - self.start_column();
-            if lines != 0 {
-                self.echo_codes(|t, out| t.cursor_up(lines, out));
-            }
-            if columns > 0 {
-                self.echo_codes(|t, out| t.cursor_left(columns, out));
-            } else if columns < 0 {
-                let columns = -columns;
-                self.echo_codes(|t, out| t.cursor_right(columns, out));
-            }
-        }
-        self.set_point(0);
-    }
-
-    // Jump to end of line.
-    pub fn end_of_line(&self) {
-        if self.end() != 0 && !self.at_end() {
-            let lines = self.end_line() - self.point_line();
-            let columns = self.end_column() - self.point_column();
-            if lines != 0 {
-                self.echo_codes(|t, out| t.cursor_down(lines, out));
-            }
-            if columns > 0 {
-                self.echo_codes(|t, out| t.cursor_right(columns, out));
-            } else if columns < 0 {
-                let columns = -columns;
-                self.echo_codes(|t, out| t.cursor_left(columns, out));
-            }
-        }
-        self.set_point(self.free());
-    }
-
-    // Kill from point to end of line.
-    pub fn kill_line(&self) {
-        if !self.at_end() {
-            let (point, free) = (self.0.point.load(Ordering::Relaxed), self.free());
-
-            self.echo_codes(|t, out| t.erase_to_end(out));
-
-            let kill: String = self.data()[point..free].iter().collect();
-            let mut kill_ring = self.kill_ring();
-
-            // Remove a previous kill if at maximum.
-            if kill_ring.len() >= Self::KILL_RING_MAX {
-                kill_ring.pop_front();
-            }
-
-            // Add new kill.
-            kill_ring.push_back(kill);
-
-            self.set_free(point); // Truncate input buffer.
-            if self.0.mark.load(Ordering::Relaxed).is_some_and(|mark| mark > point) {
-                self.set_mark(Some(point));
-            }
-        }
-    }
-
-    // Erase input line.
-    pub fn erase_line(&self) {
-        self.beginning_of_line();
-        self.kill_line();
-    }
-
-    // Go to previous input line.
-    pub fn previous_line(&self) {
-        // Go to previous history input line.
-        self.erase_line();
-        let line = {
-            let history = self.history();
-            let pos = match self.history_position() {
-                Some(pos) => pos.checked_sub(1),
-                None => history.len().checked_sub(1),
-            };
-            self.set_history_position(pos);
-            pos.and_then(|pos| history.get(pos).cloned())
-        };
-        if let Some(line) = line {
-            self.insert_string(&line);
-        } else {
-            self.output_char(BELL);
-        }
-    }
-
-    // Go to next input line.
-    pub fn next_line(&self) {
-        // Go to next history input line.
-        self.erase_line();
-        let line = {
-            let history = self.history();
-            let pos = match self.history_position() {
-                Some(pos) => Some(pos + 1).filter(|&pos| pos < history.len()),
-                None => Some(0).filter(|&pos| pos < history.len()),
-            };
-            self.set_history_position(pos);
-            pos.and_then(|pos| history.get(pos).cloned())
-        };
-        if let Some(line) = line {
-            self.insert_string(&line);
-        } else {
-            self.output_char(BELL);
-        }
-    }
-
-    // Yank from kill-ring.
-    pub fn yank(&self) {
-        // Handle previous yanks.
-        let kill = self.kill_ring().back().cloned();
-        if let Some(kill) = kill {
-            self.insert_string(&kill);
-        } else {
-            self.output_char(BELL);
-        }
-    }
-
-    // Do semicolon processing.
-    pub fn do_semicolon(&self) {
-        if self.at_start()
-            && let Some(session) = self.session()
-        {
-            let last_explicit = session.last_explicit();
-            self.insert_string(&last_explicit);
-        }
-        self.insert_char(SEMICOLON);
-    }
-
-    // Do colon processing.
-    pub fn do_colon(&self) {
-        if self.at_start()
-            && let Some(session) = self.session()
-        {
-            let reply_sendlist = session.reply_sendlist();
-            self.insert_string(&reply_sendlist);
-        }
-        self.insert_char(COLON);
-    }
-
-    // Accept input line.
-    pub fn accept_input(&self) {
-        let Some(attached) = self.attached() else { return };
-
-        if let Some(login) = self.login()
-            && login.has_login_timeout()
-        {
-            login.reset_login_timeout();
-        }
-
-        let free = self.free();
-        self.data()[free] = NULL; // Make input line null-terminated.
-
-        // Check if initial option negotiations are pending: if no reply to any of them has arrived (every callback is
-        // still armed), assume a raw TCP connection.
-        if self.0.echo_callback.load(Ordering::Relaxed)
-            && self.0.lsga_callback.load(Ordering::Relaxed)
-            && self.0.rsga_callback.load(Ordering::Relaxed)
-            && self.0.lbin_callback.load(Ordering::Relaxed)
-            && self.0.rbin_callback.load(Ordering::Relaxed)
-        {
-            self.0.echo_callback.store(false, Ordering::Relaxed);
-            self.0.lsga_callback.store(false, Ordering::Relaxed);
-            self.0.rsga_callback.store(false, Ordering::Relaxed);
-            self.0.lbin_callback.store(false, Ordering::Relaxed);
-            self.0.rbin_callback.store(false, Ordering::Relaxed);
-            self.0.naws_callback.store(false, Ordering::Relaxed);
-            self.check_options(true);
-            if free == 0 {
-                return; // Don't queue line if blank.
-            }
-        }
-
-        self.set_history_position(None); // Reset history iterator.
-
-        let line: String = self.data()[..free].iter().collect();
-
-        if self.do_echo() {
-            // Don't add lines not echoed!
-            let mut history = self.history();
-
-            // Remove a history line if at maximum.
-            if history.len() >= Self::HISTORY_MAX {
-                history.pop_front();
-            }
-
-            // Add new history line.
-            if free > 0 {
-                history.push_back(line.clone());
-            }
-        }
-
-        // Flush any pending output to connection.
-        if !self.acknowledge() {
-            while attached.output_next(self) {
-                attached.acknowledge_output();
-            }
-        }
-
-        if self.undrawn() {
-            // Line undrawn, queue as text output.
-            attached.output(&line);
-            attached.output_char(NEWLINE);
-        } else {
-            // Jump to end of line and echo newline.
-            if !self.at_end() {
-                self.end_of_line();
-            }
-            self.echo_char(NEWLINE);
-        }
-
-        self.set_point(0); // Wipe input line. (data intact)
-        self.set_free(0);
-        self.set_mark(None); // Wipe mark.
-        self.set_prompt(Text::default()); // Wipe prompt.
-
-        attached.handle_input(&line); // Call state-specific input line processor.
-
-        let mut data = self.data();
-        if data.len() > Self::INPUT_SIZE {
-            // Drop buffer back to normal size.
-            *data = vec![NULL; Self::INPUT_SIZE];
-            self.set_point(0);
-            self.set_free(0);
-            self.set_mark(None);
-        }
-    }
-
-    // Insert character at point.
-    pub fn insert_char(&self, ch: char) {
-        if (ch >= SPACE && ch < DELETE) || (ch >= NBSP && ch <= Y_UMLAUT_LOWER) {
-            let (point, free) = (self.0.point.load(Ordering::Relaxed), self.free());
-
-            // Make room for the new character if necessary.
-            if self.at_end() {
-                // Insert character at point (end), echo if necessary.
-                self.set_free(free + 1);
-                self.data()[point] = ch;
-                self.set_point(point + 1);
-                self.echo_char(ch);
-                if self.point_column() == 0 {
-                    self.echo(" \x08"); // Force line wrapping.
-                }
-            } else {
-                self.data().copy_within(point..free, point + 1);
-                let free = free + 1;
-                self.set_free(free);
-                let mut lines = self.end_line() - self.point_line();
-                let mut wrap = point as i32 - self.point_column();
-                self.echo_codes(|t, out| t.insert_char(out)); // Insert character.
-                while lines > 0 {
-                    // Handle line wrapping.
-                    lines -= 1;
-                    // Go to the start of the next line and insert a character.
-                    self.echo_codes(|t, out| {
-                        out.push_str("\r\n");
-                        t.insert_char(out);
-                    });
-                    wrap += self.width(); // Find wrapped character.
-                    self.echo_char(if wrap < free as i32 { self.data_at(wrap as usize) } else { SPACE }); // Echo wrapped character.
-                }
-                if self.end_line() > self.point_line() {
-                    // Move cursor back to point.
-                    let columns = 1 - self.point_column();
-                    let lines = self.end_line() - self.point_line();
-                    self.echo_codes(|t, out| t.cursor_up(lines, out));
-                    if columns > 0 {
-                        self.echo_codes(|t, out| t.cursor_left(columns, out));
-                    } else if columns < 0 {
-                        let columns = -columns;
-                        self.echo_codes(|t, out| t.cursor_right(columns, out));
-                    }
-                }
-                // Insert character at point, echo if necessary.
-                self.data()[point] = ch;
-                self.set_point(point + 1);
-                self.echo_char(ch);
-                if self.point_column() == 0 {
-                    // Force line wrapping.
-                    self.echo_char(self.data_at(point + 1));
-                    self.echo_char(BACKSPACE);
-                }
-            }
-        } else {
-            self.output_char(BELL);
-        }
-    }
-
-    // Move point forward one character.
-    pub fn forward_char(&self) {
-        if !self.at_end() {
-            self.set_point(self.0.point.load(Ordering::Relaxed) + 1); // Change point in buffer.
-            if self.point_column() != 0 {
-                // Advance cursor on current line.
-                self.echo_codes(|t, out| t.cursor_right_one(out));
-            } else {
-                // Move to start of next screen line.
-                self.echo("\r\n");
-            }
-        }
-    }
-
-    // Move point backward one character.
-    pub fn backward_char(&self) {
-        if self.point() != 0 {
-            if self.point_column() != 0 {
-                // Backspace on current screen line.
-                self.echo_char(BACKSPACE);
-            } else {
-                // Move to end of previous screen line.
-                let columns = self.width() - 1;
-                self.echo_codes(|t, out| {
-                    t.cursor_up_one(out);
-                    t.cursor_right(columns, out);
-                });
-            }
-            self.set_point(self.0.point.load(Ordering::Relaxed) - 1); // Change point in buffer.
-        }
-    }
-
-    // Erase character before point.
-    pub fn erase_char(&self) {
-        if self.point() != 0 {
-            self.backward_char();
-            self.delete_char();
-        }
-    }
-
-    // Delete character at point.
-    pub fn delete_char(&self) {
-        if self.end() != 0 && !self.at_end() {
-            let (point, free) = (self.0.point.load(Ordering::Relaxed), self.free());
-
-            self.echo_codes(|t, out| t.delete_char(out)); // Delete character.
-            // Make room for the new character if necessary.
-            if !self.at_end() {
-                let mut lines = self.end_line() - self.point_line();
-                let mut wrap = point as i32 - self.point_column();
-                while lines > 0 {
-                    // Handle line wrapping.
-                    lines -= 1;
-                    // Go to the end of the current line.
-                    let columns = self.width() - 1;
-                    self.echo_codes(|t, out| {
-                        out.push('\r');
-                        t.cursor_right(columns, out);
-                    });
-                    wrap += self.width(); // Find wrapped character.
-                    self.echo_char(if wrap < free as i32 { self.data_at(wrap as usize) } else { SPACE }); // Echo wrapped character.
-                    // Force line wrap and delete a character.
-                    self.echo_codes(|t, out| {
-                        out.push_str(" \x08");
-                        t.delete_char(out);
-                    });
-                }
-                if self.end_line() > self.point_line() {
-                    // Move cursor back to point.
-                    let columns = -self.point_column();
-                    let lines = self.end_line() - self.point_line();
-                    self.echo_codes(|t, out| t.cursor_up(lines, out));
-                    if columns > 0 {
-                        self.echo_codes(|t, out| t.cursor_left(columns, out));
-                    } else if columns < 0 {
-                        let columns = -columns;
-                        self.echo_codes(|t, out| t.cursor_right(columns, out));
-                    }
-                }
-            }
-            self.set_free(free - 1);
-            self.data().copy_within(point + 1..free, point);
-        }
-    }
-
-    // Exchange two characters at point.
-    pub fn transpose_chars(&self) {
-        if self.point() == 0 || self.end() < 2 {
-            self.output_char(BELL);
-        } else {
-            if self.at_end() {
-                self.backward_char();
-            }
-            self.backward_char(); // Move back to the first character.
-            let point = self.0.point.load(Ordering::Relaxed);
-            self.data().swap(point, point + 1);
-            self.echo_char(self.data_at(point));
-            self.echo_char(self.data_at(point + 1));
-            self.set_point(point + 2);
-            if self.point_column() == 0 {
-                // Force line wrapping.
-                self.echo_char(if self.at_end() { SPACE } else { self.data_at(point + 2) });
-                self.echo_char(BACKSPACE);
-            }
-        }
-    }
-
-    // Is point before the end of the input, at a character which is alphabetic (or not)?
-    pub fn at_alpha(&self, alpha: bool) -> bool {
-        self.0.point.load(Ordering::Relaxed) < self.free() && isalpha(self.data_at(self.0.point.load(Ordering::Relaxed))) == alpha
-    }
-
-    // Is point after the start of the input, after a character which is alphabetic (or not)?
-    pub fn after_alpha(&self, alpha: bool) -> bool {
-        self.0.point.load(Ordering::Relaxed) > 0 && isalpha(self.data_at(self.0.point.load(Ordering::Relaxed) - 1)) == alpha
-    }
-
-    // Move point forward one word.
-    pub fn forward_word(&self) {
-        while self.at_alpha(false) {
-            self.forward_char();
-        }
-        while self.at_alpha(true) {
-            self.forward_char();
-        }
-    }
-
-    // Move point backward one word.
-    pub fn backward_word(&self) {
-        while self.after_alpha(false) {
-            self.backward_char();
-        }
-        while self.after_alpha(true) {
-            self.backward_char();
-        }
-    }
-
-    // Erase word before point.
-    pub fn erase_word(&self) {
-        while self.after_alpha(false) {
-            self.erase_char();
-        }
-        while self.after_alpha(true) {
-            self.erase_char();
-        }
-    }
-
-    // Delete word at point.
-    pub fn delete_word(&self) {
-        while self.at_alpha(false) {
-            self.delete_char();
-        }
-        while self.at_alpha(true) {
-            self.delete_char();
-        }
-    }
-
-    // Change the case of the character at point if necessary, echo it and advance point.
-    pub fn change_case(&self, upper: bool) {
-        let point = self.0.point.load(Ordering::Relaxed);
-        let mut ch = self.data_at(point);
-        if upper && islower(ch) {
-            ch = ch.to_ascii_uppercase();
-        } else if !upper && isupper(ch) {
-            ch = ch.to_ascii_lowercase();
-        }
-        self.data()[point] = ch;
-        self.echo_char(ch);
-        self.set_point(point + 1);
-    }
-
-    // Force line wrapping after changing the case of a word.
-    pub fn wrap_word(&self) {
-        if self.point_column() == 0 {
-            // Force line wrapping.
-            self.echo_char(if self.at_end() { SPACE } else { self.data_at(self.0.point.load(Ordering::Relaxed)) });
-            self.echo_char(BACKSPACE);
-        }
-    }
-
-    // Upcase word at point.
-    pub fn upcase_word(&self) {
-        while self.at_alpha(false) {
-            self.forward_char();
-        }
-        while self.at_alpha(true) {
-            self.change_case(true);
-        }
-        self.wrap_word();
-    }
-
-    // Downcase word at point.
-    pub fn downcase_word(&self) {
-        while self.at_alpha(false) {
-            self.forward_char();
-        }
-        while self.at_alpha(true) {
-            self.change_case(false);
-        }
-        self.wrap_word();
-    }
-
-    // Capitalize word at point.
-    pub fn capitalize_word(&self) {
-        while self.at_alpha(false) {
-            self.forward_char();
-        }
-        if self.at_alpha(true) {
-            self.change_case(true);
-        }
-        while self.at_alpha(true) {
-            self.change_case(false);
-        }
-        self.wrap_word();
-    }
-
-    // Exchange two words at point.
-    pub fn transpose_words(&self) {
-        self.output_char(BELL);
-    }
-
     // Telnet stream can input data.
     pub fn input_ready(&self) {
         let mut buf = [0u8; Self::BUF_SIZE];
@@ -1975,47 +1054,31 @@ impl Telnet {
                 return;
             }
 
-            // Make sure there's room for more in the buffer.
-            {
-                let mut data = self.data();
-                if self.free() >= data.len() {
-                    let n = data.len();
-                    data.resize(n + Self::INPUT_SIZE, NULL);
-                }
-            }
             let n = char::from(buf[from]);
             from += 1;
             let state = self.state();
-
-            // Telnet commands can appear anywhere in the input, even in the middle of an editing sequence (such as an
-            // escape sequence or a compose sequence), so save the editing state to resume after the command.
-            if n == TELNET_IAC && state.is_editing() {
-                self.0.resume_state.store(state as u8, Ordering::Relaxed);
-                self.set_state(TelnetState::IAC);
-                continue;
-            }
 
             match state {
                 TelnetState::IAC => match n {
                     TELNET_ABORT_OUTPUT => {
                         // Abort all output data.
                         self.output_buffer().reset();
-                        self.resume_state();
+                        self.set_state(TelnetState::Data);
                     }
                     TELNET_ARE_YOU_THERE => {
                         // Are we here?  Yes!  Queue confirmation to command queue, to be output as soon as possible.
                         self.command_str("\r\n[Yes]\r\n");
-                        self.resume_state();
+                        self.set_state(TelnetState::Data);
                     }
                     TELNET_ERASE_CHARACTER => {
                         // Erase last input character.
-                        self.erase_char();
-                        self.resume_state();
+                        self.editor().erase_char();
+                        self.set_state(TelnetState::Data);
                     }
                     TELNET_ERASE_LINE => {
                         // Erase current input line.
-                        self.erase_line();
-                        self.resume_state();
+                        self.editor().erase_line();
+                        self.set_state(TelnetState::Data);
                     }
                     // Option negotiation/subnegotiation.  Remember which type.
                     TELNET_WILL => self.set_state(TelnetState::Will),
@@ -2025,13 +1088,14 @@ impl Telnet {
                     TELNET_SUBNEGOTIATION_BEGIN => self.set_state(TelnetState::SubnegotiationBegin),
                     TELNET_IAC => {
                         // Escaped (doubled) TelnetIAC is data.  (This abandons any interrupted editing sequence.)
-                        self.insert_char(TELNET_IAC);
-                        self.0.resume_state.store(TelnetState::Data as u8, Ordering::Relaxed);
+                        self.editor().set_state(EditorState::Data);
+                        self.editor().make_room();
+                        self.editor().insert_char(TELNET_IAC);
                         self.set_state(TelnetState::Data);
                     }
                     _ => {
                         // Ignore any other telnet command.
-                        self.resume_state();
+                        self.set_state(TelnetState::Data);
                     }
                 },
                 TelnetState::Will | TelnetState::Wont => {
@@ -2128,7 +1192,7 @@ impl Telnet {
                             }
                         }
                     }
-                    self.resume_state();
+                    self.set_state(TelnetState::Data);
                 }
                 TelnetState::Do | TelnetState::Dont => {
                     // Negotiate local option.
@@ -2213,7 +1277,7 @@ impl Telnet {
                             }
                         }
                     }
-                    self.resume_state();
+                    self.set_state(TelnetState::Data);
                 }
                 TelnetState::SubnegotiationBegin | TelnetState::SubnegotiationEnd => {
                     // Process option subnegotiation sequence.
@@ -2228,14 +1292,14 @@ impl Telnet {
                             match self.sb_state() {
                                 TelnetSubnegotiationState::NawsDone => {
                                     // NAWS subnegotiation was successful; set the new size.
-                                    self.set_new_width(self.naws_width());
-                                    self.set_new_height(self.naws_height());
+                                    self.editor().set_new_width(self.naws_width());
+                                    self.editor().set_new_height(self.naws_height());
                                 }
                                 _ => {
                                     // Subnegotiation was unsuccessful; do nothing.
                                 }
                             }
-                            self.resume_state();
+                            self.set_state(TelnetState::Data);
                             self.set_sb_state(TelnetSubnegotiationState::Idle);
                             continue;
                         } else {
@@ -2289,324 +1353,14 @@ impl Telnet {
                         }
                     }
                 }
-                TelnetState::Return => {
-                    // Throw away next character.
-                    self.set_state(TelnetState::Data);
-                    if n != NULL && n != NEWLINE {
-                        from -= 1;
-                    }
-                }
-                TelnetState::Escape => match n {
-                    '[' | 'O' => self.set_state(TelnetState::CSI),
-                    CONTROL_L => {
-                        self.undraw_input();
-                        self.output_codes(|t, out| t.clear_screen(out));
-                        self.redraw_input();
-                        self.set_state(TelnetState::Data);
-                    }
-                    'b' => {
-                        self.backward_word();
-                        self.set_state(TelnetState::Data);
-                    }
-                    'c' => {
-                        self.capitalize_word();
-                        self.set_state(TelnetState::Data);
-                    }
-                    'd' => {
-                        self.delete_word();
-                        self.set_state(TelnetState::Data);
-                    }
-                    'f' => {
-                        self.forward_word();
-                        self.set_state(TelnetState::Data);
-                    }
-                    'l' => {
-                        self.downcase_word();
-                        self.set_state(TelnetState::Data);
-                    }
-                    't' => {
-                        self.transpose_words();
-                        self.set_state(TelnetState::Data);
-                    }
-                    'u' => {
-                        self.upcase_word();
-                        self.set_state(TelnetState::Data);
-                    }
-                    BACKSPACE | DELETE => {
-                        self.erase_word();
-                        self.set_state(TelnetState::Data);
-                    }
-                    _ => {
-                        self.output_char(BELL);
-                        self.set_state(TelnetState::Data);
-                    }
-                },
-                TelnetState::CSI => {
-                    match n {
-                        'A' => self.previous_line(),
-                        'B' => self.next_line(),
-                        'C' => self.forward_char(),
-                        'D' => self.backward_char(),
-                        _ => self.output_char(BELL),
-                    }
-                    self.set_state(TelnetState::Data);
-                }
-                TelnetState::ControlC => {
-                    // Compose character.
-                    self.set_state(TelnetState::Data);
-                    match n {
-                        // Extended compose sequences.
-                        CONTROL_I => self.set_state(TelnetState::ControlI),   // Compose Icelandic character.
-                        CONTROL_L => self.set_state(TelnetState::ControlL),   // Compose ligature.
-                        CONTROL_O => self.set_state(TelnetState::DegreeSign), // Compose ring-accented character.
-                        QUOTE => self.set_state(TelnetState::Umlaut),         // Compose umlaut-accented character.
-                        BACKQUOTE => self.set_state(TelnetState::Backquote),  // Compose grave-accented character.
-                        SINGLE_QUOTE => self.set_state(TelnetState::AcuteAccent), // Compose acute-accented character.
-                        CARAT => self.set_state(TelnetState::Carat),          // Compose circumflex-accented character.
-                        TILDE => self.set_state(TelnetState::Tilde),          // Compose tilde-accented character.
-                        SLASH => self.set_state(TelnetState::Slash),          // Compose slash-accented character.
-                        COMMA => self.set_state(TelnetState::Cedilla),        // Compose cedilla-accented character.
-
-                        // Simple compose sequences.
-                        CONTROL_N => self.insert_char(NOT_SIGN),
-                        CONTROL_U => self.insert_char(MICRO_SIGN),
-                        CONTROL_Y => self.insert_char(YEN_SIGN),
-                        SPACE => self.insert_char(NBSP),
-                        EXCLAMATION => self.insert_char(INVERTED_EXCLAMATION),
-                        POUND_SIGN => self.insert_char(POUND_STERLING),
-                        DOLLAR_SIGN => self.insert_char(GENERAL_CURRENCY_SIGN),
-                        PERIOD => self.insert_char(MIDDLE_DOT),
-                        ONE => self.insert_char(SUPERSCRIPT_ONE),
-                        TWO => self.insert_char(SUPERSCRIPT_TWO),
-                        THREE => self.insert_char(SUPERSCRIPT_THREE),
-                        PLUS => self.insert_char(PLUS_MINUS),
-                        MINUS => self.insert_char(SOFT_HYPHEN),
-                        LESS_THAN => self.insert_char(LEFT_ANGLE_QUOTE),
-                        GREATER_THAN => self.insert_char(RIGHT_ANGLE_QUOTE),
-                        QUESTION => self.insert_char(INVERTED_QUESTION),
-                        'A' => self.insert_char(A_ACUTE),
-                        'C' => self.insert_char(COPYRIGHT),
-                        'E' => self.insert_char(E_ACUTE),
-                        'F' => self.insert_char(FEMININE_ORDINAL),
-                        'I' => self.insert_char(I_ACUTE),
-                        'M' => self.insert_char(MASCULINE_ORDINAL),
-                        'N' => self.insert_char(N_TILDE),
-                        'O' => self.insert_char(O_ACUTE),
-                        'P' => self.insert_char(PARAGRAPH_SIGN),
-                        'R' => self.insert_char(REGISTERED_TRADEMARK),
-                        'S' => self.insert_char(SECTION_SIGN),
-                        'U' => self.insert_char(U_ACUTE),
-                        'Y' => self.insert_char(Y_ACUTE),
-                        'a' => self.insert_char(A_ACUTE_LOWER),
-                        'c' => self.insert_char(CENT_SIGN),
-                        'd' => self.insert_char(DEGREE_SIGN),
-                        'e' => self.insert_char(E_ACUTE_LOWER),
-                        'i' => self.insert_char(I_ACUTE_LOWER),
-                        'n' => self.insert_char(N_TILDE_LOWER),
-                        'o' => self.insert_char(O_ACUTE_LOWER),
-                        'u' => self.insert_char(U_ACUTE_LOWER),
-                        'x' => self.insert_char(MULTIPLY_SIGN),
-                        'y' => self.insert_char(Y_ACUTE_LOWER),
-                        VERTICAL_BAR => self.insert_char(BROKEN_VERTICAL_BAR),
-                        UNDERSCORE => self.insert_char(MACRON_ACCENT),
-                        _ => self.output_char(BELL),
-                    }
-                }
-                TelnetState::ControlX => {
-                    // Command character.
-                    self.set_state(TelnetState::Data);
-                    match n {
-                        CONTROL_E => self.set_echo(!self.get_echo()), // Toggle remote echo.
-                        _ => self.output_char(BELL),
-                    }
-                }
-                TelnetState::Umlaut => {
-                    // Compose umlaut-accented character.
-                    match n {
-                        QUOTE => self.insert_char(UMLAUT),
-                        'A' => self.insert_char(A_UMLAUT),
-                        'E' => self.insert_char(E_UMLAUT),
-                        'I' => self.insert_char(I_UMLAUT),
-                        'O' => self.insert_char(O_UMLAUT),
-                        'U' => self.insert_char(U_UMLAUT),
-                        'a' => self.insert_char(A_UMLAUT_LOWER),
-                        'e' => self.insert_char(E_UMLAUT_LOWER),
-                        'i' => self.insert_char(I_UMLAUT_LOWER),
-                        'o' => self.insert_char(O_UMLAUT_LOWER),
-                        'u' => self.insert_char(U_UMLAUT_LOWER),
-                        'y' => self.insert_char(Y_UMLAUT_LOWER),
-                        _ => self.output_char(BELL),
-                    }
-                    self.set_state(TelnetState::Data);
-                }
-                TelnetState::Backquote => {
-                    // Compose grave-accented character.
-                    match n {
-                        BACKQUOTE => self.insert_char(BACKQUOTE),
-                        'A' => self.insert_char(A_GRAVE),
-                        'E' => self.insert_char(E_GRAVE),
-                        'I' => self.insert_char(I_GRAVE),
-                        'O' => self.insert_char(O_GRAVE),
-                        'U' => self.insert_char(U_GRAVE),
-                        'a' => self.insert_char(A_GRAVE_LOWER),
-                        'e' => self.insert_char(E_GRAVE_LOWER),
-                        'i' => self.insert_char(I_GRAVE_LOWER),
-                        'o' => self.insert_char(O_GRAVE_LOWER),
-                        'u' => self.insert_char(U_GRAVE_LOWER),
-                        _ => self.output_char(BELL),
-                    }
-                    self.set_state(TelnetState::Data);
-                }
-                TelnetState::AcuteAccent => {
-                    // Compose acute-accented character.
-                    match n {
-                        SINGLE_QUOTE => self.insert_char(ACUTE_ACCENT),
-                        'A' => self.insert_char(A_ACUTE),
-                        'E' => self.insert_char(E_ACUTE),
-                        'I' => self.insert_char(I_ACUTE),
-                        'O' => self.insert_char(O_ACUTE),
-                        'U' => self.insert_char(U_ACUTE),
-                        'Y' => self.insert_char(Y_ACUTE),
-                        'a' => self.insert_char(A_ACUTE_LOWER),
-                        'e' => self.insert_char(E_ACUTE_LOWER),
-                        'i' => self.insert_char(I_ACUTE_LOWER),
-                        'o' => self.insert_char(O_ACUTE_LOWER),
-                        'u' => self.insert_char(U_ACUTE_LOWER),
-                        'y' => self.insert_char(Y_ACUTE_LOWER),
-                        _ => self.output_char(BELL),
-                    }
-                    self.set_state(TelnetState::Data);
-                }
-                TelnetState::Carat => {
-                    // Compose circumflex-accented character.
-                    match n {
-                        CARAT => self.insert_char(CARAT),
-                        'A' => self.insert_char(A_CIRCUMFLEX),
-                        'E' => self.insert_char(E_CIRCUMFLEX),
-                        'I' => self.insert_char(I_CIRCUMFLEX),
-                        'O' => self.insert_char(O_CIRCUMFLEX),
-                        'U' => self.insert_char(U_CIRCUMFLEX),
-                        'a' => self.insert_char(A_CIRCUMFLEX_LOWER),
-                        'e' => self.insert_char(E_CIRCUMFLEX_LOWER),
-                        'i' => self.insert_char(I_CIRCUMFLEX_LOWER),
-                        'o' => self.insert_char(O_CIRCUMFLEX_LOWER),
-                        'u' => self.insert_char(U_CIRCUMFLEX_LOWER),
-                        _ => self.output_char(BELL),
-                    }
-                    self.set_state(TelnetState::Data);
-                }
-                TelnetState::Tilde => {
-                    // Compose tilde-accented character.
-                    match n {
-                        TILDE => self.insert_char(TILDE),
-                        'A' => self.insert_char(A_TILDE),
-                        'N' => self.insert_char(N_TILDE),
-                        'O' => self.insert_char(O_TILDE),
-                        'a' => self.insert_char(A_TILDE_LOWER),
-                        'n' => self.insert_char(N_TILDE_LOWER),
-                        'o' => self.insert_char(O_TILDE_LOWER),
-                        _ => self.output_char(BELL),
-                    }
-                    self.set_state(TelnetState::Data);
-                }
-                TelnetState::DegreeSign => {
-                    // Compose ring-accented character.
-                    match n {
-                        CONTROL_O | 'o' => self.insert_char(DEGREE_SIGN),
-                        'A' => self.insert_char(A_RING),
-                        'a' => self.insert_char(A_RING_LOWER),
-                        _ => self.output_char(BELL),
-                    }
-                    self.set_state(TelnetState::Data);
-                }
-                TelnetState::Slash => {
-                    // Compose slash-accented character.
-                    match n {
-                        SLASH => self.insert_char(DIVISION_SIGN),
-                        TWO => self.insert_char(ONE_HALF),
-                        THREE => self.insert_char(THREE_FOURTHS),
-                        FOUR => self.insert_char(ONE_FOURTH),
-                        'O' => self.insert_char(O_SLASH),
-                        'o' => self.insert_char(O_SLASH_LOWER),
-                        _ => self.output_char(BELL),
-                    }
-                    self.set_state(TelnetState::Data);
-                }
-                TelnetState::Cedilla => {
-                    // Compose cedilla-accented character.
-                    match n {
-                        COMMA => self.insert_char(CEDILLA),
-                        'C' => self.insert_char(C_CEDILLA),
-                        'c' => self.insert_char(C_CEDILLA_LOWER),
-                        _ => self.output_char(BELL),
-                    }
-                    self.set_state(TelnetState::Data);
-                }
-                TelnetState::ControlI => {
-                    // Compose Icelandic character.
-                    match n {
-                        'E' => self.insert_char(ETH_ICELANDIC),
-                        'T' => self.insert_char(THORN_ICELANDIC),
-                        'e' => self.insert_char(ETH_ICELANDIC_LOWER),
-                        't' => self.insert_char(THORN_ICELANDIC_LOWER),
-                        _ => self.output_char(BELL),
-                    }
-                    self.set_state(TelnetState::Data);
-                }
-                TelnetState::ControlL => {
-                    // Compose ligature.
-                    match n {
-                        'A' => self.insert_char(AE_LIGATURE),
-                        'a' => self.insert_char(AE_LIGATURE_LOWER),
-                        's' => self.insert_char(SZ_LIGATURE_LOWER),
-                        _ => self.output_char(BELL),
-                    }
-                    self.set_state(TelnetState::Data);
-                }
-                _ => {
-                    // Normal data.
-                    self.set_state(TelnetState::Data);
-                    from -= 1; // Backup to current input character.
-                    while self.state() == TelnetState::Data && from < from_end && self.free() < self.data().len() && self.fd() != -1 {
-                        let n = char::from(buf[from]);
-                        from += 1;
-                        match n {
-                            TELNET_IAC => self.set_state(TelnetState::IAC),
-                            CONTROL_A => self.beginning_of_line(),
-                            CONTROL_B => self.backward_char(),
-                            CONTROL_C => self.set_state(TelnetState::ControlC), // Compose character.
-                            CONTROL_D => {
-                                if self.close_on_eof() && self.0.point.load(Ordering::Relaxed) == self.free() && self.free() == 0 {
-                                    self.close(true);
-                                } else {
-                                    self.delete_char();
-                                }
-                            }
-                            CONTROL_E => self.end_of_line(),
-                            CONTROL_F => self.forward_char(),
-                            CONTROL_K => self.kill_line(),
-                            CONTROL_L => {
-                                self.undraw_input();
-                                self.redraw_input();
-                            }
-                            CONTROL_N => self.next_line(),
-                            CONTROL_P => self.previous_line(),
-                            CONTROL_T => self.transpose_chars(),
-                            CONTROL_U => self.erase_line(),
-                            CONTROL_Y => self.yank(),
-                            CONTROL_X => self.set_state(TelnetState::ControlX), // Command character.
-                            BACKSPACE | DELETE => self.erase_char(),
-                            SEMICOLON => self.do_semicolon(),
-                            COLON => self.do_colon(),
-                            RETURN => {
-                                self.set_state(TelnetState::Return);
-                                self.accept_input();
-                            }
-                            NEWLINE => self.accept_input(),
-                            ESCAPE => self.set_state(TelnetState::Escape),
-                            CSI => self.set_state(TelnetState::CSI),
-                            _ => self.insert_char(n),
-                        }
+                TelnetState::Data => {
+                    if n == TELNET_IAC {
+                        // Telnet commands can appear anywhere in the input, even in the middle of an editing sequence
+                        // (such as an escape sequence or a compose sequence).  The editor keeps its own state, so the
+                        // sequence resumes after the command.
+                        self.set_state(TelnetState::IAC);
+                    } else {
+                        self.editor().input_char(n);
                     }
                 }
             }

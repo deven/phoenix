@@ -276,7 +276,7 @@ impl Login {
         if let Some(prompt) = prompt
             && let Some(telnet) = self.telnet()
         {
-            telnet.show_prompt(prompt);
+            telnet.editor().show_prompt(prompt);
         }
 
         // Process any pending lines.
@@ -393,7 +393,7 @@ impl Login {
             USER_MANAGER.update_all(); // Update user accounts.
             self.set_user(USER_MANAGER.get_user(line));
         } else {
-            telnet.show_prompt("login: ");
+            telnet.editor().show_prompt("login: ");
             return;
         }
 
@@ -405,7 +405,7 @@ impl Login {
                 telnet.output("\nWarning: password may echo.\n\n");
             }
 
-            telnet.set_do_echo(false); // Disable echoing.
+            telnet.editor().set_do_echo(false); // Disable echoing.
             self.switch_login_state(LoginState::AwaitingPassword, Some("Password: ")); // Password prompt.
         } else {
             // No password required. (guest account)
@@ -419,7 +419,7 @@ impl Login {
         let Some(telnet) = self.telnet() else { return };
 
         telnet.output_char(NEWLINE); // Send newline.
-        telnet.set_do_echo(true); // Enable echoing.
+        telnet.editor().set_do_echo(true); // Enable echoing.
 
         USER_MANAGER.update_all(); // Update user accounts.
 
@@ -534,7 +534,7 @@ impl Login {
             if let Some(reserved) = reserved {
                 self.set_name(reserved);
             } else {
-                telnet.show_prompt("Enter name: ");
+                telnet.editor().show_prompt("Enter name: ");
                 return;
             }
         } else {

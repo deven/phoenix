@@ -774,13 +774,13 @@ impl NameBorrow {
 impl AtomicTelnetOption {
     /// Get the prompt if telnet exists.
     pub fn prompt(&self) -> Option<Text> {
-        self.snapshot().map(|telnet| telnet.prompt())
+        self.snapshot().map(|telnet| telnet.editor().prompt())
     }
 
     /// Set do echo flag if telnet exists.
     pub fn set_do_echo(&self, value: bool) {
         if let Some(telnet) = self.snapshot() {
-            telnet.set_do_echo(value);
+            telnet.editor().set_do_echo(value);
         }
     }
 

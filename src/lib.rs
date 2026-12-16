@@ -24,12 +24,17 @@
 //! * the "guest-access" feature enables the guest account (on by default)
 
 #![deny(rust_2018_idioms, nonstandard_style, unused_must_use, clippy::all)]
+// The handle types refer to each other (a connection to its editor and its session, a session to its user and its
+// discussions, and so on), so proving that they are all Send + Sync takes the compiler deeper than its default limit.
+// (This only affects compilation.)
+#![recursion_limit = "256"]
 
 #[macro_use]
 pub mod atomic;
 pub mod block;
 pub mod constants;
 pub mod discussion;
+pub mod editor;
 pub mod login;
 pub mod makepw;
 pub mod name;

@@ -116,11 +116,11 @@ impl OutputStream {
         match next {
             None if sent == 0 => false,
             None => {
-                telnet.redraw_input();
+                telnet.editor().redraw_input();
                 false
             }
             Some(output) => {
-                telnet.undraw_input();
+                telnet.editor().undraw_input();
                 // Output object.
                 if let Some(output) = output {
                     output.output(telnet);

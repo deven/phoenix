@@ -1,0 +1,1527 @@
+// -*- Rust -*-
+//
+// Editor class interface and implementation.
+//
+// Copyright 1992-2026 Deven T. Corzine <deven@ties.org>
+//
+// SPDX-License-Identifier: MIT
+//
+
+use crate::atomic::{AtomicText, AtomicUsizeOption};
+use crate::constants::*;
+use crate::string::{isalpha, islower, isupper, length};
+use crate::telnet::{Telnet, TelnetInner};
+use crate::terminal::{Terminal, TerminalType};
+use crate::text::Text;
+use parking_lot::{Mutex, MutexGuard};
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
+use std::sync::{Arc, Weak};
+
+// Editor input states: plain data, or part of the way through a sequence of characters.
+repr_u8_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum EditorState {
+        Data = 0,
+        Return = 1,
+        Escape = 2,
+        CSI = 3,
+        // Compose states
+        ControlC = 4,
+        ControlX = 5,
+        ControlI = 6,
+        ControlL = 7,
+        ControlO = 8,
+        Umlaut = 9,
+        Backquote = 10,
+        AcuteAccent = 11,
+        Carat = 12,
+        Tilde = 13,
+        Slash = 14,
+        Cedilla = 15,
+        DegreeSign = 16,
+    }
+    default = Data
+}
+
+// Editor handle.  (This is cheap to clone; all clones refer to the same editor.)
+//
+// The editor of a connection holds the input line being typed, with its prompt, history and kill ring, and the
+// terminal it is displayed on.  The connection gives it each character of input which isn't part of the connection's
+// own protocol, and it sends the connection what to display.  (This is not specific to the protocol of the connection.)
+#[derive(Debug, Clone)]
+pub struct Editor(pub Arc<EditorInner>);
+
+// Data about a particular editor.
+#[derive(Debug)]
+pub struct EditorInner {
+    pub telnet: Weak<TelnetInner>,           // telnet connection for this editor
+    pub terminal: Mutex<Terminal>,           // terminal: its type and current screen size
+    pub data: Mutex<Vec<char>>,              // input data (allocated block)
+    pub free: AtomicUsize,                   // start of free area of allocated block
+    pub point: AtomicUsize,                  // current point location
+    pub mark: AtomicUsizeOption,             // current mark location
+    pub prompt: AtomicText,                  // current prompt
+    pub history: Mutex<VecDeque<String>>,    // history lines
+    pub history_position: AtomicUsizeOption, // history position
+    pub kill_ring: Mutex<VecDeque<String>>,  // kill-ring
+    pub state: AtomicU8,                     // input state (data, or which sequence)
+    pub undrawn: AtomicBool,                 // input line undrawn for output?
+    pub do_echo: AtomicBool,                 // should server be echoing?
+}
+
+impl Editor {
+    pub const INPUT_SIZE: usize = 1024; // default size of input line buffer
+    pub const DEFAULT_WIDTH: i32 = 80; // XXX Hardcoded default screen width
+    pub const MINIMUM_WIDTH: i32 = 10; // XXX Hardcoded minimum screen width
+    pub const DEFAULT_HEIGHT: i32 = 24; // XXX Hardcoded default screen height
+    pub const HISTORY_MAX: usize = 200; // XXX Save last 200 input lines.
+    pub const KILL_RING_MAX: usize = 1; // XXX Save last kill.
+
+    // constructor
+    pub fn new(telnet: Weak<TelnetInner>) -> Self {
+        Editor(Arc::new(EditorInner {
+            telnet,
+            // Assume an ANSI terminal of the default size.
+            terminal: Mutex::new(Terminal::new(Some(TerminalType::Ansi), Self::DEFAULT_WIDTH, Self::DEFAULT_HEIGHT)),
+            data: Mutex::new(vec![NULL; Self::INPUT_SIZE]), // Allocate input line buffer.
+            free: AtomicUsize::new(0),                      // Mark input line as empty.
+            point: AtomicUsize::new(0),
+            mark: AtomicUsizeOption::new(None), // No mark set initially.
+            prompt: AtomicText::new(Text::default()),
+            history: Mutex::new(VecDeque::new()),
+            history_position: AtomicUsizeOption::new(None), // Initialize history iterator.
+            kill_ring: Mutex::new(VecDeque::new()),
+            state: AtomicU8::new(EditorState::Data as u8), // input state = 0 (data)
+            undrawn: AtomicBool::new(false),               // Input line not undrawn.
+            do_echo: AtomicBool::new(true),                // Do echoing, if ECHO option enabled.
+        }))
+    }
+
+    // Get the telnet connection for this editor, if it still exists.
+    pub fn telnet(&self) -> Option<Telnet> {
+        self.0.telnet.upgrade().map(Telnet)
+    }
+
+    // queue output byte
+    pub fn output_char(&self, byte: char) {
+        if let Some(telnet) = self.telnet() {
+            telnet.output_char(byte);
+        }
+    }
+
+    // queue output data
+    pub fn output(&self, buf: &str) {
+        if let Some(telnet) = self.telnet() {
+            telnet.output(buf);
+        }
+    }
+
+    // queue output data (with length)
+    pub fn output_chars(&self, buf: &[char]) {
+        if let Some(telnet) = self.telnet() {
+            telnet.output_chars(buf);
+        }
+    }
+
+    // Should input be echoed right now?
+    pub fn echoing(&self) -> bool {
+        self.telnet().is_some_and(|telnet| telnet.get_echo()) && self.do_echo() && !self.undrawn()
+    }
+
+    // echo output byte
+    pub fn echo_char(&self, byte: char) {
+        if self.echoing() {
+            self.output_char(byte);
+        }
+    }
+
+    // echo output data
+    pub fn echo(&self, buf: &str) {
+        if self.echoing() {
+            self.output(buf);
+        }
+    }
+
+    // Output terminal codes, which depend on the type of the terminal.  (A dumb terminal, which has no terminal type,
+    // gets nothing.)
+    pub fn output_codes(&self, codes: impl FnOnce(TerminalType, &mut String)) {
+        if let Some(terminal_type) = self.terminal_type() {
+            let mut out = String::new();
+            codes(terminal_type, &mut out);
+            self.output(&out);
+        }
+    }
+
+    // Echo terminal codes, which depend on the type of the terminal.  (A dumb terminal, which has no terminal type,
+    // gets nothing.)
+    pub fn echo_codes(&self, codes: impl FnOnce(TerminalType, &mut String)) {
+        if self.echoing() {
+            self.output_codes(codes);
+        }
+    }
+
+    // echo output data (with length)
+    pub fn echo_chars(&self, buf: &[char]) {
+        if self.echoing() {
+            self.output_chars(buf);
+        }
+    }
+
+    // Get the terminal of this connection.
+    pub fn terminal(&self) -> MutexGuard<'_, Terminal> {
+        self.0.terminal.lock()
+    }
+
+    // Get the terminal type, or None for a dumb terminal.
+    pub fn terminal_type(&self) -> Option<TerminalType> {
+        self.terminal().kind()
+    }
+
+    pub fn width(&self) -> i32 {
+        self.terminal().width()
+    }
+
+    pub fn set_width(&self, value: i32) {
+        self.terminal().set_width(value);
+    }
+
+    pub fn height(&self) -> i32 {
+        self.terminal().height()
+    }
+
+    pub fn set_height(&self, value: i32) {
+        self.terminal().set_height(value);
+    }
+
+    // Get the input data.
+    pub fn data(&self) -> MutexGuard<'_, Vec<char>> {
+        self.0.data.lock()
+    }
+
+    pub fn free(&self) -> usize {
+        self.0.free.load(Ordering::Relaxed)
+    }
+
+    pub fn set_free(&self, value: usize) {
+        self.0.free.store(value, Ordering::Relaxed);
+    }
+
+    pub fn set_point(&self, value: usize) {
+        self.0.point.store(value, Ordering::Relaxed);
+    }
+
+    pub fn prompt(&self) -> Text {
+        self.0.prompt.snapshot()
+    }
+
+    pub fn set_prompt(&self, value: impl Into<Text>) {
+        self.0.prompt.set(value.into());
+    }
+
+    pub fn set_mark(&self, value: Option<usize>) {
+        self.0.mark.store(value, Ordering::Relaxed);
+    }
+
+    // Get the history lines.
+    pub fn history(&self) -> MutexGuard<'_, VecDeque<String>> {
+        self.0.history.lock()
+    }
+
+    pub fn history_position(&self) -> Option<usize> {
+        self.0.history_position.load(Ordering::Relaxed)
+    }
+
+    pub fn set_history_position(&self, value: Option<usize>) {
+        self.0.history_position.store(value, Ordering::Relaxed);
+    }
+
+    // Get the kill-ring.
+    pub fn kill_ring(&self) -> MutexGuard<'_, VecDeque<String>> {
+        self.0.kill_ring.lock()
+    }
+
+    pub fn undrawn(&self) -> bool {
+        self.0.undrawn.load(Ordering::Relaxed)
+    }
+
+    pub fn set_undrawn(&self, value: bool) {
+        self.0.undrawn.store(value, Ordering::Relaxed);
+    }
+
+    pub fn do_echo(&self) -> bool {
+        self.0.do_echo.load(Ordering::Relaxed)
+    }
+
+    pub fn set_do_echo(&self, value: bool) {
+        self.0.do_echo.store(value, Ordering::Relaxed);
+    }
+
+    pub fn state(&self) -> EditorState {
+        EditorState::from(self.0.state.load(Ordering::Relaxed))
+    }
+
+    pub fn set_state(&self, value: EditorState) {
+        self.0.state.store(value as u8, Ordering::Relaxed);
+    }
+
+    // Print and set new prompt.
+    pub fn show_prompt(&self, p: &str) {
+        if let Some(attached) = self.telnet().and_then(|telnet| telnet.attached()) {
+            attached.enqueue_output();
+        }
+        self.set_prompt(p);
+        if !self.undrawn() {
+            self.output(p);
+        }
+    }
+
+    // Reset input history.
+    pub fn reset_history(&self) {
+        self.history().clear();
+        self.set_history_position(None);
+    }
+
+    // at start of input?
+    pub fn at_start(&self) -> bool {
+        self.0.point.load(Ordering::Relaxed) == 0
+    }
+
+    // at end of input?
+    pub fn at_end(&self) -> bool {
+        self.0.point.load(Ordering::Relaxed) == self.free()
+    }
+
+    // start (after prompt)
+    pub fn start(&self) -> i32 {
+        length(&self.prompt()) as i32
+    }
+
+    // start line
+    pub fn start_line(&self) -> i32 {
+        self.start() / self.width()
+    }
+
+    // start column
+    pub fn start_column(&self) -> i32 {
+        self.start() % self.width()
+    }
+
+    // cursor position
+    pub fn point(&self) -> i32 {
+        self.0.point.load(Ordering::Relaxed) as i32
+    }
+
+    // point line
+    pub fn point_line(&self) -> i32 {
+        (self.start() + self.point()) / self.width()
+    }
+
+    // point column
+    pub fn point_column(&self) -> i32 {
+        (self.start() + self.point()) % self.width()
+    }
+
+    // saved position
+    pub fn mark(&self) -> i32 {
+        self.0.mark.load(Ordering::Relaxed).unwrap_or(0) as i32
+    }
+
+    // mark line
+    pub fn mark_line(&self) -> i32 {
+        (self.start() + self.mark()) / self.width()
+    }
+
+    // mark column
+    pub fn mark_column(&self) -> i32 {
+        (self.start() + self.mark()) % self.width()
+    }
+
+    // end of input
+    pub fn end(&self) -> i32 {
+        self.free() as i32
+    }
+
+    // end line
+    pub fn end_line(&self) -> i32 {
+        (self.start() + self.end()) / self.width()
+    }
+
+    // end column
+    pub fn end_column(&self) -> i32 {
+        (self.start() + self.end()) % self.width()
+    }
+
+    // Get a character from the input line buffer.  (This may be past the end of the input, as in the C++ code, but not
+    // past the end of the buffer.)
+    pub fn data_at(&self, pos: usize) -> char {
+        self.data().get(pos).copied().unwrap_or(NULL)
+    }
+
+    // Erase input line from screen.
+    pub fn undraw_input(&self) {
+        if self.undrawn() {
+            return;
+        }
+        self.set_undrawn(true);
+        let lines = if self.telnet().is_some_and(|telnet| telnet.get_echo()) && self.do_echo() {
+            if self.start() == 0 && self.end() == 0 {
+                return;
+            }
+            self.point_line()
+        } else {
+            if self.start() == 0 {
+                return;
+            }
+            self.start_line()
+        };
+        if lines != 0 {
+            // Move cursor up and erase.
+            self.output_codes(|t, out| {
+                out.push('\r');
+                t.cursor_up(lines, out);
+                t.erase_to_end(out);
+            });
+        } else {
+            // Erase line.
+            self.output_codes(|t, out| {
+                out.push('\r');
+                t.erase_to_end(out);
+            });
+        }
+    }
+
+    // Redraw input line on screen.
+    pub fn redraw_input(&self) {
+        if !self.undrawn() {
+            return;
+        }
+        self.set_undrawn(false);
+        let prompt = self.prompt();
+        if !prompt.is_empty() {
+            self.output(&prompt);
+        }
+        if self.end() != 0 {
+            let data = self.data()[..self.free()].to_vec();
+            self.echo_chars(&data);
+            if self.end_column() == 0 {
+                self.echo(" \x08"); // Force line wrap.
+            }
+            if !self.at_end() {
+                // Move cursor back to point.
+                let lines = self.end_line() - self.point_line();
+                let columns = self.end_column() - self.point_column();
+                if lines != 0 {
+                    self.echo_codes(|t, out| t.cursor_up(lines, out));
+                }
+                if columns > 0 {
+                    self.echo_codes(|t, out| t.cursor_left(columns, out));
+                } else if columns < 0 {
+                    let columns = -columns;
+                    self.echo_codes(|t, out| t.cursor_right(columns, out));
+                }
+            }
+        }
+    }
+
+    // Set terminal width.
+    pub fn set_new_width(&self, n: i32) -> i32 {
+        let mut new_width = self.width();
+
+        // Determine new terminal width, if any.
+        if n == 0 {
+            new_width = Self::DEFAULT_WIDTH;
+        } else if n > 0 && n < Self::MINIMUM_WIDTH {
+            new_width = Self::MINIMUM_WIDTH;
+        } else if n > 0 {
+            new_width = n;
+        }
+
+        // Redraw line if terminal width changed.
+        if self.width() != new_width {
+            self.undraw_input();
+            self.set_width(new_width);
+            self.redraw_input();
+        }
+
+        // Return new terminal width.
+        self.width()
+    }
+
+    // Set terminal height.
+    pub fn set_new_height(&self, n: i32) -> i32 {
+        // XXX Keep this one simple; height isn't currently used.
+        if n == 0 {
+            self.set_height(Self::DEFAULT_HEIGHT);
+        } else if n > 0 {
+            self.set_height(n);
+        }
+
+        // Return new terminal height.
+        self.height()
+    }
+
+    // Insert string at point.
+    pub fn insert_string(&self, s: &str) {
+        let s: Vec<char> = s.chars().collect();
+        let slen = s.len();
+        let (point, free) = (self.0.point.load(Ordering::Relaxed), self.free());
+
+        if s.is_empty() {
+            return;
+        }
+        {
+            let mut data = self.data();
+            if free + slen >= data.len() {
+                let n = data.len();
+                data.resize(n + slen, NULL);
+            }
+            if let Some(mark) = self.0.mark.load(Ordering::Relaxed)
+                && mark >= point
+            {
+                self.set_mark(Some(mark + slen));
+            }
+            data.copy_within(point..=free, point + slen);
+            data[point..point + slen].copy_from_slice(&s);
+        }
+        let (point, free) = (point + slen, free + slen);
+        self.set_point(point);
+        self.set_free(free);
+        // XXX This kludge simply redraws the rest of the line!
+        let data = self.data()[point - slen..free].to_vec();
+        self.echo_chars(&data);
+        if self.end_column() == 0 {
+            self.echo(" \x08"); // Force line wrap.
+        }
+        if !self.at_end() {
+            // Move cursor back to point.
+            let lines = self.end_line() - self.point_line();
+            let columns = self.end_column() - self.point_column();
+            if lines != 0 {
+                self.echo_codes(|t, out| t.cursor_up(lines, out));
+            }
+            if columns > 0 {
+                self.echo_codes(|t, out| t.cursor_left(columns, out));
+            } else if columns < 0 {
+                let columns = -columns;
+                self.echo_codes(|t, out| t.cursor_right(columns, out));
+            }
+        }
+    }
+
+    // Jump to beginning of line.
+    pub fn beginning_of_line(&self) {
+        if self.point() != 0 {
+            let lines = self.point_line() - self.start_line();
+            let columns = self.point_column() - self.start_column();
+            if lines != 0 {
+                self.echo_codes(|t, out| t.cursor_up(lines, out));
+            }
+            if columns > 0 {
+                self.echo_codes(|t, out| t.cursor_left(columns, out));
+            } else if columns < 0 {
+                let columns = -columns;
+                self.echo_codes(|t, out| t.cursor_right(columns, out));
+            }
+        }
+        self.set_point(0);
+    }
+
+    // Jump to end of line.
+    pub fn end_of_line(&self) {
+        if self.end() != 0 && !self.at_end() {
+            let lines = self.end_line() - self.point_line();
+            let columns = self.end_column() - self.point_column();
+            if lines != 0 {
+                self.echo_codes(|t, out| t.cursor_down(lines, out));
+            }
+            if columns > 0 {
+                self.echo_codes(|t, out| t.cursor_right(columns, out));
+            } else if columns < 0 {
+                let columns = -columns;
+                self.echo_codes(|t, out| t.cursor_left(columns, out));
+            }
+        }
+        self.set_point(self.free());
+    }
+
+    // Kill from point to end of line.
+    pub fn kill_line(&self) {
+        if !self.at_end() {
+            let (point, free) = (self.0.point.load(Ordering::Relaxed), self.free());
+
+            self.echo_codes(|t, out| t.erase_to_end(out));
+
+            let kill: String = self.data()[point..free].iter().collect();
+            let mut kill_ring = self.kill_ring();
+
+            // Remove a previous kill if at maximum.
+            if kill_ring.len() >= Self::KILL_RING_MAX {
+                kill_ring.pop_front();
+            }
+
+            // Add new kill.
+            kill_ring.push_back(kill);
+
+            self.set_free(point); // Truncate input buffer.
+            if self.0.mark.load(Ordering::Relaxed).is_some_and(|mark| mark > point) {
+                self.set_mark(Some(point));
+            }
+        }
+    }
+
+    // Erase input line.
+    pub fn erase_line(&self) {
+        self.beginning_of_line();
+        self.kill_line();
+    }
+
+    // Go to previous input line.
+    pub fn previous_line(&self) {
+        // Go to previous history input line.
+        self.erase_line();
+        let line = {
+            let history = self.history();
+            let pos = match self.history_position() {
+                Some(pos) => pos.checked_sub(1),
+                None => history.len().checked_sub(1),
+            };
+            self.set_history_position(pos);
+            pos.and_then(|pos| history.get(pos).cloned())
+        };
+        if let Some(line) = line {
+            self.insert_string(&line);
+        } else {
+            self.output_char(BELL);
+        }
+    }
+
+    // Go to next input line.
+    pub fn next_line(&self) {
+        // Go to next history input line.
+        self.erase_line();
+        let line = {
+            let history = self.history();
+            let pos = match self.history_position() {
+                Some(pos) => Some(pos + 1).filter(|&pos| pos < history.len()),
+                None => Some(0).filter(|&pos| pos < history.len()),
+            };
+            self.set_history_position(pos);
+            pos.and_then(|pos| history.get(pos).cloned())
+        };
+        if let Some(line) = line {
+            self.insert_string(&line);
+        } else {
+            self.output_char(BELL);
+        }
+    }
+
+    // Yank from kill-ring.
+    pub fn yank(&self) {
+        // Handle previous yanks.
+        let kill = self.kill_ring().back().cloned();
+        if let Some(kill) = kill {
+            self.insert_string(&kill);
+        } else {
+            self.output_char(BELL);
+        }
+    }
+
+    // Do semicolon processing.
+    pub fn do_semicolon(&self) {
+        if self.at_start()
+            && let Some(session) = self.telnet().and_then(|telnet| telnet.session())
+        {
+            let last_explicit = session.last_explicit();
+            self.insert_string(&last_explicit);
+        }
+        self.insert_char(SEMICOLON);
+    }
+
+    // Do colon processing.
+    pub fn do_colon(&self) {
+        if self.at_start()
+            && let Some(session) = self.telnet().and_then(|telnet| telnet.session())
+        {
+            let reply_sendlist = session.reply_sendlist();
+            self.insert_string(&reply_sendlist);
+        }
+        self.insert_char(COLON);
+    }
+
+    // Accept input line.
+    pub fn accept_input(&self) {
+        let Some(telnet) = self.telnet() else { return };
+        let Some(attached) = telnet.attached() else { return };
+
+        if let Some(login) = telnet.login()
+            && login.has_login_timeout()
+        {
+            login.reset_login_timeout();
+        }
+
+        let free = self.free();
+        self.data()[free] = NULL; // Make input line null-terminated.
+
+        // Tell the connection that a line was entered, which is how a connection which doesn't speak its protocol is
+        // recognized.
+        if telnet.line_entered() && free == 0 {
+            return; // Don't queue line if blank.
+        }
+
+        self.set_history_position(None); // Reset history iterator.
+
+        let line: String = self.data()[..free].iter().collect();
+
+        if self.do_echo() {
+            // Don't add lines not echoed!
+            let mut history = self.history();
+
+            // Remove a history line if at maximum.
+            if history.len() >= Self::HISTORY_MAX {
+                history.pop_front();
+            }
+
+            // Add new history line.
+            if free > 0 {
+                history.push_back(line.clone());
+            }
+        }
+
+        // Flush any pending output to connection.
+        if !telnet.acknowledge() {
+            while attached.output_next(&telnet) {
+                attached.acknowledge_output();
+            }
+        }
+
+        if self.undrawn() {
+            // Line undrawn, queue as text output.
+            attached.output(&line);
+            attached.output_char(NEWLINE);
+        } else {
+            // Jump to end of line and echo newline.
+            if !self.at_end() {
+                self.end_of_line();
+            }
+            self.echo_char(NEWLINE);
+        }
+
+        self.set_point(0); // Wipe input line. (data intact)
+        self.set_free(0);
+        self.set_mark(None); // Wipe mark.
+        self.set_prompt(Text::default()); // Wipe prompt.
+
+        attached.handle_input(&line); // Call state-specific input line processor.
+
+        let mut data = self.data();
+        if data.len() > Self::INPUT_SIZE {
+            // Drop buffer back to normal size.
+            *data = vec![NULL; Self::INPUT_SIZE];
+            self.set_point(0);
+            self.set_free(0);
+            self.set_mark(None);
+        }
+    }
+
+    // Insert character at point.
+    pub fn insert_char(&self, ch: char) {
+        if (ch >= SPACE && ch < DELETE) || (ch >= NBSP && ch <= Y_UMLAUT_LOWER) {
+            let (point, free) = (self.0.point.load(Ordering::Relaxed), self.free());
+
+            // Make room for the new character if necessary.
+            if self.at_end() {
+                // Insert character at point (end), echo if necessary.
+                self.set_free(free + 1);
+                self.data()[point] = ch;
+                self.set_point(point + 1);
+                self.echo_char(ch);
+                if self.point_column() == 0 {
+                    self.echo(" \x08"); // Force line wrapping.
+                }
+            } else {
+                self.data().copy_within(point..free, point + 1);
+                let free = free + 1;
+                self.set_free(free);
+                let mut lines = self.end_line() - self.point_line();
+                let mut wrap = point as i32 - self.point_column();
+                self.echo_codes(|t, out| t.insert_char(out)); // Insert character.
+                while lines > 0 {
+                    // Handle line wrapping.
+                    lines -= 1;
+                    // Go to the start of the next line and insert a character.
+                    self.echo_codes(|t, out| {
+                        out.push_str("\r\n");
+                        t.insert_char(out);
+                    });
+                    wrap += self.width(); // Find wrapped character.
+                    self.echo_char(if wrap < free as i32 { self.data_at(wrap as usize) } else { SPACE }); // Echo wrapped character.
+                }
+                if self.end_line() > self.point_line() {
+                    // Move cursor back to point.
+                    let columns = 1 - self.point_column();
+                    let lines = self.end_line() - self.point_line();
+                    self.echo_codes(|t, out| t.cursor_up(lines, out));
+                    if columns > 0 {
+                        self.echo_codes(|t, out| t.cursor_left(columns, out));
+                    } else if columns < 0 {
+                        let columns = -columns;
+                        self.echo_codes(|t, out| t.cursor_right(columns, out));
+                    }
+                }
+                // Insert character at point, echo if necessary.
+                self.data()[point] = ch;
+                self.set_point(point + 1);
+                self.echo_char(ch);
+                if self.point_column() == 0 {
+                    // Force line wrapping.
+                    self.echo_char(self.data_at(point + 1));
+                    self.echo_char(BACKSPACE);
+                }
+            }
+        } else {
+            self.output_char(BELL);
+        }
+    }
+
+    // Move point forward one character.
+    pub fn forward_char(&self) {
+        if !self.at_end() {
+            self.set_point(self.0.point.load(Ordering::Relaxed) + 1); // Change point in buffer.
+            if self.point_column() != 0 {
+                // Advance cursor on current line.
+                self.echo_codes(|t, out| t.cursor_right_one(out));
+            } else {
+                // Move to start of next screen line.
+                self.echo("\r\n");
+            }
+        }
+    }
+
+    // Move point backward one character.
+    pub fn backward_char(&self) {
+        if self.point() != 0 {
+            if self.point_column() != 0 {
+                // Backspace on current screen line.
+                self.echo_char(BACKSPACE);
+            } else {
+                // Move to end of previous screen line.
+                let columns = self.width() - 1;
+                self.echo_codes(|t, out| {
+                    t.cursor_up_one(out);
+                    t.cursor_right(columns, out);
+                });
+            }
+            self.set_point(self.0.point.load(Ordering::Relaxed) - 1); // Change point in buffer.
+        }
+    }
+
+    // Erase character before point.
+    pub fn erase_char(&self) {
+        if self.point() != 0 {
+            self.backward_char();
+            self.delete_char();
+        }
+    }
+
+    // Delete character at point.
+    pub fn delete_char(&self) {
+        if self.end() != 0 && !self.at_end() {
+            let (point, free) = (self.0.point.load(Ordering::Relaxed), self.free());
+
+            self.echo_codes(|t, out| t.delete_char(out)); // Delete character.
+            // Make room for the new character if necessary.
+            if !self.at_end() {
+                let mut lines = self.end_line() - self.point_line();
+                let mut wrap = point as i32 - self.point_column();
+                while lines > 0 {
+                    // Handle line wrapping.
+                    lines -= 1;
+                    // Go to the end of the current line.
+                    let columns = self.width() - 1;
+                    self.echo_codes(|t, out| {
+                        out.push('\r');
+                        t.cursor_right(columns, out);
+                    });
+                    wrap += self.width(); // Find wrapped character.
+                    self.echo_char(if wrap < free as i32 { self.data_at(wrap as usize) } else { SPACE }); // Echo wrapped character.
+                    // Force line wrap and delete a character.
+                    self.echo_codes(|t, out| {
+                        out.push_str(" \x08");
+                        t.delete_char(out);
+                    });
+                }
+                if self.end_line() > self.point_line() {
+                    // Move cursor back to point.
+                    let columns = -self.point_column();
+                    let lines = self.end_line() - self.point_line();
+                    self.echo_codes(|t, out| t.cursor_up(lines, out));
+                    if columns > 0 {
+                        self.echo_codes(|t, out| t.cursor_left(columns, out));
+                    } else if columns < 0 {
+                        let columns = -columns;
+                        self.echo_codes(|t, out| t.cursor_right(columns, out));
+                    }
+                }
+            }
+            self.set_free(free - 1);
+            self.data().copy_within(point + 1..free, point);
+        }
+    }
+
+    // Exchange two characters at point.
+    pub fn transpose_chars(&self) {
+        if self.point() == 0 || self.end() < 2 {
+            self.output_char(BELL);
+        } else {
+            if self.at_end() {
+                self.backward_char();
+            }
+            self.backward_char(); // Move back to the first character.
+            let point = self.0.point.load(Ordering::Relaxed);
+            self.data().swap(point, point + 1);
+            self.echo_char(self.data_at(point));
+            self.echo_char(self.data_at(point + 1));
+            self.set_point(point + 2);
+            if self.point_column() == 0 {
+                // Force line wrapping.
+                self.echo_char(if self.at_end() { SPACE } else { self.data_at(point + 2) });
+                self.echo_char(BACKSPACE);
+            }
+        }
+    }
+
+    // Is point before the end of the input, at a character which is alphabetic (or not)?
+    pub fn at_alpha(&self, alpha: bool) -> bool {
+        self.0.point.load(Ordering::Relaxed) < self.free() && isalpha(self.data_at(self.0.point.load(Ordering::Relaxed))) == alpha
+    }
+
+    // Is point after the start of the input, after a character which is alphabetic (or not)?
+    pub fn after_alpha(&self, alpha: bool) -> bool {
+        self.0.point.load(Ordering::Relaxed) > 0 && isalpha(self.data_at(self.0.point.load(Ordering::Relaxed) - 1)) == alpha
+    }
+
+    // Move point forward one word.
+    pub fn forward_word(&self) {
+        while self.at_alpha(false) {
+            self.forward_char();
+        }
+        while self.at_alpha(true) {
+            self.forward_char();
+        }
+    }
+
+    // Move point backward one word.
+    pub fn backward_word(&self) {
+        while self.after_alpha(false) {
+            self.backward_char();
+        }
+        while self.after_alpha(true) {
+            self.backward_char();
+        }
+    }
+
+    // Erase word before point.
+    pub fn erase_word(&self) {
+        while self.after_alpha(false) {
+            self.erase_char();
+        }
+        while self.after_alpha(true) {
+            self.erase_char();
+        }
+    }
+
+    // Delete word at point.
+    pub fn delete_word(&self) {
+        while self.at_alpha(false) {
+            self.delete_char();
+        }
+        while self.at_alpha(true) {
+            self.delete_char();
+        }
+    }
+
+    // Change the case of the character at point if necessary, echo it and advance point.
+    pub fn change_case(&self, upper: bool) {
+        let point = self.0.point.load(Ordering::Relaxed);
+        let mut ch = self.data_at(point);
+        if upper && islower(ch) {
+            ch = ch.to_ascii_uppercase();
+        } else if !upper && isupper(ch) {
+            ch = ch.to_ascii_lowercase();
+        }
+        self.data()[point] = ch;
+        self.echo_char(ch);
+        self.set_point(point + 1);
+    }
+
+    // Force line wrapping after changing the case of a word.
+    pub fn wrap_word(&self) {
+        if self.point_column() == 0 {
+            // Force line wrapping.
+            self.echo_char(if self.at_end() { SPACE } else { self.data_at(self.0.point.load(Ordering::Relaxed)) });
+            self.echo_char(BACKSPACE);
+        }
+    }
+
+    // Upcase word at point.
+    pub fn upcase_word(&self) {
+        while self.at_alpha(false) {
+            self.forward_char();
+        }
+        while self.at_alpha(true) {
+            self.change_case(true);
+        }
+        self.wrap_word();
+    }
+
+    // Downcase word at point.
+    pub fn downcase_word(&self) {
+        while self.at_alpha(false) {
+            self.forward_char();
+        }
+        while self.at_alpha(true) {
+            self.change_case(false);
+        }
+        self.wrap_word();
+    }
+
+    // Capitalize word at point.
+    pub fn capitalize_word(&self) {
+        while self.at_alpha(false) {
+            self.forward_char();
+        }
+        if self.at_alpha(true) {
+            self.change_case(true);
+        }
+        while self.at_alpha(true) {
+            self.change_case(false);
+        }
+        self.wrap_word();
+    }
+
+    // Exchange two words at point.
+    pub fn transpose_words(&self) {
+        self.output_char(BELL);
+    }
+
+    // Make sure there's room for more in the buffer.
+    pub fn make_room(&self) {
+        let mut data = self.data();
+        if self.free() >= data.len() {
+            let n = data.len();
+            data.resize(n + Self::INPUT_SIZE, NULL);
+        }
+    }
+
+    // Process an input character.  (The connection has already taken out anything which belongs to its own protocol.)
+    pub fn input_char(&self, n: char) {
+        self.make_room();
+
+        let mut state = self.state();
+        if state == EditorState::Return {
+            // Throw away next character.
+            self.set_state(EditorState::Data);
+            if n == NULL || n == NEWLINE {
+                return;
+            }
+            state = EditorState::Data;
+        }
+
+        match state {
+            EditorState::Escape => match n {
+                '[' | 'O' => self.set_state(EditorState::CSI),
+                CONTROL_L => {
+                    self.undraw_input();
+                    self.output_codes(|t, out| t.clear_screen(out));
+                    self.redraw_input();
+                    self.set_state(EditorState::Data);
+                }
+                'b' => {
+                    self.backward_word();
+                    self.set_state(EditorState::Data);
+                }
+                'c' => {
+                    self.capitalize_word();
+                    self.set_state(EditorState::Data);
+                }
+                'd' => {
+                    self.delete_word();
+                    self.set_state(EditorState::Data);
+                }
+                'f' => {
+                    self.forward_word();
+                    self.set_state(EditorState::Data);
+                }
+                'l' => {
+                    self.downcase_word();
+                    self.set_state(EditorState::Data);
+                }
+                't' => {
+                    self.transpose_words();
+                    self.set_state(EditorState::Data);
+                }
+                'u' => {
+                    self.upcase_word();
+                    self.set_state(EditorState::Data);
+                }
+                BACKSPACE | DELETE => {
+                    self.erase_word();
+                    self.set_state(EditorState::Data);
+                }
+                _ => {
+                    self.output_char(BELL);
+                    self.set_state(EditorState::Data);
+                }
+            },
+            EditorState::CSI => {
+                match n {
+                    'A' => self.previous_line(),
+                    'B' => self.next_line(),
+                    'C' => self.forward_char(),
+                    'D' => self.backward_char(),
+                    _ => self.output_char(BELL),
+                }
+                self.set_state(EditorState::Data);
+            }
+            EditorState::ControlC => {
+                // Compose character.
+                self.set_state(EditorState::Data);
+                match n {
+                    // Extended compose sequences.
+                    CONTROL_I => self.set_state(EditorState::ControlI),       // Compose Icelandic character.
+                    CONTROL_L => self.set_state(EditorState::ControlL),       // Compose ligature.
+                    CONTROL_O => self.set_state(EditorState::DegreeSign),     // Compose ring-accented character.
+                    QUOTE => self.set_state(EditorState::Umlaut),             // Compose umlaut-accented character.
+                    BACKQUOTE => self.set_state(EditorState::Backquote),      // Compose grave-accented character.
+                    SINGLE_QUOTE => self.set_state(EditorState::AcuteAccent), // Compose acute-accented character.
+                    CARAT => self.set_state(EditorState::Carat),              // Compose circumflex-accented character.
+                    TILDE => self.set_state(EditorState::Tilde),              // Compose tilde-accented character.
+                    SLASH => self.set_state(EditorState::Slash),              // Compose slash-accented character.
+                    COMMA => self.set_state(EditorState::Cedilla),            // Compose cedilla-accented character.
+
+                    // Simple compose sequences.
+                    CONTROL_N => self.insert_char(NOT_SIGN),
+                    CONTROL_U => self.insert_char(MICRO_SIGN),
+                    CONTROL_Y => self.insert_char(YEN_SIGN),
+                    SPACE => self.insert_char(NBSP),
+                    EXCLAMATION => self.insert_char(INVERTED_EXCLAMATION),
+                    POUND_SIGN => self.insert_char(POUND_STERLING),
+                    DOLLAR_SIGN => self.insert_char(GENERAL_CURRENCY_SIGN),
+                    PERIOD => self.insert_char(MIDDLE_DOT),
+                    ONE => self.insert_char(SUPERSCRIPT_ONE),
+                    TWO => self.insert_char(SUPERSCRIPT_TWO),
+                    THREE => self.insert_char(SUPERSCRIPT_THREE),
+                    PLUS => self.insert_char(PLUS_MINUS),
+                    MINUS => self.insert_char(SOFT_HYPHEN),
+                    LESS_THAN => self.insert_char(LEFT_ANGLE_QUOTE),
+                    GREATER_THAN => self.insert_char(RIGHT_ANGLE_QUOTE),
+                    QUESTION => self.insert_char(INVERTED_QUESTION),
+                    'A' => self.insert_char(A_ACUTE),
+                    'C' => self.insert_char(COPYRIGHT),
+                    'E' => self.insert_char(E_ACUTE),
+                    'F' => self.insert_char(FEMININE_ORDINAL),
+                    'I' => self.insert_char(I_ACUTE),
+                    'M' => self.insert_char(MASCULINE_ORDINAL),
+                    'N' => self.insert_char(N_TILDE),
+                    'O' => self.insert_char(O_ACUTE),
+                    'P' => self.insert_char(PARAGRAPH_SIGN),
+                    'R' => self.insert_char(REGISTERED_TRADEMARK),
+                    'S' => self.insert_char(SECTION_SIGN),
+                    'U' => self.insert_char(U_ACUTE),
+                    'Y' => self.insert_char(Y_ACUTE),
+                    'a' => self.insert_char(A_ACUTE_LOWER),
+                    'c' => self.insert_char(CENT_SIGN),
+                    'd' => self.insert_char(DEGREE_SIGN),
+                    'e' => self.insert_char(E_ACUTE_LOWER),
+                    'i' => self.insert_char(I_ACUTE_LOWER),
+                    'n' => self.insert_char(N_TILDE_LOWER),
+                    'o' => self.insert_char(O_ACUTE_LOWER),
+                    'u' => self.insert_char(U_ACUTE_LOWER),
+                    'x' => self.insert_char(MULTIPLY_SIGN),
+                    'y' => self.insert_char(Y_ACUTE_LOWER),
+                    VERTICAL_BAR => self.insert_char(BROKEN_VERTICAL_BAR),
+                    UNDERSCORE => self.insert_char(MACRON_ACCENT),
+                    _ => self.output_char(BELL),
+                }
+            }
+            EditorState::ControlX => {
+                // Command character.
+                self.set_state(EditorState::Data);
+                match n {
+                    CONTROL_E => {
+                        // Toggle remote echo.
+                        if let Some(telnet) = self.telnet() {
+                            telnet.set_echo(!telnet.get_echo());
+                        }
+                    }
+                    _ => self.output_char(BELL),
+                }
+            }
+            EditorState::Umlaut => {
+                // Compose umlaut-accented character.
+                match n {
+                    QUOTE => self.insert_char(UMLAUT),
+                    'A' => self.insert_char(A_UMLAUT),
+                    'E' => self.insert_char(E_UMLAUT),
+                    'I' => self.insert_char(I_UMLAUT),
+                    'O' => self.insert_char(O_UMLAUT),
+                    'U' => self.insert_char(U_UMLAUT),
+                    'a' => self.insert_char(A_UMLAUT_LOWER),
+                    'e' => self.insert_char(E_UMLAUT_LOWER),
+                    'i' => self.insert_char(I_UMLAUT_LOWER),
+                    'o' => self.insert_char(O_UMLAUT_LOWER),
+                    'u' => self.insert_char(U_UMLAUT_LOWER),
+                    'y' => self.insert_char(Y_UMLAUT_LOWER),
+                    _ => self.output_char(BELL),
+                }
+                self.set_state(EditorState::Data);
+            }
+            EditorState::Backquote => {
+                // Compose grave-accented character.
+                match n {
+                    BACKQUOTE => self.insert_char(BACKQUOTE),
+                    'A' => self.insert_char(A_GRAVE),
+                    'E' => self.insert_char(E_GRAVE),
+                    'I' => self.insert_char(I_GRAVE),
+                    'O' => self.insert_char(O_GRAVE),
+                    'U' => self.insert_char(U_GRAVE),
+                    'a' => self.insert_char(A_GRAVE_LOWER),
+                    'e' => self.insert_char(E_GRAVE_LOWER),
+                    'i' => self.insert_char(I_GRAVE_LOWER),
+                    'o' => self.insert_char(O_GRAVE_LOWER),
+                    'u' => self.insert_char(U_GRAVE_LOWER),
+                    _ => self.output_char(BELL),
+                }
+                self.set_state(EditorState::Data);
+            }
+            EditorState::AcuteAccent => {
+                // Compose acute-accented character.
+                match n {
+                    SINGLE_QUOTE => self.insert_char(ACUTE_ACCENT),
+                    'A' => self.insert_char(A_ACUTE),
+                    'E' => self.insert_char(E_ACUTE),
+                    'I' => self.insert_char(I_ACUTE),
+                    'O' => self.insert_char(O_ACUTE),
+                    'U' => self.insert_char(U_ACUTE),
+                    'Y' => self.insert_char(Y_ACUTE),
+                    'a' => self.insert_char(A_ACUTE_LOWER),
+                    'e' => self.insert_char(E_ACUTE_LOWER),
+                    'i' => self.insert_char(I_ACUTE_LOWER),
+                    'o' => self.insert_char(O_ACUTE_LOWER),
+                    'u' => self.insert_char(U_ACUTE_LOWER),
+                    'y' => self.insert_char(Y_ACUTE_LOWER),
+                    _ => self.output_char(BELL),
+                }
+                self.set_state(EditorState::Data);
+            }
+            EditorState::Carat => {
+                // Compose circumflex-accented character.
+                match n {
+                    CARAT => self.insert_char(CARAT),
+                    'A' => self.insert_char(A_CIRCUMFLEX),
+                    'E' => self.insert_char(E_CIRCUMFLEX),
+                    'I' => self.insert_char(I_CIRCUMFLEX),
+                    'O' => self.insert_char(O_CIRCUMFLEX),
+                    'U' => self.insert_char(U_CIRCUMFLEX),
+                    'a' => self.insert_char(A_CIRCUMFLEX_LOWER),
+                    'e' => self.insert_char(E_CIRCUMFLEX_LOWER),
+                    'i' => self.insert_char(I_CIRCUMFLEX_LOWER),
+                    'o' => self.insert_char(O_CIRCUMFLEX_LOWER),
+                    'u' => self.insert_char(U_CIRCUMFLEX_LOWER),
+                    _ => self.output_char(BELL),
+                }
+                self.set_state(EditorState::Data);
+            }
+            EditorState::Tilde => {
+                // Compose tilde-accented character.
+                match n {
+                    TILDE => self.insert_char(TILDE),
+                    'A' => self.insert_char(A_TILDE),
+                    'N' => self.insert_char(N_TILDE),
+                    'O' => self.insert_char(O_TILDE),
+                    'a' => self.insert_char(A_TILDE_LOWER),
+                    'n' => self.insert_char(N_TILDE_LOWER),
+                    'o' => self.insert_char(O_TILDE_LOWER),
+                    _ => self.output_char(BELL),
+                }
+                self.set_state(EditorState::Data);
+            }
+            EditorState::DegreeSign => {
+                // Compose ring-accented character.
+                match n {
+                    CONTROL_O | 'o' => self.insert_char(DEGREE_SIGN),
+                    'A' => self.insert_char(A_RING),
+                    'a' => self.insert_char(A_RING_LOWER),
+                    _ => self.output_char(BELL),
+                }
+                self.set_state(EditorState::Data);
+            }
+            EditorState::Slash => {
+                // Compose slash-accented character.
+                match n {
+                    SLASH => self.insert_char(DIVISION_SIGN),
+                    TWO => self.insert_char(ONE_HALF),
+                    THREE => self.insert_char(THREE_FOURTHS),
+                    FOUR => self.insert_char(ONE_FOURTH),
+                    'O' => self.insert_char(O_SLASH),
+                    'o' => self.insert_char(O_SLASH_LOWER),
+                    _ => self.output_char(BELL),
+                }
+                self.set_state(EditorState::Data);
+            }
+            EditorState::Cedilla => {
+                // Compose cedilla-accented character.
+                match n {
+                    COMMA => self.insert_char(CEDILLA),
+                    'C' => self.insert_char(C_CEDILLA),
+                    'c' => self.insert_char(C_CEDILLA_LOWER),
+                    _ => self.output_char(BELL),
+                }
+                self.set_state(EditorState::Data);
+            }
+            EditorState::ControlI => {
+                // Compose Icelandic character.
+                match n {
+                    'E' => self.insert_char(ETH_ICELANDIC),
+                    'T' => self.insert_char(THORN_ICELANDIC),
+                    'e' => self.insert_char(ETH_ICELANDIC_LOWER),
+                    't' => self.insert_char(THORN_ICELANDIC_LOWER),
+                    _ => self.output_char(BELL),
+                }
+                self.set_state(EditorState::Data);
+            }
+            EditorState::ControlL => {
+                // Compose ligature.
+                match n {
+                    'A' => self.insert_char(AE_LIGATURE),
+                    'a' => self.insert_char(AE_LIGATURE_LOWER),
+                    's' => self.insert_char(SZ_LIGATURE_LOWER),
+                    _ => self.output_char(BELL),
+                }
+                self.set_state(EditorState::Data);
+            }
+            _ => {
+                // Normal data.
+                match n {
+                    CONTROL_A => self.beginning_of_line(),
+                    CONTROL_B => self.backward_char(),
+                    CONTROL_C => self.set_state(EditorState::ControlC), // Compose character.
+                    CONTROL_D => {
+                        if self.telnet().is_some_and(|telnet| telnet.close_on_eof()) && self.0.point.load(Ordering::Relaxed) == self.free() && self.free() == 0
+                        {
+                            if let Some(telnet) = self.telnet() {
+                                telnet.close(true);
+                            }
+                        } else {
+                            self.delete_char();
+                        }
+                    }
+                    CONTROL_E => self.end_of_line(),
+                    CONTROL_F => self.forward_char(),
+                    CONTROL_K => self.kill_line(),
+                    CONTROL_L => {
+                        self.undraw_input();
+                        self.redraw_input();
+                    }
+                    CONTROL_N => self.next_line(),
+                    CONTROL_P => self.previous_line(),
+                    CONTROL_T => self.transpose_chars(),
+                    CONTROL_U => self.erase_line(),
+                    CONTROL_Y => self.yank(),
+                    CONTROL_X => self.set_state(EditorState::ControlX), // Command character.
+                    BACKSPACE | DELETE => self.erase_char(),
+                    SEMICOLON => self.do_semicolon(),
+                    COLON => self.do_colon(),
+                    RETURN => {
+                        self.set_state(EditorState::Return);
+                        self.accept_input();
+                    }
+                    NEWLINE => self.accept_input(),
+                    ESCAPE => self.set_state(EditorState::Escape),
+                    CSI => self.set_state(EditorState::CSI),
+                    _ => self.insert_char(n),
+                }
+            }
+        }
+    }
+}
+
+const fn assert_send_sync_static<T: Send + Sync + 'static>() {}
+const _: () = {
+    assert_send_sync_static::<EditorState>();
+    assert_send_sync_static::<Editor>();
+    assert_send_sync_static::<EditorInner>();
+};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // An editor with no connection: what it would display goes nowhere, but its input line can be examined.
+    fn editor() -> Editor {
+        Editor::new(Weak::new())
+    }
+
+    fn type_in(editor: &Editor, input: &str) {
+        for n in input.chars() {
+            editor.input_char(n);
+        }
+    }
+
+    // Get the input line and the point.
+    fn line(editor: &Editor) -> (String, usize) {
+        let free = editor.free();
+        (editor.data()[..free].iter().collect(), editor.point() as usize)
+    }
+
+    #[test]
+    fn test_insert_and_move() {
+        let editor = editor();
+        type_in(&editor, "ac");
+        assert_eq!(line(&editor), (String::from("ac"), 2));
+
+        editor.input_char(CONTROL_B);
+        editor.input_char('b');
+        assert_eq!(line(&editor), (String::from("abc"), 2));
+
+        editor.input_char(CONTROL_A);
+        assert!(editor.at_start());
+        editor.input_char(CONTROL_F);
+        assert_eq!(line(&editor).1, 1);
+        editor.input_char(CONTROL_E);
+        assert!(editor.at_end());
+    }
+
+    #[test]
+    fn test_erase_and_delete() {
+        let editor = editor();
+        type_in(&editor, "abcd");
+        editor.input_char(BACKSPACE);
+        assert_eq!(line(&editor), (String::from("abc"), 3));
+        editor.input_char(DELETE);
+        assert_eq!(line(&editor), (String::from("ab"), 2));
+
+        // Control-D deletes the character at point.  (At the start of an empty line it may close the connection
+        // instead, which is up to the connection.)
+        editor.input_char(CONTROL_A);
+        editor.input_char(CONTROL_D);
+        assert_eq!(line(&editor), (String::from("b"), 0));
+
+        editor.input_char(CONTROL_U);
+        assert_eq!(line(&editor), (String::new(), 0));
+    }
+
+    #[test]
+    fn test_kill_and_yank() {
+        let editor = editor();
+        type_in(&editor, "hello world");
+        for _ in 0..5 {
+            editor.input_char(CONTROL_B);
+        }
+        editor.input_char(CONTROL_K);
+        assert_eq!(line(&editor), (String::from("hello "), 6));
+
+        editor.input_char(CONTROL_A);
+        editor.input_char(CONTROL_Y);
+        assert_eq!(line(&editor), (String::from("worldhello "), 5));
+    }
+
+    // The character after a carriage return is thrown away if it is a newline or a null, and is input otherwise.
+    #[test]
+    fn test_return() {
+        let editor = editor();
+        type_in(&editor, "ab");
+        editor.input_char(RETURN);
+        assert_eq!(editor.state(), EditorState::Return);
+        editor.input_char(NEWLINE);
+        assert_eq!(editor.state(), EditorState::Data);
+
+        editor.input_char(RETURN);
+        editor.input_char(NULL);
+        assert_eq!(editor.state(), EditorState::Data);
+
+        editor.input_char(RETURN);
+        editor.input_char('c');
+        assert_eq!(editor.state(), EditorState::Data);
+
+        // (With no connection the line was never accepted, so it is still there.)
+        assert_eq!(line(&editor), (String::from("abc"), 3));
+    }
+
+    #[test]
+    fn test_escape_sequences() {
+        let editor = editor();
+        type_in(&editor, "one two");
+
+        // Cursor left, as an escape sequence and as a CSI character.
+        type_in(&editor, "\x1b[D");
+        assert_eq!(line(&editor).1, 6);
+        editor.input_char(CSI);
+        editor.input_char('D');
+        assert_eq!(line(&editor).1, 5);
+        assert_eq!(editor.state(), EditorState::Data);
+
+        // The editor keeps its place in a sequence between characters, so a sequence which the connection interrupts
+        // (with a telnet command, which the editor never sees) resumes where it left off.
+        editor.input_char(ESCAPE);
+        assert_eq!(editor.state(), EditorState::Escape);
+        editor.input_char('b');
+        assert_eq!(line(&editor).1, 4);
+
+        type_in(&editor, "\x1bu");
+        assert_eq!(line(&editor), (String::from("one TWO"), 7));
+    }
+
+    #[test]
+    fn test_compose() {
+        let editor = editor();
+        editor.input_char(CONTROL_C);
+        assert_eq!(editor.state(), EditorState::ControlC);
+        editor.input_char(QUOTE);
+        assert_eq!(editor.state(), EditorState::Umlaut);
+        editor.input_char('a');
+        assert_eq!(editor.state(), EditorState::Data);
+        assert_eq!(line(&editor), (String::from(A_UMLAUT_LOWER), 1));
+    }
+
+    // Characters which can't be displayed are not inserted.
+    #[test]
+    fn test_unprintable() {
+        let editor = editor();
+        editor.insert_char('\u{80}');
+        editor.insert_char(DELETE);
+        editor.insert_char(NULL);
+        assert_eq!(line(&editor), (String::new(), 0));
+        editor.insert_char(NBSP);
+        assert_eq!(line(&editor), (String::from(NBSP), 1));
+    }
+
+    // The input line buffer grows as needed.
+    #[test]
+    fn test_long_line() {
+        let editor = editor();
+        let long = "x".repeat(Editor::INPUT_SIZE * 2 + 100);
+        type_in(&editor, &long);
+        assert_eq!(line(&editor), (long.clone(), long.len()));
+        assert!(editor.data().len() > Editor::INPUT_SIZE * 2);
+    }
+
+    #[test]
+    fn test_prompt_and_screen() {
+        let editor = editor();
+        assert_eq!(editor.terminal_type(), Some(TerminalType::Ansi));
+        assert_eq!((editor.width(), editor.height()), (Editor::DEFAULT_WIDTH, Editor::DEFAULT_HEIGHT));
+
+        // The input line starts after the prompt, and wraps at the width of the screen.
+        editor.set_prompt("login: ");
+        type_in(&editor, "guest");
+        assert_eq!((editor.start(), editor.point_line(), editor.point_column()), (7, 0, 12));
+        assert_eq!(editor.set_new_width(10), 10);
+        assert_eq!((editor.point_line(), editor.point_column()), (1, 2));
+
+        // A width which is too small is raised to the minimum, and zero means the default.
+        assert_eq!(editor.set_new_width(3), Editor::MINIMUM_WIDTH);
+        assert_eq!(editor.set_new_width(0), Editor::DEFAULT_WIDTH);
+    }
+}
