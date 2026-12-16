@@ -357,7 +357,7 @@ pub fn getword<'a>(input: &mut &'a str, separator: char) -> Option<&'a str> {
     *input = &input[p.len()..];
     if !input.is_empty() {
         *input = input.trim_start_matches(isspace);
-        *input = input.strip_prefix(separator).unwrap_or(input);
+        *input = input.trim_prefix(separator);
         *input = input.trim_start_matches(isspace);
     }
     if p.is_empty() { None } else { Some(p) }

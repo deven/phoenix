@@ -3205,12 +3205,12 @@ pub fn message_start<'a>(line: &'a str, sendlist: &mut String, last_explicit_sen
         match c {
             Space | Tab => {
                 *sendlist = String::from("default");
-                return line.strip_prefix(Space).unwrap_or(line);
+                return line.trim_prefix(Space);
             }
             Colon | Semicolon => {
                 *is_explicit = true;
                 *last_explicit_sendlist = line[..pos].to_string();
-                return p.as_str().strip_prefix(Space).unwrap_or(p.as_str());
+                return p.as_str().trim_prefix(Space);
             }
             Backslash => {
                 if let Some((_, c)) = p.next() {
@@ -3239,7 +3239,7 @@ pub fn message_start<'a>(line: &'a str, sendlist: &mut String, last_explicit_sen
         }
     }
     *sendlist = String::from("default");
-    line.strip_prefix(Space).unwrap_or(line)
+    line.trim_prefix(Space)
 }
 
 #[cfg(test)]
