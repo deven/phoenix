@@ -527,6 +527,9 @@ pub fn main() {
     let _ = DirBuilder::new().mode(0o700).create("logs"); // ignore errors
     open_log();
 
+    // Create discussion A, so that it exists before anyone signs on.
+    Session::ensure_discussion_a();
+
     // Open listening port.
     Listen::open(port);
 

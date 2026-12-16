@@ -379,6 +379,16 @@ impl Session {
         DISCUSSIONS.lock().retain(|d| d != discussion);
     }
 
+    // Make sure discussion A exists.
+    pub fn ensure_discussion_a() {
+        let mut discussions = DISCUSSIONS.lock();
+        if !discussions.iter().any(|discussion| discussion.name.eq_ignore_ascii_case("A")) {
+            // Silently create the discussion. (no creator)
+            let discussion = Discussion::new(None, "A", "General Discussion", true);
+            discussions.insert(0, discussion);
+        }
+    }
+
     // queue output byte
     pub fn output_char(&self, byte: char) {
         self.output.lock().out(&[byte as u8]);
@@ -824,12 +834,8 @@ impl Session {
         // Print welcome banner and do a /who list and a /howmany.
         self.output("\n\nWelcome to Phoenix.  Type \"/help\" for a list of commands.\n\n");
 
-        // Make sure discussion A exists.
-        if let (None, _, None, _) = self.find_sendable("A", false, true, false, true) {
-            // Silently create the discussion, with logging. (no creator)
-            let discussion = Discussion::new(None, "A", "General Discussion", true);
-            DISCUSSIONS.lock().insert(0, discussion);
-        }
+        // Make sure discussion A exists, in case it was destroyed.
+        Self::ensure_discussion_a();
 
         // Automatic commands: (all enqueue output)
         self.do_join("A");
