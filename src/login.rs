@@ -13,7 +13,7 @@ use crate::editor::{EchoControl, Editor};
 use crate::outbuf::OutputBuffer;
 use crate::output::*;
 use crate::outstr::OutputStream;
-use crate::phoenix::{SERVER, match_, trim};
+use crate::phoenix::{match_, trim};
 use crate::server::Server;
 use crate::session::{Session, SessionMsg};
 use crate::terminal::Terminal;
@@ -209,7 +209,6 @@ impl Login {
         let handle = tokio::spawn(async move {
             sleep(Self::LOGIN_TIMEOUT_TIME).await;
 
-            let _server = SERVER.lock().await;
             let id = tokio::task::id();
             if let Some(login) = login.upgrade().map(Login)
                 && login.0.login_timeout.borrow().as_ref().is_some_and(|handle| handle.id() == id)
@@ -294,7 +293,6 @@ impl Login {
         let login = self.clone();
         let editor = editor.clone();
         tokio::spawn(async move {
-            let _server = SERVER.lock().await;
             login.handle_input(&mut terminal).await;
             let session = login.0.attach_to.snapshot();
             login.0.attach_to.set(None);

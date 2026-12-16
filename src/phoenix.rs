@@ -56,16 +56,6 @@ const fn parse_port(port: &str) -> i32 {
 // Global variables.
 static LOGFILE: Mutex<Option<File>> = Mutex::new(None); // log file
 
-// The C++ server is a single-threaded event loop, so each event (input or output on a connection, a timed event or a
-// signal) is handled completely before the next one.  Events are handled by separate tasks here, possibly on different
-// threads, so every task holds this lock while it handles an event, to keep that guarantee.  Timed events are tasks
-// which sleep until the event is due.  A task which is aborted while it waits for this lock still runs when it gets the
-// lock, so it must check that it is still wanted.
-//
-// (This is an async lock, since the event may be an input line whose handler is async: the lock is held until the
-// handler is finished, across anything the handler waits for.)
-pub static SERVER: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
 // XXX Should logfile use non-blocking code instead?
 
 // XXX class Log?

@@ -12,7 +12,6 @@ use crate::constants::*;
 use crate::login::Login;
 use crate::name::Name;
 use crate::output::{MessageType, Output, TextOutput};
-use crate::phoenix::SERVER;
 use crate::sendlist::Sendlist;
 use crate::session::{Session, SessionMsg};
 use crate::string::{isalpha, islower, isupper, length};
@@ -26,7 +25,12 @@ use std::fmt;
 use std::os::fd::RawFd;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Weak};
+use std::time::Duration;
 use tokio::sync::mpsc;
+use tokio::time::{Instant, timeout_at};
+
+// Time to wait for more output before the input line is redrawn.
+const REDRAW_DELAY: Duration = Duration::from_millis(2);
 
 // Editor input states: plain data, or part of the way through a sequence of characters.
 repr_u8_enum! {
@@ -299,7 +303,7 @@ impl Editor {
 
             // Display the output at the front of the batch.
             let mut displaying = false; // input line undrawn for output?
-            let mut waited = false;
+            let mut redraw_at = None; // when to redraw it, at the latest
             loop {
                 match batch.pop_front() {
                     Some(EditorMsg::Output(entries)) => {
@@ -313,14 +317,15 @@ impl Editor {
                         batch.push_front(msg);
                         break;
                     }
-                    None if displaying && !waited => {
-                        // The event which sent this output may be sending more.  Every event is handled under the
-                        // server lock, so when the lock has been taken, that event is over and the rest of its output
-                        // is waiting.  Take it now, so that the input line is redrawn once for the whole event.
-                        drop(SERVER.lock().await);
-                        waited = true;
-                        while let Ok(msg) = rx.try_recv() {
-                            batch.push_back(msg);
+                    None if displaying => {
+                        // There may be more on its way: one event can send several things, and not all of it comes
+                        // from the same task.  Wait a moment for it, so that the input line is redrawn once for all of
+                        // it.  (What has come so far is sent now; only the input line waits.)
+                        self.flush_output(false);
+                        let until = *redraw_at.get_or_insert_with(|| Instant::now() + REDRAW_DELAY);
+                        match timeout_at(until, rx.recv()).await {
+                            Ok(Some(msg)) => batch.push_back(msg),
+                            _ => break,
                         }
                     }
                     None => break,
@@ -329,17 +334,7 @@ impl Editor {
             if displaying {
                 self.redraw_input();
             }
-            // (If the connection is to be closed next, that decides whether the output is sent or dropped.)
-            if !matches!(batch.front(), Some(EditorMsg::Close(_))) {
-                self.flush_output(false);
-            }
-
-            // One event can close a connection twice, draining it and then at once: nuking a guest immediately closes
-            // the session, and then the connection.  Closing it at once is what is wanted then.
-            if matches!(batch.front(), Some(EditorMsg::Close(true))) && batch.iter().any(|msg| matches!(msg, EditorMsg::Close(false))) {
-                batch.pop_front();
-                batch.push_front(EditorMsg::Close(false));
-            }
+            self.flush_output(false);
 
             // Act on the message after the output, if any.
             if let Some(msg) = batch.pop_front()
@@ -1953,8 +1948,8 @@ impl Editor {
                     CONTROL_D => {
                         if self.telnet().is_some_and(|telnet| telnet.close_on_eof()) && self.0.point.load(Ordering::Relaxed) == self.free() && self.free() == 0
                         {
-                            // (Closing detaches the login or session, which is done under the server lock: ask
-                            // for it, like anything else which closes the connection.)
+                            // (Ask for this like anything else which closes the connection, so that it is done after
+                            // the input before it.)
                             self.close(true);
                         } else {
                             self.delete_char();

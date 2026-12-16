@@ -20,7 +20,7 @@ use crate::login::Login;
 use crate::name::Name;
 use crate::output::*;
 use crate::outstr::OutputStream;
-use crate::phoenix::{SERVER, getword, log, match_, system_uptime, trim};
+use crate::phoenix::{getword, log, match_, system_uptime, trim};
 use crate::sendlist::{Sendlist, parse_sendlist};
 use crate::server::Server;
 use crate::set::Set;
@@ -116,14 +116,9 @@ impl SessionObj {
                 SessionMsg::Enqueue(out) => {
                     self.receive(out);
 
-                    // Take the rest of the output which the same event is sending, so that the editor gets all of it
-                    // together.  (Every event is handled under the server lock, so when the lock has been taken, that
-                    // event is over and its output is waiting.)
-                    if batch.is_empty() {
-                        drop(SERVER.lock().await);
-                        while let Ok(msg) = self.rx.try_recv() {
-                            batch.push_back(msg);
-                        }
+                    // Take whatever other output is waiting, so that the editor gets all of it together.
+                    while let Ok(msg) = self.rx.try_recv() {
+                        batch.push_back(msg);
                     }
                     while let Some(SessionMsg::Enqueue(_)) = batch.front()
                         && let Some(SessionMsg::Enqueue(out)) = batch.pop_front()
@@ -143,7 +138,6 @@ impl SessionObj {
                 SessionMsg::InputLine(mut terminal) => {
                     self.history.dequeue(); // Dequeue all acknowledged output.
 
-                    let _server = SERVER.lock().await;
                     let line = terminal.take_line();
                     if self.session.signed_on() {
                         self.session.process_input(&mut terminal, &line).await;
@@ -153,7 +147,6 @@ impl SessionObj {
                     self.session.server().notify();
                 }
                 SessionMsg::Attach(terminal, editor) => {
-                    let _server = SERVER.lock().await;
                     if self.to.as_ref() == Some(&editor) {
                         // The session was just created for this connection.  (The blurb was typed at the last prompt of
                         // the login, so it isn't recorded as an input line.)
@@ -163,17 +156,14 @@ impl SessionObj {
                     }
                 }
                 SessionMsg::Detached(editor, intentional) => {
-                    let _server = SERVER.lock().await;
                     self.detach(&editor, intentional).await;
                     self.session.server().notify();
                 }
                 SessionMsg::Nuke(nuke) => {
-                    let _server = SERVER.lock().await;
                     self.nuke(nuke).await;
                     self.session.server().notify();
                 }
                 SessionMsg::UserRemoved => {
-                    let _server = SERVER.lock().await;
                     USER_MANAGER.update_all().await; // Update user accounts.  (The user may be back.)
                     if self.session.editor().is_none() && self.session.user().is_some_and(|user| user.removed()) {
                         let who = self.session.name_user();
@@ -268,9 +258,11 @@ impl SessionObj {
         if let Some(editor) = self.session.editor() {
             let fd = editor.fd();
             log!("{who} on fd {fd} has been nuked by {by_user}.");
-            editor.display(&format!("\x07\x07\x07*** You have been nuked by {by}. ***\n"));
+            if drain {
+                editor.display(&format!("\x07\x07\x07*** You have been nuked by {by}. ***\n"));
+            }
+            editor.close(drain); // (Immediately, without sending anything more, unless the connection is drained first.)
             self.detach(&editor, false).await;
-            editor.close(drain);
         } else {
             log!("{who}, detached, has been nuked by {by_user}.");
             self.session.close(true, None).await;

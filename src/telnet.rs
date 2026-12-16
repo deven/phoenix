@@ -785,7 +785,7 @@ impl Telnet {
         }
     }
 
-    // The connection is finished with.  (Its task closes it as soon as it has the server lock.)
+    // The connection is finished with.  (Its task closes it as soon as it gets to it.)
     pub fn finish(&self) {
         self.0.finished.store(true, Ordering::Relaxed);
     }
@@ -1338,8 +1338,7 @@ impl Telnet {
         tokio::spawn(async move {
             let mut msgs = Vec::new();
 
-            // Handle messages and I/O until the connection is closed.  The server lock isn't needed for this, so the
-            // client is answered even while an event is taking a long time.
+            // Handle messages and I/O until the connection is closed.
             while telnet.fd() != -1
                 && let Some(interest) = telnet.0.select.interest()
             {

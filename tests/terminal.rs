@@ -12,8 +12,10 @@
 #![recursion_limit = "256"]
 
 use phoenix_cmc::server::Server;
+use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::process::Command;
 use std::thread;
 use std::time::Duration;
 
@@ -54,6 +56,11 @@ fn count(data: &[u8], pattern: &[u8]) -> usize {
 
 #[test]
 fn terminal_conversation() {
+    // The server reads the password file from the directory it runs in.
+    let dir = std::env::temp_dir().join(format!("phoenix-terminal-test-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    std::env::set_current_dir(&dir).unwrap();
+
     // Find an unused port and start the server on it.
     let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap().local_addr().unwrap().port();
     let server = Server::new(i32::from(port), true);
@@ -194,11 +201,12 @@ fn terminal_conversation() {
         assert_eq!(data.matches(" - only once\r\n").count(), 1, "{data}");
     }
 
-    // The client is answered even while an event is taking a long time.  Hold the server lock, as a long event would:
-    // "are you there" is answered, and typing is echoed.  A line submitted meanwhile waits, and so does what is typed
-    // after it, which isn't echoed until the line has been processed.
+    // The client is answered even while one of its lines is taking a long time.  Make the password file a pipe which
+    // nobody has written to yet, so that a command which needs the user accounts has to wait for it.  "Are you there" is
+    // answered, and typing is echoed.  What is typed after a submitted line isn't echoed until the line has been
+    // processed.
     {
-        let _server = phoenix_cmc::phoenix::SERVER.blocking_lock();
+        assert!(Command::new("mkfifo").arg("passwd").status().unwrap().success());
         alice.write_all(&[IAC, ARE_YOU_THERE]).unwrap();
         assert_eq!(text(&read(&mut alice)), "\r\n[Yes]\r\n");
         alice.write_all(b"/blurb busy").unwrap();
@@ -207,9 +215,20 @@ fn terminal_conversation() {
         assert_eq!(text(&read(&mut alice)), "");
         alice.write_all(&[IAC, ARE_YOU_THERE]).unwrap();
         assert_eq!(text(&read(&mut alice)), "\r\n[Yes]\r\n");
+
+        // Nobody else is held up.
+        bob.write_all(b"alice: are you busy?\n").unwrap();
+        assert!(receive(&mut bob).contains("(message sent to Alice [testing].)"));
+
+        // Let the command finish.  (The pipe is removed while it is open, so that it is only waited for once.)
+        let pipe = OpenOptions::new().write(true).open("passwd").unwrap();
+        fs::remove_file("passwd").unwrap();
+        drop(pipe);
     }
     let data = text(&read(&mut alice));
-    assert_eq!(data, format!("\r\nYour blurb has been set to [busy].\r\n{}/blurb testing", text(ACK_REQUEST)));
+    assert!(data.starts_with(&format!("\r\nYour blurb has been set to [busy].\r\n{}", text(ACK_REQUEST))), "{data}");
+    assert!(data.contains(" - are you busy?\r\n"), "{data}");
+    assert!(data.ends_with("/blurb testing"), "{data}");
     alice.write_all(b"\r\n").unwrap();
     let data = text(&read(&mut alice));
     assert_eq!(data, format!("\r\nYour blurb has been set to [testing].\r\n{}", text(ACK_REQUEST)));
@@ -255,4 +274,7 @@ fn terminal_conversation() {
     let data = read(&mut alice);
     assert!(!text(&data).contains("login: "), "{}", text(&data));
     assert_eq!(alice.read(&mut [0; 16]).unwrap(), 0);
+
+    std::env::set_current_dir(std::env::temp_dir()).unwrap();
+    fs::remove_dir_all(&dir).unwrap();
 }

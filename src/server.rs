@@ -10,7 +10,7 @@
 use crate::atomic::AtomicAbortHandleOption;
 use crate::discussion::Discussion;
 use crate::login::Login;
-use crate::phoenix::{SERVER, SERVER_PATH, close_log, crash, duration, error, log, quit, system_uptime, warn};
+use crate::phoenix::{SERVER_PATH, close_log, crash, duration, error, log, quit, system_uptime, warn};
 use crate::session::Session;
 use crate::telnet::{ConnectionMsg, Telnet};
 use crate::text::Text;
@@ -332,7 +332,7 @@ impl Server {
 
     // Run the server: handle events until the server shuts down.
     //
-    // (Sessions wait for the server to answer them while they hold the server lock, so this never waits for that lock.)
+    // (Sessions wait for the server to answer them, so this never waits for a session.)
     pub async fn run(&self) -> ! {
         USER_MANAGER.spawn(); // Start the user manager's task.
         for discussion in Session::discussions() {
@@ -378,7 +378,6 @@ impl Server {
     fn signal(&self, kind: SignalKind) {
         let server = self.clone();
         tokio::spawn(async move {
-            let _server = SERVER.lock().await;
             quit(&server, kind.as_raw_value());
         });
     }
@@ -460,7 +459,6 @@ impl Server {
                     if remaining < seconds {
                         sleep_until(deadline - Duration::from_secs(remaining)).await;
 
-                        let _server = SERVER.lock().await;
                         if !server.shutdown_scheduled() {
                             return;
                         }
@@ -470,7 +468,6 @@ impl Server {
 
                 sleep_until(deadline).await;
 
-                let _server = SERVER.lock().await;
                 if !server.shutdown_scheduled() {
                     return;
                 }
@@ -479,7 +476,6 @@ impl Server {
 
             sleep(FINAL_WARNING_TIME).await;
 
-            // (Not under the server lock, which the sessions need to detach.)
             if !server.shutdown_scheduled() {
                 return;
             }
