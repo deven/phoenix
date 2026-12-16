@@ -157,8 +157,15 @@ impl Session {
     }
 
     // Get the account name of the user this session belongs to.
-    fn user_name(&self) -> String {
+    pub fn user_name(&self) -> String {
         self.user().map(|user| user.user.clone()).unwrap_or_default()
+    }
+
+    // Get the current user name with the account name, as used in the log.
+    pub fn name_user(&self) -> String {
+        let name = self.name();
+        let user_name = self.user_name();
+        format!("{name} ({user_name})")
     }
 
     // Get the telnet connection for this session, if attached.
@@ -174,6 +181,13 @@ impl Session {
     // Get the current user blurb.
     pub fn blurb(&self) -> String {
         self.blurb.lock().clone()
+    }
+
+    // Get the current user name with the blurb.
+    pub fn name_blurb(&self) -> String {
+        let name = self.name();
+        let blurb = self.blurb();
+        name + &blurb
     }
 
     // Get the current name object.  (Only valid once the blurb has been set.)
@@ -224,7 +238,8 @@ impl Session {
         *t.session.lock() = Some(self.clone());
         *old.session.lock() = None;
         t.login_sequence_finished();
-        log!("Transfer: {} ({}) from fd {} to fd {}.", self.name(), self.user_name(), old.fd.load(), t.fd.load());
+        let who = self.name_user();
+        log!("Transfer: {who} from fd {} to fd {}.", old.fd.load(), t.fd.load());
         old.output("*** This session has been transferred to a new connection. ***\n");
         old.close(true);
         self.enqueue_others(TransferNotify::new(self.name_obj(), 0));
@@ -238,7 +253,8 @@ impl Session {
         *self.telnet.lock() = Some(t.clone());
         *t.session.lock() = Some(self.clone());
         t.login_sequence_finished();
-        log!("Attach: {} ({}) on fd {}.", self.name(), self.user_name(), t.fd.load());
+        let who = self.name_user();
+        log!("Attach: {who} on fd {}.", t.fd.load());
         self.enqueue_others(AttachNotify::new(self.name_obj(), 0));
         self.pending.attach(Some(t.as_ref()));
         self.output("*** End of reviewed output. ***\n");
@@ -252,10 +268,11 @@ impl Session {
                 // The session could never be reattached, so close it instead.
                 self.close(true);
             } else if self.telnet().is_some_and(|telnet| std::ptr::eq(Arc::as_ptr(&telnet), t)) {
+                let who = self.name_user();
                 if intentional {
-                    log!("Detach: {} ({}) on fd {}. (intentional)", self.name(), self.user_name(), t.fd.load());
+                    log!("Detach: {who} on fd {}. (intentional)", t.fd.load());
                 } else {
-                    log!("Detach: {} ({}) on fd {}. (accidental)", self.name(), self.user_name(), t.fd.load());
+                    log!("Detach: {who} on fd {}. (accidental)", t.fd.load());
                 }
                 self.enqueue_others(DetachNotify::new(self.name_obj(), intentional, 0));
                 *self.telnet.lock() = None;
@@ -883,10 +900,11 @@ impl Session {
 
     // Notify other users of entry and log.
     pub fn notify_entry(self: &Arc<Self>) {
+        let who = self.name_user();
         if let Some(telnet) = self.telnet() {
-            log!("Enter: {} ({}) on fd {}.", self.name(), self.user_name(), telnet.fd.load());
+            log!("Enter: {who} on fd {}.", telnet.fd.load());
         } else {
-            log!("Enter: {} ({}), detached.", self.name(), self.user_name());
+            log!("Enter: {who}, detached.");
         }
         let now = Timestamp::now();
         self.login_time.store(now);
@@ -896,10 +914,11 @@ impl Session {
 
     // Notify other users of exit and log.
     pub fn notify_exit(self: &Arc<Self>) {
+        let who = self.name_user();
         if let Some(telnet) = self.telnet() {
-            log!("Exit: {} ({}) on fd {}.", self.name(), self.user_name(), telnet.fd.load());
+            log!("Exit: {who} on fd {}.", telnet.fd.load());
         } else {
-            log!("Exit: {} ({}), detached.", self.name(), self.user_name());
+            log!("Exit: {who}, detached.");
         }
         self.enqueue_others(ExitNotify::new(self.name_obj(), 0));
     }
@@ -1120,14 +1139,15 @@ impl Session {
     // Do !restart command.
     pub fn do_restart(&self, args: &str) {
         let mut args = args;
-        let who = format!("{} ({})", self.name(), self.user_name());
+        let who = self.name_user();
+        let name = self.name_blurb();
 
         if args == "!" {
             let shutdown = SHUTDOWN.lock().clone();
             if let Some(shutdown) = shutdown {
                 EVENTS.dequeue(&shutdown);
             }
-            Self::announce(format_args!("*** {}{} has restarted Phoenix! ***\n", self.name(), self.blurb()));
+            Self::announce(format_args!("*** {name} has restarted Phoenix! ***\n"));
             let event: Arc<dyn Event> = RestartEvent::immediate(&who);
             *SHUTDOWN.lock() = Some(event.clone());
             EVENTS.enqueue(event);
@@ -1136,12 +1156,12 @@ impl Session {
             if let Some(shutdown) = shutdown {
                 match shutdown.event_type() {
                     EventType::Shutdown => {
-                        log!("Shutdown cancelled by {} ({}).", self.name(), self.user_name());
-                        Self::announce(format_args!("*** {}{} has cancelled the server shutdown. ***\n", self.name(), self.blurb()));
+                        log!("Shutdown cancelled by {who}.");
+                        Self::announce(format_args!("*** {name} has cancelled the server shutdown. ***\n"));
                     }
                     EventType::Restart => {
-                        log!("Restart cancelled by {} ({}).", self.name(), self.user_name());
-                        Self::announce(format_args!("*** {}{} has cancelled the server restart. ***\n", self.name(), self.blurb()));
+                        log!("Restart cancelled by {who}.");
+                        Self::announce(format_args!("*** {name} has cancelled the server restart. ***\n"));
                     }
                     _ => {} // Should never get here!
                 }
@@ -1159,7 +1179,7 @@ impl Session {
             if let Some(shutdown) = shutdown {
                 EVENTS.dequeue(&shutdown);
             }
-            Self::announce(format_args!("*** {}{} has restarted Phoenix! ***\n", self.name(), self.blurb()));
+            Self::announce(format_args!("*** {name} has restarted Phoenix! ***\n"));
             let event: Arc<dyn Event> = RestartEvent::new(&who, seconds);
             *SHUTDOWN.lock() = Some(event.clone());
             EVENTS.enqueue(event);
@@ -1169,14 +1189,15 @@ impl Session {
     // Do !down command.
     pub fn do_down(&self, args: &str) {
         let mut args = args;
-        let who = format!("{} ({})", self.name(), self.user_name());
+        let who = self.name_user();
+        let name = self.name_blurb();
 
         if args == "!" {
             let shutdown = SHUTDOWN.lock().clone();
             if let Some(shutdown) = shutdown {
                 EVENTS.dequeue(&shutdown);
             }
-            Self::announce(format_args!("*** {}{} has shut down Phoenix! ***\n", self.name(), self.blurb()));
+            Self::announce(format_args!("*** {name} has shut down Phoenix! ***\n"));
             let event: Arc<dyn Event> = ShutdownEvent::immediate(&who);
             *SHUTDOWN.lock() = Some(event.clone());
             EVENTS.enqueue(event);
@@ -1185,12 +1206,12 @@ impl Session {
             if let Some(shutdown) = shutdown {
                 match shutdown.event_type() {
                     EventType::Shutdown => {
-                        log!("Shutdown cancelled by {} ({}).", self.name(), self.user_name());
-                        Self::announce(format_args!("*** {}{} has cancelled the server shutdown. ***\n", self.name(), self.blurb()));
+                        log!("Shutdown cancelled by {who}.");
+                        Self::announce(format_args!("*** {name} has cancelled the server shutdown. ***\n"));
                     }
                     EventType::Restart => {
-                        log!("Restart cancelled by {} ({}).", self.name(), self.user_name());
-                        Self::announce(format_args!("*** {}{} has cancelled the server restart. ***\n", self.name(), self.blurb()));
+                        log!("Restart cancelled by {who}.");
+                        Self::announce(format_args!("*** {name} has cancelled the server restart. ***\n"));
                     }
                     _ => {} // Should never get here!
                 }
@@ -1208,7 +1229,7 @@ impl Session {
             if let Some(shutdown) = shutdown {
                 EVENTS.dequeue(&shutdown);
             }
-            Self::announce(format_args!("*** {}{} has shut down Phoenix! ***\n", self.name(), self.blurb()));
+            Self::announce(format_args!("*** {name} has shut down Phoenix! ***\n"));
             let event: Arc<dyn Event> = ShutdownEvent::new(&who, seconds);
             *SHUTDOWN.lock() = Some(event.clone());
             EVENTS.enqueue(event);
@@ -1229,18 +1250,23 @@ impl Session {
         let target = target.trim_matches(isspace);
 
         if let Some(session) = self.find_session(target, &mut matches) {
+            let who = session.name_user();
+            let name = session.name();
+            let by_who = self.name_user();
+            let by_name = self.name_blurb();
+
             // Nuke target session.  // XXX Should require confirmation!
             if drain {
-                self.print(format_args!("\"{}\" has been nuked.\n", session.name()));
+                self.print(format_args!("\"{name}\" has been nuked.\n"));
             } else {
-                self.print(format_args!("\"{}\" has been nuked immediately.\n", session.name()));
+                self.print(format_args!("\"{name}\" has been nuked immediately.\n"));
             }
 
             let telnet = session.telnet();
             if let Some(telnet) = telnet {
-                log!("{} ({}) on fd {} has been nuked by {} ({}).", session.name(), session.user_name(), telnet.fd.load(), self.name(), self.user_name());
+                log!("{who} on fd {} has been nuked by {by_who}.", telnet.fd.load());
                 telnet.undraw_input();
-                telnet.print(format_args!("\x07\x07\x07*** You have been nuked by {}{}. ***\n", self.name(), self.blurb()));
+                telnet.print(format_args!("\x07\x07\x07*** You have been nuked by {by_name}. ***\n"));
                 telnet.redraw_input();
                 // Detach the session (unintentionally), notifying others, or
                 // close the session if it can't be detached, then close the
@@ -1248,7 +1274,7 @@ impl Session {
                 session.detach(&telnet, false);
                 telnet.close(drain);
             } else {
-                log!("{} ({}), detached, has been nuked by {} ({}).", session.name(), session.user_name(), self.name(), self.user_name());
+                log!("{who}, detached, has been nuked by {by_who}.");
                 session.close(true);
             }
         } else {
@@ -1716,7 +1742,7 @@ impl Session {
             } else {
                 self.output_char(Tilde);
             }
-            let tmp = session.name() + &session.blurb();
+            let tmp = session.name_blurb();
             if length(&tmp) > 33 {
                 self.print(format_args!("{:<32.32}+ ", tmp));
             } else {
@@ -1818,7 +1844,7 @@ impl Session {
             } else {
                 self.output_char(Tilde);
             }
-            let tmp = session.name() + &session.blurb();
+            let tmp = session.name_blurb();
             self.print(format_args!("{:<32.32}{} ", tmp, if length(&tmp) > 32 { '+' } else { ' ' }));
             let login_time = session.login_time.load();
             if (now - login_time) < 86400 {
@@ -1902,7 +1928,7 @@ impl Session {
             } else {
                 self.output_char(Tilde);
             }
-            let tmp = session.name() + &session.blurb();
+            let tmp = session.name_blurb();
             self.print(format_args!("{:<32.32}{}", tmp, if length(&tmp) > 32 { '+' } else { ' ' }));
             let idle = ((now - session.idle_since.load()) / 60) as i32;
             if idle != 0 {
