@@ -50,6 +50,9 @@ pub const SERVER_PATH: &str = match option_env!("PHOENIX_SERVER_PATH") {
     None => "/usr/local/sbin/phoenixd",
 };
 
+// Seconds until the server shuts down after a signal.
+pub const SIGNAL_SHUTDOWN_TIME: u64 = 5;
+
 // Parse the port number configured at build time.
 const fn parse_port(port: &str) -> u16 {
     let port = port.as_bytes();
@@ -212,12 +215,15 @@ pub fn duration(seconds: u64) -> String {
 }
 
 // received SIGQUIT or SIGTERM
+//
+// This replaces a shutdown which is scheduled for later, so the server never takes longer to shut down than it would have
+// otherwise.  It also replaces any restart, since the server would still be running after that.
 pub fn quit(server: &Server, sig: i32) {
-    if server.shutdown_handle().is_some() {
+    if server.shutdown_due_within(SIGNAL_SHUTDOWN_TIME) {
         info!("Additional shutdown signal {sig} received.");
     } else {
         let signal = format_text!("signal {sig}");
-        server.schedule_shutdown(signal, Some(5));
+        server.schedule_shutdown(signal, Some(SIGNAL_SHUTDOWN_TIME.cast_signed()));
     }
 }
 

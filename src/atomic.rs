@@ -50,6 +50,7 @@ use std::hash::Hash;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI8, AtomicI16, AtomicI32, AtomicI64, AtomicIsize, AtomicU8, AtomicU16, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use tokio::task::AbortHandle;
+use tokio::time::Instant;
 
 // ---------------------------------------------------------------------------
 // Macros
@@ -811,6 +812,7 @@ atomic_value!(@required Text, AtomicText, TextBorrow);
 atomic_value!(@option Text, AtomicTextOption, OptionTextBorrow);
 atomic_value!(@required Timestamp, AtomicTimestamp, TimestampBorrow);
 atomic_value!(@option AbortHandle, AtomicAbortHandleOption, OptionAbortHandleBorrow);
+atomic_value!(@option Instant, AtomicInstantOption, OptionInstantBorrow);
 
 impl PartialEq for AtomicText {
     fn eq(&self, other: &Self) -> bool {
@@ -824,6 +826,7 @@ const _: () = {
     assert_send_sync_static::<AtomicAwayState>();
     assert_send_sync_static::<AtomicBoolOption>();
     assert_send_sync_static::<AtomicDiscussion>();
+    assert_send_sync_static::<AtomicInstantOption>();
     assert_send_sync_static::<AtomicDiscussionOption>();
     assert_send_sync_static::<AtomicHashMap<u8, u16>>();
     assert_send_sync_static::<AtomicHashSet<u8>>();

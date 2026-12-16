@@ -7,7 +7,7 @@
 // SPDX-License-Identifier: MIT
 //
 
-use crate::atomic::AtomicAbortHandleOption;
+use crate::atomic::{AtomicAbortHandleOption, AtomicInstantOption};
 use crate::config::{Config, ConfigError};
 use crate::connection::{Connection, ConnectionMsg};
 use crate::directory::Directory;
@@ -129,6 +129,7 @@ pub struct ServerInner {
     pub tx: mpsc::UnboundedSender<ServerMsg>,                  // mailbox of the server
     pub rx: Mutex<Option<mpsc::UnboundedReceiver<ServerMsg>>>, // receiver for the mailbox, until the server runs
     pub shutdown_handle: AtomicAbortHandleOption,              // Handle of shutdown or restart task, if any.
+    pub shutdown_time: AtomicInstantOption,                    // When is the shutdown or restart due?
     pub restarting: AtomicBool,                                // Is the server restarting, not shutting down?
     pub server_start_time: i64,                                // time server started
     pub server_start_uptime: i64,                              // system uptime when server started
@@ -211,6 +212,7 @@ impl Server {
             tx,
             rx: Mutex::new(Some(rx)),
             shutdown_handle: AtomicAbortHandleOption::new(None),
+            shutdown_time: AtomicInstantOption::new(None),
             restarting: AtomicBool::new(false),
             server_start_time,
             server_start_uptime,
@@ -231,6 +233,14 @@ impl Server {
 
     pub fn take_shutdown_handle(&self) -> Option<AbortHandle> {
         self.0.shutdown_handle.swap(None)
+    }
+
+    pub fn shutdown_time(&self) -> Option<Instant> {
+        self.0.shutdown_time.snapshot()
+    }
+
+    pub fn set_shutdown_time(&self, value: Option<Instant>) {
+        self.0.shutdown_time.set(value);
     }
 
     pub fn restarting(&self) -> bool {
@@ -532,11 +542,17 @@ impl Server {
         self.schedule_shutdown_or_restart(who, seconds, false);
     }
 
+    // Is a shutdown already scheduled which is due in the given number of seconds, or earlier?  (A restart isn't a shutdown.)
+    pub fn shutdown_due_within(&self, seconds: u64) -> bool {
+        !self.restarting() && self.shutdown_time().is_some_and(|time| time <= Instant::now() + Duration::from_secs(seconds))
+    }
+
     // Cancel a server shutdown or restart, return true if it was a restart.
     #[instrument(level = "debug", skip_all)]
     pub fn cancel_shutdown(&self) -> Option<bool> {
         let restarting = self.restarting();
         self.set_restarting(false);
+        self.set_shutdown_time(None);
 
         let handle = self.take_shutdown_handle()?;
         handle.abort();
@@ -553,6 +569,8 @@ impl Server {
 
         // Always announce the shutdown or restart when it is requested.
         let seconds = seconds.map(|seconds| u64::try_from(seconds).unwrap_or(0));
+        let deadline = Instant::now() + Duration::from_secs(seconds.unwrap_or(0));
+        self.set_shutdown_time(Some(deadline));
         match seconds {
             Some(seconds) => {
                 let when = duration(seconds);
@@ -576,8 +594,6 @@ impl Server {
         let server = self.clone();
         let handle = tokio::spawn(frame!(async move {
             if let Some(seconds) = seconds {
-                let deadline = Instant::now() + Duration::from_secs(seconds);
-
                 // Count down.  (The time of the request was just announced, so it isn't announced again if it is also a
                 // countdown mark.)
                 for remaining in COUNTDOWN {
