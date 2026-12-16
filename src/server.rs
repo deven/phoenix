@@ -157,6 +157,10 @@ impl Server {
             warn(&e, format_args!("Server::open_telnet(): setsockopt(TCP_NODELAY)"));
         }
 
+        // Acknowledge input at once, too.  (This has to be repeated after
+        // every read; see Telnet::quick_ack().)
+        Telnet::quick_ack(&stream);
+
         let t = Telnet::new(self, stream);
         if t.fd() == -1 {
             return;

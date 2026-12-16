@@ -1546,7 +1546,10 @@ impl Telnet {
                 self.closed();
                 return;
             }
-            Ok(n) => n,
+            Ok(n) => {
+                Self::quick_ack(&stream); // Acknowledge this input at once.
+                n
+            }
         };
 
         let mut from = 0;
@@ -2339,6 +2342,24 @@ impl Telnet {
             self.select.set(&self.select.write, false);
         }
     }
+
+    // Acknowledge what the client sends at once.
+    //
+    // TCP may wait a while (40 ms on Linux) before it acknowledges data, in
+    // case there is output to send the acknowledgment with.  A client which
+    // doesn't set TCP_NODELAY holds back what is typed next until the last
+    // piece is acknowledged, so when nothing is echoed (a password, or a
+    // client which echoes for itself) each piece typed would wait that long.
+    //
+    // TCP_QUICKACK is a Linux option, and it doesn't stay set: the kernel
+    // leaves this mode again by itself.  So this is called after every read.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    pub fn quick_ack(stream: &TcpStream) {
+        let _ = stream.set_quickack(true);
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    pub fn quick_ack(_stream: &TcpStream) {}
 
     // Spawn a task to handle the selected I/O events as they occur, until the
     // connection is closed.  (This replaces the select() loop.)
