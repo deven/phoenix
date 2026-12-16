@@ -101,6 +101,11 @@ impl Name {
         self.name_blurb.len() > self.name_len
     }
 
+    // Get the name with the blurb, or "you" for the one being told.
+    pub fn you(&self, you: bool) -> &str {
+        if you { "you" } else { self.name_blurb.as_str() }
+    }
+
     // Get the name with the blurb.
     pub fn name_blurb(&self) -> &Text {
         &self.name_blurb
@@ -193,6 +198,14 @@ mod tests {
         assert_eq!(Name::new("Alice", "one"), Name::with_name_only("ALICE"));
         assert_eq!(Name::with_name_only("\u{c9}ric"), Name::with_name_only("\u{e9}RIC"));
         assert_ne!(Name::with_name_only("Alice"), Name::with_name_only("Alice2"));
+    }
+
+    #[test]
+    fn test_you() {
+        let name = Name::new("Alice", "away");
+
+        assert_eq!(name.you(false), "Alice [away]");
+        assert_eq!(name.you(true), "you");
     }
 
     #[test]

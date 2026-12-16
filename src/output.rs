@@ -566,7 +566,7 @@ pub struct DepermitNotify {
     is_explicit: bool,
     public: bool, // Was discussion public at the time?
     removed: Option<Arc<Name>>,
-    removed_session: Option<usize>, // ID of session removed, if any.
+    removed_session: Option<Session>, // Session removed, if any.
 }
 
 impl DepermitNotify {
@@ -578,7 +578,7 @@ impl DepermitNotify {
             is_explicit: flag,
             public: d.public.load(),
             removed: who.map(|who| who.name()),
-            removed_session: who.map(|who| who.id()),
+            removed_session: who.cloned(),
         })
     }
 }
@@ -595,7 +595,7 @@ impl OutputObj for DepermitNotify {
         let stamp = self.base.time.stamp();
         if self.public {
             if let Some(removed) = &self.removed {
-                if telnet.session_id() == self.removed_session {
+                if self.removed_session == telnet.session() {
                     telnet.output(&format!("*** {name} has depermitted and removed you from discussion {disc}. [{stamp}] ***\n"));
                 } else {
                     telnet.output(&format!("*** {removed} has been removed from discussion {disc}. [{stamp}] ***\n"));
@@ -606,7 +606,7 @@ impl OutputObj for DepermitNotify {
         } else if self.is_explicit {
             telnet.output(&format!("*** {name} has explicitly depermitted you from private discussion {disc}. [{stamp}] ***\n"));
         } else if let Some(removed) = &self.removed {
-            if telnet.session_id() == self.removed_session {
+            if self.removed_session == telnet.session() {
                 telnet.output(&format!("*** {name} has depermitted and removed you from private discussion {disc}. [{stamp}] ***\n"));
             } else {
                 telnet.output(&format!("*** {removed} has been removed from discussion {disc}. [{stamp}] ***\n"));
@@ -623,7 +623,7 @@ pub struct AppointNotify {
     discussion: Arc<Discussion>,
     appointer: Arc<Name>,
     appointee: Arc<Name>,
-    appointee_session: usize, // ID of session appointed.
+    appointee_session: Session, // Session appointed.
 }
 
 impl AppointNotify {
@@ -633,7 +633,7 @@ impl AppointNotify {
             discussion: d.clone(),
             appointer: s1.name(),
             appointee: s2.name(),
-            appointee_session: s2.id(),
+            appointee_session: s2.clone(),
         })
     }
 }
@@ -645,14 +645,10 @@ impl OutputObj for AppointNotify {
 
     fn output(&self, telnet: &Telnet) {
         let appointer = &self.appointer;
-        let appointee = &self.appointee;
+        let appointee = self.appointee.you(telnet.session().as_ref() == Some(&self.appointee_session));
         let disc = &self.discussion.name;
         let stamp = self.base.time.stamp();
-        if telnet.session_id() == Some(self.appointee_session) {
-            telnet.output(&format!("*** {appointer} has appointed you as a moderator of discussion {disc}. [{stamp}] ***\n"));
-        } else {
-            telnet.output(&format!("*** {appointer} has appointed {appointee} as a moderator of discussion {disc}. [{stamp}] ***\n"));
-        }
+        telnet.output(&format!("*** {appointer} has appointed {appointee} as a moderator of discussion {disc}. [{stamp}] ***\n"));
     }
 }
 
@@ -662,7 +658,7 @@ pub struct UnappointNotify {
     discussion: Arc<Discussion>,
     unappointer: Arc<Name>,
     unappointee: Arc<Name>,
-    unappointee_session: usize, // ID of session unappointed.
+    unappointee_session: Session, // Session unappointed.
 }
 
 impl UnappointNotify {
@@ -672,7 +668,7 @@ impl UnappointNotify {
             discussion: d.clone(),
             unappointer: s1.name(),
             unappointee: s2.name(),
-            unappointee_session: s2.id(),
+            unappointee_session: s2.clone(),
         })
     }
 }
@@ -684,14 +680,10 @@ impl OutputObj for UnappointNotify {
 
     fn output(&self, telnet: &Telnet) {
         let unappointer = &self.unappointer;
-        let unappointee = &self.unappointee;
+        let unappointee = self.unappointee.you(telnet.session().as_ref() == Some(&self.unappointee_session));
         let disc = &self.discussion.name;
         let stamp = self.base.time.stamp();
-        if telnet.session_id() == Some(self.unappointee_session) {
-            telnet.output(&format!("*** {unappointer} has unappointed you as a moderator of discussion {disc}. [{stamp}] ***\n"));
-        } else {
-            telnet.output(&format!("*** {unappointer} has unappointed {unappointee} as a moderator of discussion {disc}. [{stamp}] ***\n"));
-        }
+        telnet.output(&format!("*** {unappointer} has unappointed {unappointee} as a moderator of discussion {disc}. [{stamp}] ***\n"));
     }
 }
 

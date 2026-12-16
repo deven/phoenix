@@ -617,11 +617,6 @@ impl Telnet {
         self.session.lock().clone()
     }
 
-    // Get the ID of the session attached to this connection, if any.
-    pub fn session_id(&self) -> Option<usize> {
-        self.session().map(|session| session.id())
-    }
-
     // Print and set new prompt.
     pub fn prompt(&self, p: &str) {
         if let Some(session) = self.session() {
