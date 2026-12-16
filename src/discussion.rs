@@ -151,7 +151,6 @@ impl Discussion {
     }
 
     pub fn permit(self: &Arc<Self>, session: &Arc<Session>, args: &str) {
-        let mut matches = Vec::new();
         let disc = &self.name;
 
         if self.is_creator(session) || self.is_moderator(session).is_some() {
@@ -165,7 +164,6 @@ impl Discussion {
                     continue; // Skip empty names.
                 }
                 count += 1;
-                matches.clear(); // Only use matches for this name.
                 if match_(&mut user, "others", 6) {
                     if self.public.load() {
                         session.output(&format!("Discussion {disc} is already public.\n"));
@@ -174,34 +172,37 @@ impl Discussion {
                         session.enqueue_others(PublicNotify::new(self, session, 0));
                         session.output(&format!("You have made discussion {disc} public.\n"));
                     }
-                } else if let Some(s) = session.find_session(user, &mut matches) {
-                    let name = s.name();
-                    if self.public.load() {
-                        if self.denied(&s).is_some() {
+                } else {
+                    let (found_session, matches) = session.find_session(user);
+                    if let Some(s) = found_session {
+                        let name = s.name();
+                        if self.public.load() {
+                            if self.denied(&s).is_some() {
+                                self.denied.lock().retain(|name| !name.matches(&s)); // All matching entries.
+                                s.enqueue(PermitNotify::new(self, session, true, 0));
+                                session.output(&format!("You have repermitted {name} to discussion {disc}.\n"));
+                            } else if self.allowed(&s).is_some() {
+                                session.output(&format!("{name} is already explicitly permitted to public discussion {disc}.\n"));
+                            } else {
+                                self.allowed.lock().add(s.name_obj());
+                                s.enqueue(PermitNotify::new(self, session, false, 0));
+                                session.output(&format!("You have explicitly permitted {name} to public discussion {disc}.\n"));
+                            }
+                        } else if self.denied(&s).is_some() {
                             self.denied.lock().retain(|name| !name.matches(&s)); // All matching entries.
+                            self.allowed.lock().add(s.name_obj());
                             s.enqueue(PermitNotify::new(self, session, true, 0));
                             session.output(&format!("You have repermitted {name} to discussion {disc}.\n"));
                         } else if self.allowed(&s).is_some() {
-                            session.output(&format!("{name} is already explicitly permitted to public discussion {disc}.\n"));
+                            session.output(&format!("{name} is already permitted to discussion {disc}.\n"));
                         } else {
                             self.allowed.lock().add(s.name_obj());
                             s.enqueue(PermitNotify::new(self, session, false, 0));
-                            session.output(&format!("You have explicitly permitted {name} to public discussion {disc}.\n"));
+                            session.output(&format!("You have permitted {name} to discussion {disc}.\n"));
                         }
-                    } else if self.denied(&s).is_some() {
-                        self.denied.lock().retain(|name| !name.matches(&s)); // All matching entries.
-                        self.allowed.lock().add(s.name_obj());
-                        s.enqueue(PermitNotify::new(self, session, true, 0));
-                        session.output(&format!("You have repermitted {name} to discussion {disc}.\n"));
-                    } else if self.allowed(&s).is_some() {
-                        session.output(&format!("{name} is already permitted to discussion {disc}.\n"));
                     } else {
-                        self.allowed.lock().add(s.name_obj());
-                        s.enqueue(PermitNotify::new(self, session, false, 0));
-                        session.output(&format!("You have permitted {name} to discussion {disc}.\n"));
+                        session.session_matches(user, &matches);
                     }
-                } else {
-                    session.session_matches(user, &matches);
                 }
             }
             if count == 0 {
@@ -222,7 +223,6 @@ impl Discussion {
     }
 
     pub fn depermit(self: &Arc<Self>, session: &Arc<Session>, args: &str) {
-        let mut matches = Vec::new();
         let disc = &self.name;
 
         if self.is_creator(session) || self.is_moderator(session).is_some() {
@@ -236,7 +236,6 @@ impl Discussion {
                     continue; // Skip empty names.
                 }
                 count += 1;
-                matches.clear(); // Only use matches for this name.
                 if match_(&mut user, "others", 6) {
                     if self.public.load() {
                         self.public.store(false);
@@ -250,51 +249,54 @@ impl Discussion {
                     } else {
                         session.output(&format!("Discussion {disc} is already private.\n"));
                     }
-                } else if let Some(s) = session.find_session(user, &mut matches) {
-                    // (A session may be denied already, but still be a member, if
-                    // another session for the same user was depermitted.)
-                    let member = self.members.lock().contains(&s);
-                    let allowed = self.allowed(&s).is_some();
-                    if allowed {
-                        self.allowed.lock().retain(|name| !name.matches(&s)); // All matching entries.
-                    }
-                    let name = s.name();
-                    if self.public.load() {
-                        let denied = self.denied(&s).is_some();
-                        if !denied {
-                            self.denied.lock().add(s.name_obj());
+                } else {
+                    let (found_session, matches) = session.find_session(user);
+                    if let Some(s) = found_session {
+                        // (A session may be denied already, but still be a member, if
+                        // another session for the same user was depermitted.)
+                        let member = self.members.lock().contains(&s);
+                        let allowed = self.allowed(&s).is_some();
+                        if allowed {
+                            self.allowed.lock().retain(|name| !name.matches(&s)); // All matching entries.
                         }
-                        if member {
-                            self.remove_member(session, &s);
-                        } else if denied {
-                            session.output(&format!("{name} is already depermitted from discussion {disc}.\n"));
+                        let name = s.name();
+                        if self.public.load() {
+                            let denied = self.denied(&s).is_some();
+                            if !denied {
+                                self.denied.lock().add(s.name_obj());
+                            }
+                            if member {
+                                self.remove_member(session, &s);
+                            } else if denied {
+                                session.output(&format!("{name} is already depermitted from discussion {disc}.\n"));
+                            } else {
+                                s.enqueue(DepermitNotify::new(self, session, false, None, 0));
+                                session.output(&format!("You have depermitted {name} from discussion {disc}.\n"));
+                            }
+                        } else if allowed {
+                            if member {
+                                self.remove_member(session, &s);
+                            } else {
+                                s.enqueue(DepermitNotify::new(self, session, false, None, 0));
+                                session.output(&format!("You have depermitted {name} from discussion {disc}.\n"));
+                            }
                         } else {
-                            s.enqueue(DepermitNotify::new(self, session, false, None, 0));
-                            session.output(&format!("You have depermitted {name} from discussion {disc}.\n"));
-                        }
-                    } else if allowed {
-                        if member {
-                            self.remove_member(session, &s);
-                        } else {
-                            s.enqueue(DepermitNotify::new(self, session, false, None, 0));
-                            session.output(&format!("You have depermitted {name} from discussion {disc}.\n"));
+                            let denied = self.denied(&s).is_some();
+                            if !denied {
+                                self.denied.lock().add(s.name_obj());
+                            }
+                            if member {
+                                self.remove_member(session, &s);
+                            } else if denied {
+                                session.output(&format!("{name} is already explicitly depermitted from private discussion {disc}.\n"));
+                            } else {
+                                s.enqueue(DepermitNotify::new(self, session, true, None, 0));
+                                session.output(&format!("You have explicitly depermitted {name} from private discussion {disc}.\n"));
+                            }
                         }
                     } else {
-                        let denied = self.denied(&s).is_some();
-                        if !denied {
-                            self.denied.lock().add(s.name_obj());
-                        }
-                        if member {
-                            self.remove_member(session, &s);
-                        } else if denied {
-                            session.output(&format!("{name} is already explicitly depermitted from private discussion {disc}.\n"));
-                        } else {
-                            s.enqueue(DepermitNotify::new(self, session, true, None, 0));
-                            session.output(&format!("You have explicitly depermitted {name} from private discussion {disc}.\n"));
-                        }
+                        session.session_matches(user, &matches);
                     }
-                } else {
-                    session.session_matches(user, &matches);
                 }
             }
             if count == 0 {
@@ -306,7 +308,6 @@ impl Discussion {
     }
 
     pub fn appoint(self: &Arc<Self>, session: &Arc<Session>, args: &str) {
-        let mut matches = Vec::new();
         let disc = &self.name;
 
         if self.is_creator(session) || self.is_moderator(session).is_some() || session.privilege.load() >= 50 {
@@ -320,8 +321,8 @@ impl Discussion {
                     continue; // Skip empty names.
                 }
                 count += 1;
-                matches.clear(); // Only use matches for this name.
-                if let Some(s) = session.find_session(user, &mut matches) {
+                let (found_session, matches) = session.find_session(user);
+                if let Some(s) = found_session {
                     let name = s.name();
                     if self.is_moderator(&s).is_some() {
                         session.output(&format!("{name} is already a moderator of discussion {disc}.\n"));
@@ -348,7 +349,6 @@ impl Discussion {
     }
 
     pub fn unappoint(self: &Arc<Self>, session: &Arc<Session>, args: &str) {
-        let mut matches = Vec::new();
         let disc = &self.name;
 
         if self.is_creator(session) || self.is_moderator(session).is_some() {
@@ -362,8 +362,8 @@ impl Discussion {
                     continue; // Skip empty names.
                 }
                 count += 1;
-                matches.clear(); // Only use matches for this name.
-                if let Some(s) = session.find_session(user, &mut matches) {
+                let (found_session, matches) = session.find_session(user);
+                if let Some(s) = found_session {
                     let name = s.name();
                     if self.is_moderator(&s).is_some() {
                         self.moderators.lock().retain(|name| !name.matches(&s)); // All matching entries.

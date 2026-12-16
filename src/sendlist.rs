@@ -59,8 +59,6 @@ impl Sendlist {
     }
 
     pub fn set(&mut self, sender: &Arc<Session>, sendlist: &str, multi: bool, do_sessions: bool, do_discussions: bool) -> &mut Self {
-        let mut sessionmatches = Vec::new();
-        let mut discussionmatches = Vec::new();
         let mut nonmatches: Vec<String> = Vec::new();
 
         if self.typed == sendlist {
@@ -74,18 +72,15 @@ impl Sendlist {
 
         // Loop for each sendlist component.
         for start in sendlist.split(Separator) {
-            sessionmatches.clear();
-            discussionmatches.clear();
-
             // Ignore whitespace around names, and skip empty names.
             let start = start.trim_matches(isspace);
             if start.is_empty() {
                 continue;
             }
 
-            if let Some((session, discussion)) =
-                sender.find_sendable(start, &mut sessionmatches, &mut discussionmatches, !multi, false, do_sessions, do_discussions)
-            {
+            let (session, sessionmatches, discussion, discussionmatches) = sender.find_sendable(start, !multi, false, do_sessions, do_discussions);
+
+            if session.is_some() || discussion.is_some() {
                 if let Some(session) = session {
                     self.sessions.add(session);
                 }

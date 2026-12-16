@@ -50,8 +50,9 @@ pub enum LoginState {
     LoggedIn,
 }
 
-// Session and/or discussion found to match a sendlist string.
-pub type Sendable = (Option<Arc<Session>>, Option<Arc<Discussion>>);
+// Session and/or discussion found to match a sendlist string, each with the
+// set of sessions or discussions which matched it.
+pub type Sendable = (Option<Arc<Session>>, Vec<Arc<Session>>, Option<Arc<Discussion>>, Vec<Arc<Discussion>>);
 
 static INITS: Mutex<Vec<Arc<Session>>> = Mutex::new(Vec::new()); // List of sessions initializing.
 static SESSIONS: Mutex<Vec<Arc<Session>>> = Mutex::new(Vec::new()); // List of signed-on sessions.
@@ -438,17 +439,9 @@ impl Session {
     }
 
     // Find sessions/discussions matching sendlist string.
-    #[allow(clippy::too_many_arguments)]
-    pub fn find_sendable(
-        self: &Arc<Self>,
-        sendlist: &str,
-        sessionmatches: &mut Vec<Arc<Session>>,
-        discussionmatches: &mut Vec<Arc<Discussion>>,
-        member: bool,
-        exact: bool,
-        do_sessions: bool,
-        do_discussions: bool,
-    ) -> Option<Sendable> {
+    pub fn find_sendable(self: &Arc<Self>, sendlist: &str, member: bool, exact: bool, do_sessions: bool, do_discussions: bool) -> Sendable {
+        let mut sessionmatches = Vec::new();
+        let mut discussionmatches = Vec::new();
         let mut count = 0;
         let mut sessionlead = None;
         let mut discussionlead = None;
@@ -458,7 +451,7 @@ impl Session {
         if do_sessions {
             if sendlist.eq_ignore_ascii_case("me") {
                 sessionmatches.add(self.clone());
-                return Some((Some(self.clone()), None));
+                return (Some(self.clone()), sessionmatches, None, discussionmatches);
             }
 
             for s in Self::sessions() {
@@ -501,38 +494,31 @@ impl Session {
         }
 
         if session.is_some() || discussion.is_some() {
-            return Some((session, discussion));
+            return (session, sessionmatches, discussion, discussionmatches);
         }
 
         if count == 1 {
-            return Some((sessionlead, discussionlead));
+            return (sessionlead, sessionmatches, discussionlead, discussionmatches);
         }
 
         if sessionmatches.len() + discussionmatches.len() == 1 {
-            return Some((sessionmatches.first().cloned(), discussionmatches.first().cloned()));
+            session = sessionmatches.first().cloned();
+            discussion = discussionmatches.first().cloned();
         }
 
-        None
+        (session, sessionmatches, discussion, discussionmatches)
     }
 
     // Find sessions matching sendlist string.
-    pub fn find_session(self: &Arc<Self>, sendlist: &str, matches: &mut Vec<Arc<Session>>) -> Option<Arc<Session>> {
-        let mut discussionmatches = Vec::new();
-
-        match self.find_sendable(sendlist, matches, &mut discussionmatches, false, false, true, false) {
-            Some((session, _)) => session,
-            None => None,
-        }
+    pub fn find_session(self: &Arc<Self>, sendlist: &str) -> (Option<Arc<Session>>, Vec<Arc<Session>>) {
+        let (session, matches, _, _) = self.find_sendable(sendlist, false, false, true, false);
+        (session, matches)
     }
 
     // Find discussions matching sendlist string.
-    pub fn find_discussion(self: &Arc<Self>, sendlist: &str, matches: &mut Vec<Arc<Discussion>>, member: bool) -> Option<Arc<Discussion>> {
-        let mut sessionmatches = Vec::new();
-
-        match self.find_sendable(sendlist, &mut sessionmatches, matches, member, false, false, true) {
-            Some((_, discussion)) => discussion,
-            None => None,
-        }
+    pub fn find_discussion(self: &Arc<Self>, sendlist: &str, member: bool) -> (Option<Arc<Discussion>>, Vec<Arc<Discussion>>) {
+        let (_, _, discussion, matches) = self.find_sendable(sendlist, member, false, false, true);
+        (discussion, matches)
     }
 
     // Print a set of sessions.
@@ -682,8 +668,6 @@ impl Session {
     // Check name availability.
     pub fn check_name_availability(self: &Arc<Self>, name: &str, double_check: bool, transferring: bool) -> bool {
         let (Some(user), Some(telnet)) = (self.user(), self.telnet()) else { return false };
-        let mut sessionmatches = Vec::new();
-        let mut discussionmatches = Vec::new();
 
         if name.eq_ignore_ascii_case("me") {
             self.output("The keyword \"me\" is reserved.  Choose another name.\n");
@@ -712,42 +696,41 @@ impl Session {
             return false;
         }
 
-        if let Some((session, discussion)) = self.find_sendable(name, &mut sessionmatches, &mut discussionmatches, false, true, true, true) {
-            if let Some(session) = session {
-                if session.user().is_some_and(|u| u == user) && user.privilege.load() > 0 {
-                    if session.telnet().is_some() {
-                        if transferring {
-                            telnet.output("Transferring active session...\n");
-                            session.transfer(&telnet);
-                            *self.telnet.lock() = None;
-                            self.close(true);
-                        } else {
-                            let now = if double_check { " now" } else { "" };
-                            telnet.output(&format!("You are{now} attached elsewhere under that name.\n"));
-                            self.set_login_state(LoginState::AwaitingTransferConfirmation, Some("Transfer active session? [no] "));
-                        }
-                        return false;
-                    } else {
-                        telnet.output("Attaching to detached session...\n");
-                        session.attach(&telnet);
+        let (session, _, discussion, _) = self.find_sendable(name, false, true, true, true);
+        if let Some(session) = session {
+            if session.user().is_some_and(|u| u == user) && user.privilege.load() > 0 {
+                if session.telnet().is_some() {
+                    if transferring {
+                        telnet.output("Transferring active session...\n");
+                        session.transfer(&telnet);
                         *self.telnet.lock() = None;
                         self.close(true);
-                        return false;
+                    } else {
+                        let now = if double_check { " now" } else { "" };
+                        telnet.output(&format!("You are{now} attached elsewhere under that name.\n"));
+                        self.set_login_state(LoginState::AwaitingTransferConfirmation, Some("Transfer active session? [no] "));
                     }
+                    return false;
                 } else {
-                    let found_name = session.name();
-                    let already = if double_check { "now" } else { "already" };
-                    telnet.output(&format!("The name \"{found_name}\" is {already} in use.  Choose another.\n"));
-                    self.set_login_state(LoginState::AwaitingName, Some("Enter name: "));
+                    telnet.output("Attaching to detached session...\n");
+                    session.attach(&telnet);
+                    *self.telnet.lock() = None;
+                    self.close(true);
                     return false;
                 }
-            } else if let Some(discussion) = discussion {
+            } else {
+                let found_name = session.name();
                 let already = if double_check { "now" } else { "already" };
-                let found_name = &discussion.name;
-                self.output(&format!("There is {already} a discussion named \"{found_name}\".  Choose another name.\n"));
+                telnet.output(&format!("The name \"{found_name}\" is {already} in use.  Choose another.\n"));
                 self.set_login_state(LoginState::AwaitingName, Some("Enter name: "));
                 return false;
             }
+        } else if let Some(discussion) = discussion {
+            let already = if double_check { "now" } else { "already" };
+            let found_name = &discussion.name;
+            self.output(&format!("There is {already} a discussion named \"{found_name}\".  Choose another name.\n"));
+            self.set_login_state(LoginState::AwaitingName, Some("Enter name: "));
+            return false;
         }
 
         true
@@ -820,11 +803,9 @@ impl Session {
         // Print welcome banner and do a /who list and a /howmany.
         self.output("\n\nWelcome to Phoenix.  Type \"/help\" for a list of commands.\n\n");
 
-        let mut sessionmatches = Vec::new();
-        let mut discussionmatches = Vec::new();
-
         // Make sure discussion A exists.
-        if self.find_sendable("A", &mut sessionmatches, &mut discussionmatches, false, true, false, true).is_none() {
+        let (session, _, discussion, _) = self.find_sendable("A", false, true, false, true);
+        if session.is_none() && discussion.is_none() {
             // Silently create the discussion, with logging. (no creator)
             let discussion = Discussion::new(None, "A", "General Discussion", true);
             DISCUSSIONS.lock().insert(0, discussion);
@@ -1242,7 +1223,6 @@ impl Session {
 
     // Do !nuke command.
     pub fn do_nuke(self: &Arc<Self>, args: &str) {
-        let mut matches = Vec::new();
         let (drain, args) = match args.strip_prefix('!') {
             Some(args) => (false, args),
             None => (true, args),
@@ -1253,7 +1233,8 @@ impl Session {
         parse_sendlist(args, &mut target);
         let target = target.trim_matches(isspace);
 
-        if let Some(session) = self.find_session(target, &mut matches) {
+        let (session, matches) = self.find_session(target);
+        if let Some(session) = session {
             let who = session.name_user();
             let name = session.name();
             let by_who = self.name_user();
@@ -2261,8 +2242,6 @@ impl Session {
     pub fn do_create(self: &Arc<Self>, args: &str) {
         let Some(user) = self.user() else { return };
         let mut args = args;
-        let mut sessionmatches = Vec::new();
-        let mut discussionmatches = Vec::new();
         let mut public = true;
 
         if match_(&mut args, "-public", 3) {
@@ -2292,16 +2271,15 @@ impl Session {
             self.output(&format!("\"{reserved}\" is {a} reserved name. (not created)\n"));
             return;
         }
-        if let Some((session, discussion)) = self.find_sendable(name, &mut sessionmatches, &mut discussionmatches, false, true, true, true) {
-            if let Some(session) = session {
-                let found_name = session.name();
-                self.output(&format!("There is already someone named \"{found_name}\". (not created)\n"));
-                return;
-            } else if let Some(discussion) = discussion {
-                let found_name = &discussion.name;
-                self.output(&format!("There is already a discussion named \"{found_name}\". (not created)\n"));
-                return;
-            }
+        let (session, _, discussion, _) = self.find_sendable(name, false, true, true, true);
+        if let Some(session) = session {
+            let found_name = session.name();
+            self.output(&format!("There is already someone named \"{found_name}\". (not created)\n"));
+            return;
+        } else if let Some(discussion) = discussion {
+            let found_name = &discussion.name;
+            self.output(&format!("There is already a discussion named \"{found_name}\". (not created)\n"));
+            return;
         }
         let discussion = Discussion::new(Some(self), name, args, public);
         DISCUSSIONS.lock().push(discussion.clone());
@@ -2324,12 +2302,12 @@ impl Session {
         let mut count = 0;
         while !args.is_empty() {
             if let Some(name) = getword(&mut args, Comma) {
-                let (mut matches, mut matches2) = (Vec::new(), Vec::new());
+                let (discussion, matches) = self.find_discussion(name, false);
                 count += 1;
 
-                if let Some(discussion) = self.find_discussion(name, &mut matches, false) {
+                if let Some(discussion) = discussion {
                     discussion.destroy(self);
-                } else if let Some(discussion) = self.find_discussion(name, &mut matches2, true) {
+                } else if let (Some(discussion), _) = self.find_discussion(name, true) {
                     discussion.destroy(self);
                 } else {
                     self.discussion_matches(name, &matches);
@@ -2355,10 +2333,10 @@ impl Session {
         let mut count = 0;
         while !args.is_empty() {
             if let Some(name) = getword(&mut args, Comma) {
-                let mut matches = Vec::new();
+                let (discussion, matches) = self.find_discussion(name, false);
                 count += 1;
 
-                if let Some(discussion) = self.find_discussion(name, &mut matches, false) {
+                if let Some(discussion) = discussion {
                     discussion.join(self);
                 } else {
                     self.discussion_matches(name, &matches);
@@ -2384,12 +2362,12 @@ impl Session {
         let mut count = 0;
         while !args.is_empty() {
             if let Some(name) = getword(&mut args, Comma) {
-                let (mut matches, mut matches2) = (Vec::new(), Vec::new());
+                let (discussion, matches) = self.find_discussion(name, false);
                 count += 1;
 
-                if let Some(discussion) = self.find_discussion(name, &mut matches, false) {
+                if let Some(discussion) = discussion {
                     discussion.quit(self);
-                } else if let Some(discussion) = self.find_discussion(name, &mut matches2, true) {
+                } else if let (Some(discussion), _) = self.find_discussion(name, true) {
                     discussion.quit(self);
                 } else {
                     self.discussion_matches(name, &matches);
@@ -2411,11 +2389,11 @@ impl Session {
             self.output("Usage: /permit <disc> <person>[,<person>...]\n");
             return;
         }
-        let (mut matches, mut matches2) = (Vec::new(), Vec::new());
+        let (discussion, matches) = self.find_discussion(name, false);
 
-        if let Some(discussion) = self.find_discussion(name, &mut matches, false) {
+        if let Some(discussion) = discussion {
             discussion.permit(self, args);
-        } else if let Some(discussion) = self.find_discussion(name, &mut matches2, true) {
+        } else if let (Some(discussion), _) = self.find_discussion(name, true) {
             discussion.permit(self, args);
         } else {
             self.discussion_matches(name, &matches);
@@ -2431,11 +2409,11 @@ impl Session {
             self.output("Usage: /depermit <disc> <person>[,<person>...]\n");
             return;
         }
-        let (mut matches, mut matches2) = (Vec::new(), Vec::new());
+        let (discussion, matches) = self.find_discussion(name, false);
 
-        if let Some(discussion) = self.find_discussion(name, &mut matches, false) {
+        if let Some(discussion) = discussion {
             discussion.depermit(self, args);
-        } else if let Some(discussion) = self.find_discussion(name, &mut matches2, true) {
+        } else if let (Some(discussion), _) = self.find_discussion(name, true) {
             discussion.depermit(self, args);
         } else {
             self.discussion_matches(name, &matches);
@@ -2451,11 +2429,11 @@ impl Session {
             self.output("Usage: /appoint <disc> <person>[,<person>...]\n");
             return;
         }
-        let (mut matches, mut matches2) = (Vec::new(), Vec::new());
+        let (discussion, matches) = self.find_discussion(name, false);
 
-        if let Some(discussion) = self.find_discussion(name, &mut matches, false) {
+        if let Some(discussion) = discussion {
             discussion.appoint(self, args);
-        } else if let Some(discussion) = self.find_discussion(name, &mut matches2, true) {
+        } else if let (Some(discussion), _) = self.find_discussion(name, true) {
             discussion.appoint(self, args);
         } else {
             self.discussion_matches(name, &matches);
@@ -2471,11 +2449,11 @@ impl Session {
             self.output("Usage: /unappoint <disc> <person>[,<person>...]\n");
             return;
         }
-        let (mut matches, mut matches2) = (Vec::new(), Vec::new());
+        let (discussion, matches) = self.find_discussion(name, false);
 
-        if let Some(discussion) = self.find_discussion(name, &mut matches, false) {
+        if let Some(discussion) = discussion {
             discussion.unappoint(self, args);
-        } else if let Some(discussion) = self.find_discussion(name, &mut matches2, true) {
+        } else if let (Some(discussion), _) = self.find_discussion(name, true) {
             discussion.unappoint(self, args);
         } else {
             self.discussion_matches(name, &matches);
@@ -2486,8 +2464,6 @@ impl Session {
     pub fn do_rename(self: &Arc<Self>, args: &str) {
         let Some(user) = self.user() else { return };
         let args = args.trim_matches(isspace);
-        let mut sessionmatches = Vec::new();
-        let mut discussionmatches = Vec::new();
 
         if args.is_empty() {
             self.output("Usage: /rename <name>\n");
@@ -2511,17 +2487,16 @@ impl Session {
             self.output(&format!("\"{reserved}\" is a reserved name.  (name unchanged)\n"));
             return;
         }
-        if let Some((session, discussion)) = self.find_sendable(args, &mut sessionmatches, &mut discussionmatches, false, true, true, true) {
-            if let Some(session) = session {
-                if session != *self {
-                    self.output("That name is already in use.  (name unchanged)\n");
-                    return;
-                }
-            } else if let Some(discussion) = discussion {
-                let found_name = &discussion.name;
-                self.output(&format!("There is already a discussion named \"{found_name}\". (name unchanged)\n"));
+        let (session, _, discussion, _) = self.find_sendable(args, false, true, true, true);
+        if let Some(session) = session {
+            if session != *self {
+                self.output("That name is already in use.  (name unchanged)\n");
                 return;
             }
+        } else if let Some(discussion) = discussion {
+            let found_name = &discussion.name;
+            self.output(&format!("There is already a discussion named \"{found_name}\". (name unchanged)\n"));
+            return;
         }
         self.enqueue_others(RenameNotify::new(&self.name(), args, 0));
         self.output(&format!("You have changed your name to \"{args}\".\n"));
