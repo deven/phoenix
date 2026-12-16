@@ -2504,7 +2504,8 @@ impl Session {
         match self.find_sendable(args, false, true, true, true) {
             (Some(session), _, _, _) => {
                 if session != *self {
-                    self.output("That name is already in use.  (name unchanged)\n");
+                    let found_name = session.name();
+                    self.output(&format!("The name \"{found_name}\" is already in use.  (name unchanged)\n"));
                     return;
                 }
             }
