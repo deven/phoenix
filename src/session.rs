@@ -423,6 +423,11 @@ impl Session {
         self.0.priv_level.store(value, Ordering::Relaxed);
     }
 
+    // Check if the session has privileged access.
+    pub fn privileged(&self) -> bool {
+        self.priv_level() >= 50
+    }
+
     // Get the current Name object: the user name (pseudo) with the blurb.
     pub fn name(&self) -> Name {
         self.0.name.snapshot()
@@ -1961,7 +1966,7 @@ impl Session {
                 || (inactive && !is_active)
                 || (doidle && idle >= 10)
                 || (unidle && idle < 10)
-                || (privileged && s.priv_level() >= 50)
+                || (privileged && s.privileged())
                 || (guests && s.priv_level() == 0)
                 || everyone
             {
