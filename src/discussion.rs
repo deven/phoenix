@@ -7,7 +7,7 @@
 // SPDX-License-Identifier: MIT
 //
 
-use crate::atomic::{AtomicNameOption, AtomicText, AtomicTimestamp, AtomicVector};
+use crate::atomic::{AtomicNameOption, AtomicText, AtomicTimestamp, AtomicVec};
 use crate::constants::*;
 use crate::name::Name;
 use crate::output::*;
@@ -18,7 +18,6 @@ use crate::string::isspace;
 use crate::terminal::Terminal;
 use crate::text::Text;
 use crate::timestamp::Timestamp;
-use imbl::Vector;
 use parking_lot::Mutex;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -80,10 +79,10 @@ pub struct DiscussionInner {
     pub is_public: AtomicBool,                                     // public discussion?
     pub destroyed: AtomicBool,                                     // Has discussion been destroyed?
     pub creator: AtomicNameOption,                                 // creator of discussion
-    pub members: AtomicVector<Session>,                            // members of discussion, in the order they joined
-    pub moderators: AtomicVector<Name>,                            // moderators of discussion
-    pub allowed: AtomicVector<Name>,                               // explicitly allowed users
-    pub denied: AtomicVector<Name>,                                // explicitly denied users
+    pub members: AtomicVec<Session>,                               // members of discussion, in the order they joined
+    pub moderators: AtomicVec<Name>,                               // moderators of discussion
+    pub allowed: AtomicVec<Name>,                                  // explicitly allowed users
+    pub denied: AtomicVec<Name>,                                   // explicitly denied users
     pub creation_time: AtomicTimestamp,                            // when discussion was created
     pub idle_since: AtomicTimestamp,                               // when discussion was last active
 }
@@ -119,15 +118,15 @@ impl Discussion {
     pub fn new(s: Option<&Session>, name: &str, title: &str, ispublic: bool) -> Self {
         let id = DISCUSSION_COUNTER.fetch_add(1, Ordering::Relaxed);
         let mut creator = None;
-        let mut members = Vector::new();
-        let mut moderators = Vector::new();
+        let mut members = Vec::new();
+        let mut moderators = Vec::new();
 
         // Set creator and add initial member/moderator if provided.
         if let Some(s) = s {
             let creator_name = s.name();
             creator = Some(creator_name.clone());
-            members.push_back(s.clone());
-            moderators.push_back(creator_name);
+            members.push(s.clone());
+            moderators.push(creator_name);
         }
 
         let (tx, rx) = mpsc::unbounded_channel();
@@ -140,10 +139,10 @@ impl Discussion {
             is_public: AtomicBool::new(ispublic),
             destroyed: AtomicBool::new(false),
             creator: creator.into(),
-            members: AtomicVector::new(members),
-            moderators: AtomicVector::new(moderators),
-            allowed: AtomicVector::empty(),
-            denied: AtomicVector::empty(),
+            members: AtomicVec::new(members),
+            moderators: AtomicVec::new(moderators),
+            allowed: AtomicVec::empty(),
+            denied: AtomicVec::empty(),
             creation_time: AtomicTimestamp::new(Timestamp::now()),
             idle_since: AtomicTimestamp::new(Timestamp::now()),
         }))
@@ -194,11 +193,11 @@ impl Discussion {
     }
 
     // Add a name to a list of names, unless that Name object is in the list already.
-    fn add_name(names: &AtomicVector<Name>, name: Name) {
+    fn add_name(names: &AtomicVec<Name>, name: Name) {
         names.rcu(|current| {
             let mut next = current.clone();
             if !next.iter().any(|n| n.same(&name)) {
-                next.push_back(name.clone());
+                next.push(name.clone());
             }
             next
         });
@@ -206,7 +205,7 @@ impl Discussion {
 
     // Remove all the names which refer to a session from a list of names.  (A session can match more than one entry,
     // e.g. an entry granted to the session itself, and another granted to the same user under a reserved name.)
-    fn remove_names(names: &AtomicVector<Name>, session: &Session) {
+    fn remove_names(names: &AtomicVec<Name>, session: &Session) {
         names.remove_if(|name| name.matches(session));
     }
 
@@ -244,7 +243,7 @@ impl Discussion {
     }
 
     // Get a copy of the list of members, in the order they joined.
-    pub fn members(&self) -> imbl::Vector<Session> {
+    pub fn members(&self) -> Arc<Vec<Session>> {
         self.0.members.snapshot()
     }
 
@@ -269,11 +268,11 @@ impl Discussion {
         self.0.idle_since.set(Timestamp::now());
     }
 
-    pub fn moderators(&self) -> imbl::Vector<Name> {
+    pub fn moderators(&self) -> Arc<Vec<Name>> {
         self.0.moderators.snapshot()
     }
 
-    pub fn set_moderators(&self, value: imbl::Vector<Name>) {
+    pub fn set_moderators(&self, value: Vec<Name>) {
         self.0.moderators.set(value);
     }
 
@@ -286,11 +285,11 @@ impl Discussion {
         Self::remove_names(&self.0.moderators, session);
     }
 
-    pub fn allowed(&self) -> imbl::Vector<Name> {
+    pub fn allowed(&self) -> Arc<Vec<Name>> {
         self.0.allowed.snapshot()
     }
 
-    pub fn set_allowed(&self, value: imbl::Vector<Name>) {
+    pub fn set_allowed(&self, value: Vec<Name>) {
         self.0.allowed.set(value);
     }
 
@@ -303,11 +302,11 @@ impl Discussion {
         Self::remove_names(&self.0.allowed, session);
     }
 
-    pub fn denied(&self) -> imbl::Vector<Name> {
+    pub fn denied(&self) -> Arc<Vec<Name>> {
         self.0.denied.snapshot()
     }
 
-    pub fn set_denied(&self, value: imbl::Vector<Name>) {
+    pub fn set_denied(&self, value: Vec<Name>) {
         self.0.denied.set(value);
     }
 
@@ -320,7 +319,7 @@ impl Discussion {
         Self::remove_names(&self.0.denied, session);
     }
 
-    pub fn set_members(&self, value: imbl::Vector<Session>) {
+    pub fn set_members(&self, value: Vec<Session>) {
         self.0.members.set(value);
     }
 
@@ -447,8 +446,8 @@ impl DiscussionObj {
                     let _ = reply.send(());
                 }
                 DiscussionMsg::Deliver(out, sender) => {
-                    for member in self.discussion.members() {
-                        if Some(&member) != sender.as_ref() {
+                    for member in self.discussion.members().iter() {
+                        if Some(member) != sender.as_ref() {
                             member.enqueue(out.clone());
                         }
                     }
@@ -459,8 +458,8 @@ impl DiscussionObj {
 
     fn enqueue_others(&self, out: impl Into<Arc<Output>>, sender: &Session) {
         let out: Arc<Output> = out.into();
-        for session in self.discussion.members() {
-            if session != *sender {
+        for session in self.discussion.members().iter() {
+            if session != sender {
                 session.enqueue(out.clone());
             }
         }
@@ -601,8 +600,8 @@ impl DiscussionObj {
                 if match_(&mut user, "others", 6) {
                     if self.discussion.is_public() {
                         self.discussion.set_public(false);
-                        for s in self.discussion.members() {
-                            if !self.discussion.is_allowed(&s) {
+                        for s in self.discussion.members().iter() {
+                            if !self.discussion.is_allowed(s) {
                                 self.discussion.add_allowed(s.name());
                             }
                         }

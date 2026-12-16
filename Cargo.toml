@@ -42,7 +42,6 @@ bytestring         = "1.6.1"
 chrono             = { version = "0.4.45", default-features = false, features = ["clock"] }
 clap               = { version = "4.6.6", features = ["derive", "env"] }
 crossbeam-utils    = "0.8.23"
-imbl               = "7.1.0"
 nix                = { version = "0.32.0", features = ["fs", "process"] }
 parking_lot        = "0.12.5"
 pwhash             = "1.0.0"

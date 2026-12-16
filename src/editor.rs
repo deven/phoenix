@@ -715,7 +715,7 @@ impl Editor {
                 if to.sessions().contains(&session) {
                     flag = true;
                 } else {
-                    for discussion in &to.discussions() {
+                    for discussion in to.discussions().iter() {
                         if discussion.is_member(&session) && !discussion.is_public() {
                             flag = true;
                             break;
@@ -765,7 +765,7 @@ impl Editor {
                     self.output(" to ");
                     let mut first = true;
 
-                    for s in &to.sessions() {
+                    for s in to.sessions().iter() {
                         if first {
                             first = false;
                         } else {
@@ -782,7 +782,7 @@ impl Editor {
                         self.output(&format!("discussion{s} "));
                         first = true;
 
-                        for discussion in &to.discussions() {
+                        for discussion in to.discussions().iter() {
                             if first {
                                 first = false;
                             } else {

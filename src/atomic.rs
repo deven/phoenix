@@ -44,7 +44,7 @@ use crate::text::Text;
 use crate::timestamp::Timestamp;
 use crate::user::{User, UserInner};
 use arc_swap::{ArcSwap, ArcSwapOption, Guard};
-use imbl::{HashMap, HashSet, OrdMap, OrdSet, Vector};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::hash::Hash;
 use std::sync::Arc;
@@ -231,9 +231,9 @@ macro_rules! atomic_collection {
                 $borrow(self.0.load())
             }
 
-            /// Snapshot: clones the Arc (no guard to hold).
-            pub fn snapshot(&self) -> $coll<$($g),+> {
-                (*self.0.load_full()).clone()
+            /// Snapshot: shares the current collection, which never changes (no guard to hold, and nothing is copied).
+            pub fn snapshot(&self) -> Arc<$coll<$($g),+>> {
+                self.0.load_full()
             }
 
             /// Replace the entire collection.
@@ -277,13 +277,21 @@ macro_rules! atomic_collection {
         impl<$($bounds)+> $atomic<$t> {
             /// Insert a value (RCU), returning true if it was newly added.
             pub fn insert(&self, value: $t) -> bool {
-                let prev = self.rcu(|current| current.update(value.clone()));
+                let prev = self.rcu(|current| {
+                    let mut next = current.clone();
+                    next.insert(value.clone());
+                    next
+                });
                 !prev.contains(&value)
             }
 
             /// Remove a value (RCU), returning true if it was present.
             pub fn remove(&self, value: &$t) -> bool {
-                let prev = self.rcu(|current| current.without(value));
+                let prev = self.rcu(|current| {
+                    let mut next = current.clone();
+                    next.remove(value);
+                    next
+                });
                 prev.contains(value)
             }
 
@@ -294,7 +302,7 @@ macro_rules! atomic_collection {
 
             /// Get an iterator over a snapshot of the values.
             pub fn iter(&self) -> impl Iterator<Item = $t> + '_ {
-                self.snapshot().into_iter()
+                (*self.snapshot()).clone().into_iter()
             }
         }
     };
@@ -304,18 +312,14 @@ macro_rules! atomic_collection {
             pub fn push_back(&self, value: $t) {
                 self.rcu(|current| {
                     let mut next = current.clone();
-                    next.push_back(value.clone());
+                    next.push(value.clone());
                     next
                 });
             }
 
             /// Prepend a value (RCU).
             pub fn push_front(&self, value: $t) {
-                self.rcu(|current| {
-                    let mut next = current.clone();
-                    next.push_front(value.clone());
-                    next
-                });
+                self.rcu(|current| std::iter::once(&value).chain(current).cloned().collect());
             }
 
             /// Append a value unless it is already present (RCU), returning true if it was added.
@@ -323,7 +327,7 @@ macro_rules! atomic_collection {
                 let prev = self.rcu(|current| {
                     let mut next = current.clone();
                     if !next.contains(&value) {
-                        next.push_back(value.clone());
+                        next.push(value.clone());
                     }
                     next
                 });
@@ -337,12 +341,8 @@ macro_rules! atomic_collection {
             }
 
             /// Remove every value the predicate is true for (RCU), returning the list as it was.
-            ///
-            /// (This doesn't use `imbl::Vector::retain()`, which damages the vector, and the memory of its elements, if
-            /// 65 or more elements have been added at the front: `FocusMut::swap()` swaps the wrong ones then.  This is
-            /// so in at least `imbl` 5.0.0 to 7.1.0.)
-            pub fn remove_if(&self, remove: impl Fn(&$t) -> bool) -> Arc<imbl::Vector<$t>> {
-                self.rcu(|current| current.iter().filter(|item| !remove(item)).cloned().collect::<imbl::Vector<$t>>())
+            pub fn remove_if(&self, remove: impl Fn(&$t) -> bool) -> Arc<Vec<$t>> {
+                self.rcu(|current| current.iter().filter(|item| !remove(item)).cloned().collect())
             }
 
             /// Check if a value is present.
@@ -351,8 +351,9 @@ macro_rules! atomic_collection {
             }
 
             /// Get an iterator over a snapshot of the values, in order.
-            pub fn iter(&self) -> impl Iterator<Item = $t> + '_ {
-                self.snapshot().into_iter()
+            pub fn iter(&self) -> impl Iterator<Item = $t> {
+                let snapshot = self.snapshot();
+                (0..snapshot.len()).map(move |i| snapshot[i].clone())
             }
         }
     };
@@ -369,7 +370,11 @@ macro_rules! atomic_collection {
 
             /// Insert a key-value pair (RCU), returning the old value if it existed.
             pub fn insert(&self, key: $k, value: $v) -> Option<$v> {
-                let prev = self.rcu(|current| current.update(key.clone(), value.clone()));
+                let prev = self.rcu(|current| {
+                    let mut next = current.clone();
+                    next.insert(key.clone(), value.clone());
+                    next
+                });
                 prev.get(&key).cloned()
             }
 
@@ -379,7 +384,11 @@ macro_rules! atomic_collection {
                 $k: std::borrow::Borrow<Q>,
                 Q: $($qbound)+ + ?Sized,
             {
-                let prev = self.rcu(|current| current.without(key));
+                let prev = self.rcu(|current| {
+                    let mut next = current.clone();
+                    next.remove(key);
+                    next
+                });
                 prev.get(key).cloned()
             }
 
@@ -394,7 +403,7 @@ macro_rules! atomic_collection {
 
             /// Get an iterator over a snapshot of the key-value pairs.
             pub fn iter(&self) -> impl Iterator<Item = ($k, $v)> + '_ {
-                self.snapshot().into_iter()
+                (*self.snapshot()).clone().into_iter()
             }
         }
     };
@@ -718,28 +727,28 @@ atomic_enum!(AtomicAwayState, AwayState);
 // Persistent collection atomics (RCU rule)
 // ---------------------------------------------------------------------------
 
-atomic_collection!(@core AtomicOrdSet, OrdSetBorrow, OrdSet<T>, [T: Ord]);
-atomic_collection!(@set_ops AtomicOrdSet, OrdSet, T, [T: Ord + Clone]);
+atomic_collection!(@core AtomicBTreeSet, BTreeSetBorrow, BTreeSet<T>, [T: Ord]);
+atomic_collection!(@set_ops AtomicBTreeSet, BTreeSet, T, [T: Ord + Clone]);
 
 atomic_collection!(@core AtomicHashSet, HashSetBorrow, HashSet<T>, [T: Hash + Eq + Clone]);
 atomic_collection!(@set_ops AtomicHashSet, HashSet, T, [T: Hash + Eq + Clone]);
 
-atomic_collection!(@core AtomicVector, VectorBorrow, Vector<T>, [T: Clone]);
-atomic_collection!(@vector_ops AtomicVector, T, [T: Clone + PartialEq]);
+atomic_collection!(@core AtomicVec, VecBorrow, Vec<T>, [T: Clone]);
+atomic_collection!(@vector_ops AtomicVec, T, [T: Clone + PartialEq]);
 
-atomic_collection!(@core AtomicOrdMap, OrdMapBorrow, OrdMap<K, V>, [K: Ord + Clone, V: Clone]);
-atomic_collection!(@map_ops AtomicOrdMap, K, V, [K: Ord + Clone, V: Clone], [Ord]);
+atomic_collection!(@core AtomicBTreeMap, BTreeMapBorrow, BTreeMap<K, V>, [K: Ord + Clone, V: Clone]);
+atomic_collection!(@map_ops AtomicBTreeMap, K, V, [K: Ord + Clone, V: Clone], [Ord]);
 
 atomic_collection!(@core AtomicHashMap, HashMapBorrow, HashMap<K, V>, [K: Hash + Eq + Clone, V: Clone]);
 atomic_collection!(@map_ops AtomicHashMap, K, V, [K: Hash + Eq + Clone, V: Clone], [Hash + Eq]);
 
-impl<T: Ord + Clone> PartialEq for AtomicOrdSet<T> {
+impl<T: Ord + Clone> PartialEq for AtomicBTreeSet<T> {
     fn eq(&self, other: &Self) -> bool {
         self.snapshot() == other.snapshot()
     }
 }
 
-impl<T: Clone + PartialEq> PartialEq for AtomicVector<T> {
+impl<T: Clone + PartialEq> PartialEq for AtomicVec<T> {
     fn eq(&self, other: &Self) -> bool {
         self.snapshot() == other.snapshot()
     }
@@ -832,8 +841,8 @@ const _: () = {
     assert_send_sync_static::<AtomicMessageOption>();
     assert_send_sync_static::<AtomicName>();
     assert_send_sync_static::<AtomicNameOption>();
-    assert_send_sync_static::<AtomicOrdMap<u8, u16>>();
-    assert_send_sync_static::<AtomicOrdSet<u8>>();
+    assert_send_sync_static::<AtomicBTreeMap<u8, u16>>();
+    assert_send_sync_static::<AtomicBTreeSet<u8>>();
     assert_send_sync_static::<AtomicSendlist>();
     assert_send_sync_static::<AtomicSendlistOption>();
     assert_send_sync_static::<AtomicSession>();
@@ -850,7 +859,7 @@ const _: () = {
     assert_send_sync_static::<AtomicUser>();
     assert_send_sync_static::<AtomicUserOption>();
     assert_send_sync_static::<AtomicUsizeOption>();
-    assert_send_sync_static::<AtomicVector<u8>>();
+    assert_send_sync_static::<AtomicVec<u8>>();
     assert_send_sync_static::<DiscussionBorrow>();
     assert_send_sync_static::<HashMapBorrow<u8, u16>>();
     assert_send_sync_static::<HashSetBorrow<u8>>();
@@ -865,15 +874,15 @@ const _: () = {
     assert_send_sync_static::<OptionTelnetBorrow>();
     assert_send_sync_static::<OptionTextBorrow>();
     assert_send_sync_static::<OptionUserBorrow>();
-    assert_send_sync_static::<OrdMapBorrow<u8, u16>>();
-    assert_send_sync_static::<OrdSetBorrow<u8>>();
+    assert_send_sync_static::<BTreeMapBorrow<u8, u16>>();
+    assert_send_sync_static::<BTreeSetBorrow<u8>>();
     assert_send_sync_static::<SendlistBorrow>();
     assert_send_sync_static::<SessionBorrow>();
     assert_send_sync_static::<TelnetBorrow>();
     assert_send_sync_static::<TextBorrow>();
     assert_send_sync_static::<TimestampBorrow>();
     assert_send_sync_static::<UserBorrow>();
-    assert_send_sync_static::<VectorBorrow<u8>>();
+    assert_send_sync_static::<VecBorrow<u8>>();
 };
 
 #[cfg(test)]
@@ -885,7 +894,7 @@ mod tests {
     // the vector.  The list always has the right elements, in order, and each is released once when it is removed.
     #[test]
     fn test_atomic_vector_many() {
-        let list: AtomicVector<Arc<usize>> = AtomicVector::empty();
+        let list: AtomicVec<Arc<usize>> = AtomicVec::empty();
         let mut expected: VecDeque<Arc<usize>> = VecDeque::new();
         let mut all = Vec::new();
         for i in 0..2000 {
@@ -1003,25 +1012,22 @@ mod tests {
 
     #[test]
     fn test_atomic_collections() {
-        let vector: AtomicVector<u8> = AtomicVector::empty();
+        let vector: AtomicVec<u8> = AtomicVec::empty();
         assert!(vector.is_empty());
-        let mut list = vector.snapshot();
-        list.push_back(3);
-        list.push_back(1);
-        list.push_back(2);
-        vector.set(list);
+        let before = vector.snapshot();
+        vector.set(vec![3, 1, 2]);
         assert_eq!(vector.len(), 3);
+        // A snapshot doesn't change, and isn't a copy.
+        assert!(before.is_empty());
+        assert!(Arc::ptr_eq(&vector.snapshot(), &vector.snapshot()));
         // A vector keeps the order things were added in.
         assert_eq!(vector.snapshot().iter().copied().collect::<Vec<_>>(), [3, 1, 2]);
 
-        let set: AtomicOrdSet<u8> = AtomicOrdSet::empty();
-        let mut items = set.snapshot();
-        items.insert(3);
-        items.insert(1);
-        set.set(items);
+        let set: AtomicBTreeSet<u8> = AtomicBTreeSet::empty();
+        set.set(BTreeSet::from([3, 1]));
         // An ordered set sorts them.
         assert_eq!(set.snapshot().iter().copied().collect::<Vec<_>>(), [1, 3]);
-        assert!(set == AtomicOrdSet::new(OrdSet::from(vec![1, 3])));
+        assert!(set == AtomicBTreeSet::new(BTreeSet::from([1, 3])));
 
         let map: AtomicHashMap<u8, u16> = AtomicHashMap::empty();
         assert_eq!(map.insert(1, 10), None);
@@ -1051,7 +1057,7 @@ mod tests {
 
     #[test]
     fn test_atomic_vector_ops() {
-        let list: AtomicVector<u32> = AtomicVector::empty();
+        let list: AtomicVec<u32> = AtomicVec::empty();
         list.push_back(2);
         list.push_back(3);
         list.push_front(1);
@@ -1067,7 +1073,7 @@ mod tests {
 
     #[test]
     fn test_atomic_ordset_ops() {
-        let set: AtomicOrdSet<u32> = AtomicOrdSet::empty();
+        let set: AtomicBTreeSet<u32> = AtomicBTreeSet::empty();
         assert!(set.insert(1));
         assert!(!set.insert(1));
         assert!(set.contains(&1));

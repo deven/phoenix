@@ -7,14 +7,13 @@
 // SPDX-License-Identifier: MIT
 //
 
-use crate::atomic::{AtomicText, AtomicVector};
+use crate::atomic::{AtomicText, AtomicVec};
 use crate::constants::*;
 use crate::discussion::Discussion;
 use crate::session::Session;
 use crate::set::Set;
 use crate::string::isspace;
 use crate::text::Text;
-use imbl::Vector;
 use std::fmt::Write;
 use std::sync::Arc;
 
@@ -26,8 +25,8 @@ pub struct Sendlist(pub Arc<SendlistInner>);
 pub struct SendlistInner {
     pub errors: AtomicText,
     pub typed: AtomicText,
-    pub sessions: AtomicVector<Session>,       // in the order they were named
-    pub discussions: AtomicVector<Discussion>, // in the order they were named
+    pub sessions: AtomicVec<Session>,       // in the order they were named
+    pub discussions: AtomicVec<Discussion>, // in the order they were named
 }
 
 // Convert a typed sendlist to internal form, handling backslashes, quotes, underscores and commas.
@@ -65,11 +64,11 @@ impl Sendlist {
         self.0.typed.snapshot()
     }
 
-    pub fn sessions(&self) -> Vector<Session> {
+    pub fn sessions(&self) -> Arc<Vec<Session>> {
         self.0.sessions.snapshot()
     }
 
-    pub fn discussions(&self) -> Vector<Discussion> {
+    pub fn discussions(&self) -> Arc<Vec<Discussion>> {
         self.0.discussions.snapshot()
     }
 
@@ -81,7 +80,7 @@ impl Sendlist {
         self.0.typed.set(value);
     }
 
-    pub fn set_sessions(&self, value: Vector<Session>) {
+    pub fn set_sessions(&self, value: Vec<Session>) {
         self.0.sessions.set(value);
     }
 
@@ -94,7 +93,7 @@ impl Sendlist {
         self.0.sessions.remove(session);
     }
 
-    pub fn set_discussions(&self, value: Vector<Discussion>) {
+    pub fn set_discussions(&self, value: Vec<Discussion>) {
         self.0.discussions.set(value);
     }
 
@@ -111,8 +110,8 @@ impl Sendlist {
         let inner = SendlistInner {
             errors: AtomicText::new(Text::new("")),
             typed: AtomicText::new(Text::new("")),
-            sessions: AtomicVector::empty(),
-            discussions: AtomicVector::empty(),
+            sessions: AtomicVec::empty(),
+            discussions: AtomicVec::empty(),
         };
         let sendlist = Sendlist(Arc::new(inner));
         sendlist.set(sender, typed, multi, do_sessions, do_discussions);
@@ -128,8 +127,8 @@ impl Sendlist {
 
         // Otherwise, reinitialize.
         let mut errors = String::new();
-        let mut session_set = Vector::new();
-        let mut discussion_set = Vector::new();
+        let mut session_set = Vec::new();
+        let mut discussion_set = Vec::new();
 
         // Loop for each sendlist component.
         for start in typed.split(SEPARATOR) {
@@ -238,13 +237,13 @@ impl Sendlist {
     // "departed", or None if there are none.  (The sendlist itself is not modified, since it may be shared with queued
     // messages.)
     pub fn without_departed(&self, sender: &Session, departed: &mut String) -> Option<Sendlist> {
-        let mut sessions = Vector::new();
-        let mut discussions = Vector::new();
+        let mut sessions = Vec::new();
+        let mut discussions = Vec::new();
         let mut changed = false;
 
         for session in self.sessions().iter() {
             if session.signed_on() {
-                sessions.push_back(session.clone());
+                sessions.push(session.clone());
             } else {
                 let name = session.name_only();
                 let _ = writeln!(departed, "{name} is no longer signed on.");
@@ -261,7 +260,7 @@ impl Sendlist {
                 let _ = writeln!(departed, "You are not a member of discussion {name}.");
                 changed = true;
             } else {
-                discussions.push_back(discussion.clone());
+                discussions.push(discussion.clone());
             }
         }
 
@@ -269,8 +268,8 @@ impl Sendlist {
             Sendlist(Arc::new(SendlistInner {
                 errors: AtomicText::new(self.errors()),
                 typed: AtomicText::new(self.typed()),
-                sessions: AtomicVector::new(sessions),
-                discussions: AtomicVector::new(discussions),
+                sessions: AtomicVec::new(sessions),
+                discussions: AtomicVec::new(discussions),
             }))
         })
     }
@@ -291,9 +290,9 @@ impl Sendlist {
         }
 
         for discussion in self.discussions().iter() {
-            for session in discussion.members() {
-                if Some(&session) != sender {
-                    who.add(session);
+            for session in discussion.members().iter() {
+                if Some(session) != sender {
+                    who.add(session.clone());
                 }
             }
         }

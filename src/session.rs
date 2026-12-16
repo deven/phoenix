@@ -10,7 +10,7 @@
 use crate::VERSION;
 use crate::atomic::{
     AtomicAwayState, AtomicEditorOption, AtomicHashMap, AtomicMessageOption, AtomicName, AtomicSendlistOption, AtomicText, AtomicTimestamp, AtomicUserOption,
-    AtomicVector,
+    AtomicVec,
 };
 use crate::constants::*;
 use crate::discussion::Discussion;
@@ -29,7 +29,7 @@ use crate::terminal::Terminal;
 use crate::text::Text;
 use crate::timestamp::Timestamp;
 use crate::user::{USER_MANAGER, User};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock};
@@ -56,13 +56,13 @@ pub type Sendable = (Option<Session>, Vec<Session>, Option<Discussion>, Vec<Disc
 pub const REPORT_IDLE_DEFAULT: i64 = 10; // Report idle time of this many minutes or more.
 
 pub static SESSION_COUNTER: AtomicUsize = AtomicUsize::new(1); // Next session ID.
-static SESSIONS: LazyLock<AtomicVector<Session>> = LazyLock::new(AtomicVector::empty); // List of signed-on sessions.
-static DISCUSSIONS: LazyLock<AtomicVector<Discussion>> = LazyLock::new(AtomicVector::empty); // List of active discussions.
+static SESSIONS: LazyLock<AtomicVec<Session>> = LazyLock::new(AtomicVec::empty); // List of signed-on sessions.
+static DISCUSSIONS: LazyLock<AtomicVec<Discussion>> = LazyLock::new(AtomicVec::empty); // List of active discussions.
 
 // default session-level system variables
 pub static DEFAULTS: LazyLock<AtomicHashMap<String, String>> = LazyLock::new(|| {
     // Default session-level system variables for all users.
-    let mut map = imbl::HashMap::new();
+    let mut map = HashMap::new();
     map.insert(String::from("time_format"), String::from("verbose"));
     AtomicHashMap::new(map)
 });
@@ -398,14 +398,14 @@ impl Session {
         session
     }
 
-    // Get a copy of the list of signed-on sessions.
-    pub fn sessions() -> Vec<Session> {
-        SESSIONS.snapshot().into_iter().collect()
+    // Get the list of signed-on sessions, as it is now.
+    pub fn sessions() -> Arc<Vec<Session>> {
+        SESSIONS.snapshot()
     }
 
-    // Get a copy of the list of active discussions.
-    pub fn discussions() -> Vec<Discussion> {
-        DISCUSSIONS.snapshot().into_iter().collect()
+    // Get the list of active discussions, as it is now.
+    pub fn discussions() -> Arc<Vec<Discussion>> {
+        DISCUSSIONS.snapshot()
     }
 
     // Get the session ID.
@@ -454,7 +454,7 @@ impl Session {
     }
 
     pub fn clear_user_vars(&self) {
-        self.0.user_vars.set(imbl::HashMap::new());
+        self.0.user_vars.set(HashMap::new());
     }
 
     pub fn get_sys_var(&self, key: impl AsRef<str>) -> Option<String> {
@@ -470,7 +470,7 @@ impl Session {
     }
 
     pub fn clear_sys_vars(&self) {
-        self.0.sys_vars.set(imbl::HashMap::new());
+        self.0.sys_vars.set(HashMap::new());
     }
 
     pub fn login_time(&self) -> Timestamp {
@@ -680,7 +680,7 @@ impl Session {
 
         // Quit all discussions. (silently)  This is done first, so that anything this session sent to them has been
         // delivered before anyone is told that it has gone.
-        for d in Self::discussions() {
+        for d in Self::discussions().iter() {
             if d.is_member(self) {
                 d.leave(self).await;
             }
@@ -750,11 +750,11 @@ impl Session {
 
     // Print to all sessions.
     pub fn announce(msg: &str) {
-        for session in Self::sessions() {
+        for session in Self::sessions().iter() {
             session.enqueue(TextOutput::new(msg));
         }
 
-        for login in Login::logins() {
+        for login in Login::logins().iter() {
             login.output(msg);
             login.enqueue_output();
         }
@@ -774,8 +774,8 @@ impl Session {
     // Enqueue output to others.
     pub fn enqueue_others(&self, out: impl Into<Arc<Output>>) {
         let out: Arc<Output> = out.into();
-        for session in Self::sessions() {
-            if session != *self {
+        for session in Self::sessions().iter() {
+            if session != self {
                 session.enqueue(out.clone());
             }
         }
@@ -804,11 +804,11 @@ impl Session {
                 return (Some(me.clone()), sessionmatches, None, discussionmatches);
             }
 
-            for s in Self::sessions() {
+            for s in Self::sessions().iter() {
                 let name = s.name_only();
                 if name == sendlist {
                     session = Some(s.clone());
-                    sessionmatches.add(s);
+                    sessionmatches.add(s.clone());
                 } else if !exact {
                     let pos = match_name(&name, sendlist);
                     if pos != 0 {
@@ -816,20 +816,20 @@ impl Session {
                             count += 1;
                             sessionlead = Some(s.clone());
                         }
-                        sessionmatches.add(s);
+                        sessionmatches.add(s.clone());
                     }
                 }
             }
         }
 
         if do_discussions {
-            for d in Self::discussions() {
+            for d in Self::discussions().iter() {
                 if member && !me.is_some_and(|me| d.is_member(me)) {
                     continue;
                 }
                 if d.name() == sendlist {
                     discussion = Some(d.clone());
-                    discussionmatches.add(d);
+                    discussionmatches.add(d.clone());
                 } else if !exact {
                     let pos = match_name(&d.name(), sendlist);
                     if pos != 0 {
@@ -837,7 +837,7 @@ impl Session {
                             count += 1;
                             discussionlead = Some(d.clone());
                         }
-                        discussionmatches.add(d);
+                        discussionmatches.add(d.clone());
                     }
                 }
             }
@@ -1549,7 +1549,7 @@ impl Session {
     pub async fn do_howmany(&self, terminal: &mut Terminal, _args: &str) {
         let (mut here, mut away, mut busy, mut gone, mut attached, mut detached, mut total) = (0, 0, 0, 0, 0, 0, 0);
 
-        for s in Self::sessions() {
+        for s in Self::sessions().iter() {
             match s.away() {
                 AwayState::Here => here += 1,
                 AwayState::Away => away += 1,
@@ -2088,13 +2088,13 @@ impl Session {
 
         // Handle arguments.
         if args.is_empty() {
-            for disc in Self::discussions() {
-                sendlist.add_discussion(disc);
+            for disc in Self::discussions().iter() {
+                sendlist.add_discussion(disc.clone());
             }
         }
 
         // Scan users for long idle times.
-        for discussion in &sendlist.discussions() {
+        for discussion in sendlist.discussions().iter() {
             let days = (now - discussion.idle_since()) / 86400;
             if days == 0 {
                 continue;
@@ -2109,7 +2109,7 @@ impl Session {
         let pad = "";
         terminal.output(&format!("\n Name            Users{pad:extend$}  Idle  Title\n ----            -----{pad:extend$}  ----  -----\n"));
 
-        for discussion in &sendlist.discussions() {
+        for discussion in sendlist.discussions().iter() {
             terminal.output_char(SPACE);
             let (members, member) = {
                 let members = discussion.members();
@@ -2258,14 +2258,14 @@ impl Session {
     // Print the sessions and discussions of a sendlist.
     pub fn print_sendlist(&self, terminal: &mut Terminal, sendlist: &Sendlist) {
         if !sendlist.sessions().is_empty() {
-            self.print_sessions(terminal, &sendlist.sessions());
+            self.print_sessions(terminal, sendlist.sessions().iter());
             if !sendlist.discussions().is_empty() {
                 let s = if sendlist.discussions().len() == 1 { "" } else { "s" };
                 terminal.output(&format!(" and discussion{s} "));
-                self.print_discussions(terminal, &sendlist.discussions());
+                self.print_discussions(terminal, sendlist.discussions().iter());
             }
         } else {
-            self.print_discussions(terminal, &sendlist.discussions());
+            self.print_discussions(terminal, sendlist.discussions().iter());
         }
     }
 
@@ -3252,7 +3252,7 @@ Type "/help <command>" for more information about a particular command.
 
         terminal.output("(message sent to ");
         let mut first = true;
-        for session in &sendlist.sessions() {
+        for session in sendlist.sessions().iter() {
             if first {
                 first = false;
             } else {
@@ -3304,9 +3304,9 @@ Type "/help <command>" for more information about a particular command.
             }
             let s = if sendlist.discussions().len() == 1 { "" } else { "s" };
             terminal.output(&format!("discussion{s} "));
-            self.print_discussions(terminal, &sendlist.discussions());
+            self.print_discussions(terminal, sendlist.discussions().iter());
 
-            for discussion in &sendlist.discussions() {
+            for discussion in sendlist.discussions().iter() {
                 discussion.set_idle_since(now);
             }
         }
@@ -3331,10 +3331,10 @@ Type "/help <command>" for more information about a particular command.
 
         // Send the message to the sessions first, and then to the members of each discussion.  (Each session displays a
         // message once, however many ways it arrives.)
-        for session in &sendlist.sessions() {
+        for session in sendlist.sessions().iter() {
             session.enqueue(out.clone());
         }
-        for discussion in &sendlist.discussions() {
+        for discussion in sendlist.discussions().iter() {
             discussion.deliver(out.clone(), Some(self.clone()));
         }
     }

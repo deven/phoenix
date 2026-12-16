@@ -64,7 +64,7 @@ fn debug_formatting_terminates() {
     // A connection has a login until it signs on, and a session after that.
     let logins = Login::logins();
     assert_eq!(logins.len(), 1);
-    for login in &logins {
+    for login in logins.iter() {
         assert_eq!(login.login_state(), LoginState::AwaitingName);
         let editor = login.editor().unwrap();
         assert!(editor.login().is_some_and(|l| l == *login));
@@ -90,7 +90,7 @@ fn debug_formatting_terminates() {
 
     let sessions = Session::sessions();
     assert_eq!(sessions.len(), 2);
-    for session in &sessions {
+    for session in sessions.iter() {
         let id = session.id();
         assert_eq!(format!("{session:?}"), format!("Session(#{id})"));
 
@@ -108,7 +108,7 @@ fn debug_formatting_terminates() {
         let data = format!("{user:?}");
         assert!(data.contains("Session(#"), "{data}");
     }
-    for discussion in Session::discussions() {
+    for discussion in Session::discussions().iter() {
         let data = format!("{discussion:?}");
         assert!(data.contains("DiscussionInner"), "{data}");
     }

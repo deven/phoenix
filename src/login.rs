@@ -7,7 +7,7 @@
 // SPDX-License-Identifier: MIT
 //
 
-use crate::atomic::{AtomicAbortHandleOption, AtomicEditorOption, AtomicLoginState, AtomicSessionOption, AtomicText, AtomicUserOption, AtomicVector};
+use crate::atomic::{AtomicAbortHandleOption, AtomicEditorOption, AtomicLoginState, AtomicSessionOption, AtomicText, AtomicUserOption, AtomicVec};
 use crate::constants::*;
 use crate::editor::{EchoControl, Editor};
 use crate::outbuf::OutputBuffer;
@@ -40,7 +40,7 @@ repr_u8_enum! {
     default = AwaitingLogin
 }
 
-static LOGINS: LazyLock<AtomicVector<Login>> = LazyLock::new(AtomicVector::empty); // List of logins in progress.
+static LOGINS: LazyLock<AtomicVec<Login>> = LazyLock::new(AtomicVec::empty); // List of logins in progress.
 
 // Login handle.  (This is cheap to clone; all clones refer to the same login.)
 //
@@ -118,9 +118,9 @@ impl Login {
         LOGINS.remove(login);
     }
 
-    // Get a copy of the list of logins in progress.
-    pub fn logins() -> Vec<Login> {
-        LOGINS.snapshot().into_iter().collect()
+    // Get the list of logins in progress, as it is now.
+    pub fn logins() -> Arc<Vec<Login>> {
+        LOGINS.snapshot()
     }
 
     // Get the server this login belongs to.
@@ -529,7 +529,7 @@ impl Login {
         trim(&mut line);
         if line.is_empty() {
             // blank line
-            let reserved = user.reserved().front().cloned();
+            let reserved = user.reserved().first().cloned();
             if let Some(reserved) = reserved {
                 self.set_name(reserved);
             } else {

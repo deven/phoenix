@@ -7,7 +7,7 @@
 // SPDX-License-Identifier: MIT
 //
 
-use crate::atomic::{AtomicOrdSet, AtomicText, AtomicTextOption, AtomicVector};
+use crate::atomic::{AtomicBTreeSet, AtomicText, AtomicTextOption, AtomicVec};
 use crate::session::{Session, SessionMsg};
 use crate::string::{atoi, from_latin1, isspace, latin1, strerror};
 use crate::text::Text;
@@ -15,8 +15,8 @@ use crate::timestamp::Timestamp;
 use argon2::Argon2;
 use argon2::password_hash::rand_core::OsRng;
 use argon2::password_hash::{self, PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
-use imbl::Vector;
 use parking_lot::Mutex;
+use std::collections::BTreeSet;
 use std::error::Error;
 use std::fmt;
 use std::fs;
@@ -28,10 +28,10 @@ use tokio::sync::{mpsc, oneshot};
 use tracing::{instrument, warn};
 
 // List of users in system, in the order they appear in the "passwd" file.
-pub static USERS: LazyLock<AtomicVector<User>> = LazyLock::new(AtomicVector::empty);
+pub static USERS: LazyLock<AtomicVec<User>> = LazyLock::new(AtomicVec::empty);
 
 // Users removed from password file.
-pub static REMOVED: LazyLock<AtomicVector<User>> = LazyLock::new(AtomicVector::empty);
+pub static REMOVED: LazyLock<AtomicVec<User>> = LazyLock::new(AtomicVec::empty);
 
 // The user manager, which reads the users from the "passwd" file.
 pub static USER_MANAGER: LazyLock<UserManager> = LazyLock::new(UserManager::new);
@@ -45,13 +45,13 @@ pub struct User(pub Arc<UserInner>);
 // Data about a particular user.
 #[derive(Debug)]
 pub struct UserInner {
-    pub id: usize,                       // user ID, unique while the server runs
-    pub sessions: AtomicOrdSet<Session>, // sessions for this user
-    pub username: AtomicText,            // account name
-    pub password: AtomicTextOption,      // password for this account
-    pub reserved: AtomicVector<Text>,    // reserved user names (pseudos)
-    pub blurb: AtomicTextOption,         // default blurb
-    pub priv_level: AtomicI32,           // privilege level
+    pub id: usize,                         // user ID, unique while the server runs
+    pub sessions: AtomicBTreeSet<Session>, // sessions for this user
+    pub username: AtomicText,              // account name
+    pub password: AtomicTextOption,        // password for this account
+    pub reserved: AtomicVec<Text>,         // reserved user names (pseudos)
+    pub blurb: AtomicTextOption,           // default blurb
+    pub priv_level: AtomicI32,             // privilege level
 }
 
 // Users are compared, ordered and hashed by ID.
@@ -87,10 +87,10 @@ impl User {
         let id = USER_COUNTER.fetch_add(1, Ordering::Relaxed);
         let user = User(Arc::new(UserInner {
             id,
-            sessions: AtomicOrdSet::empty(),
+            sessions: AtomicBTreeSet::empty(),
             username: AtomicText::new(Text::new(login)),
             password: AtomicTextOption::new(pass.map(Text::new)),
-            reserved: AtomicVector::empty(),
+            reserved: AtomicVec::empty(),
             blurb: AtomicTextOption::new(bl.map(Text::new)),
             priv_level: AtomicI32::new(p),
         }));
@@ -103,13 +103,13 @@ impl User {
     }
 
     pub fn set_reserved(&self, names: Option<&str>) {
-        let mut reserved = Vector::new();
+        let mut reserved = Vec::new();
         if let Some(names) = names {
             for name in names.split(',') {
                 // Add a reserved name (trimmed), unless it's empty.
                 let name = name.trim_matches(isspace);
                 if !name.is_empty() {
-                    reserved.push_back(Text::new(name));
+                    reserved.push(Text::new(name));
                 }
             }
         }
@@ -133,7 +133,7 @@ impl User {
         self.0.password.set(value);
     }
 
-    pub fn sessions(&self) -> imbl::OrdSet<Session> {
+    pub fn sessions(&self) -> Arc<BTreeSet<Session>> {
         self.0.sessions.snapshot()
     }
 
@@ -141,7 +141,7 @@ impl User {
         self.0.username.snapshot()
     }
 
-    pub fn reserved(&self) -> imbl::Vector<Text> {
+    pub fn reserved(&self) -> Arc<Vec<Text>> {
         self.0.reserved.snapshot()
     }
 
