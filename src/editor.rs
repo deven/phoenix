@@ -16,7 +16,7 @@ use crate::phoenix::SERVER;
 use crate::sendlist::Sendlist;
 use crate::session::Session;
 use crate::string::{isalpha, islower, isupper, length};
-use crate::telnet::{Telnet, TelnetInner};
+use crate::telnet::{ConnectionMsg, Telnet, TelnetInner};
 use crate::terminal::{Terminal, TerminalType};
 use crate::text::Text;
 use crate::timestamp::Timestamp;
@@ -70,6 +70,7 @@ pub enum EditorMsg {
     EraseChar,           // from the connection: its protocol's command to erase the last character
     EraseLine,           // from the connection: its protocol's command to erase the input line
     Resized(i32, i32),   // from the connection: the width and height of the client's window
+    Delivered(usize),    // from the connection: this many more entries of the session history have been acknowledged
     Closed,              // from the connection: it has closed
     Output(Arc<Output>), // an entry of the session history to display, and to have acknowledged
     Text(String),        // text to display which isn't in a session history
@@ -108,14 +109,6 @@ impl Attached {
         match self {
             Attached::Login(login) => login.acknowledge_output(),
             Attached::Session(session) => session.acknowledge_output(),
-        }
-    }
-
-    // Acknowledgement of all output sent.
-    pub fn acknowledge_all(&self) {
-        match self {
-            Attached::Login(login) => login.acknowledge_all(),
-            Attached::Session(session) => session.acknowledge_all(),
         }
     }
 
@@ -182,6 +175,8 @@ pub struct EditorInner {
     pub typeahead: Mutex<VecDeque<Typed>>,                     // input received while the terminal is away
     pub queued: Mutex<Vec<(Arc<Output>, bool)>>,               // output received while the terminal is away (and whether to acknowledge it)
     pub new_size: Mutex<Option<(i32, i32)>>,                   // window size received while the terminal is away
+    pub out: Mutex<String>,                                    // output for the connection which hasn't been sent to it yet
+    pub closing: AtomicBool,                                   // connection being closed?
     pub submitted: AtomicBool,                                 // input line submitted, and still displayed?
     pub submitted_echo: AtomicBool,                            // was input being echoed when the line was submitted?
     pub data: Mutex<Vec<char>>,                                // input data (allocated block)
@@ -216,6 +211,8 @@ impl Editor {
             typeahead: Mutex::new(VecDeque::new()),
             queued: Mutex::new(Vec::new()),
             new_size: Mutex::new(None),
+            out: Mutex::new(String::new()),
+            closing: AtomicBool::new(false),
             submitted: AtomicBool::new(false),
             submitted_echo: AtomicBool::new(false),
             data: Mutex::new(vec![NULL; Self::INPUT_SIZE]), // Allocate input line buffer.
@@ -319,6 +316,7 @@ impl Editor {
                 match batch.pop_front() {
                     Some(EditorMsg::Output(output)) => self.display_output(output, true, &mut displaying),
                     Some(EditorMsg::Text(text)) => self.display_output(TextOutput::new(text).into(), false, &mut displaying),
+                    Some(EditorMsg::Delivered(count)) => self.delivered(count), // (This doesn't interrupt the output.)
                     Some(msg) => {
                         batch.push_front(msg);
                         break;
@@ -339,18 +337,42 @@ impl Editor {
             if displaying {
                 self.redraw_input();
             }
+            // (If the connection is to be closed next, that decides whether the output is sent or dropped.)
+            if !matches!(batch.front(), Some(EditorMsg::Close(_))) {
+                self.flush_output(false);
+            }
+
+            // One event can close a connection twice, draining it and then at once: nuking a guest immediately closes
+            // the session, and then the connection.  Closing it at once is what is wanted then.
+            if matches!(batch.front(), Some(EditorMsg::Close(true))) && batch.iter().any(|msg| matches!(msg, EditorMsg::Close(false))) {
+                batch.pop_front();
+                batch.push_front(EditorMsg::Close(false));
+            }
 
             // Act on the message after the output, if any.
             if let Some(msg) = batch.pop_front()
-                && self.handle(msg).await
+                && self.handle(msg)
             {
                 return;
+            }
+            self.flush_output(false);
+        }
+    }
+
+    // Entries of the session history have been acknowledged.
+    pub fn delivered(&self, count: usize) {
+        if let Some(attached) = self.attached() {
+            for _ in 0..count {
+                attached.acknowledge_output();
             }
         }
     }
 
     // Display output now, or keep it until the terminal comes home.
     pub fn display_output(&self, output: Arc<Output>, acknowledge: bool, displaying: &mut bool) {
+        if self.0.closing.load(Ordering::Relaxed) {
+            return; // (The connection is being closed.)
+        }
         if self.can_display() {
             if !std::mem::replace(displaying, true) {
                 self.undraw_input();
@@ -365,8 +387,11 @@ impl Editor {
     }
 
     // Act on a message (other than output).  Returns true if the connection has closed.
-    pub async fn handle(&self, msg: EditorMsg) -> bool {
+    pub fn handle(&self, msg: EditorMsg) -> bool {
         match msg {
+            EditorMsg::Closed => return true,
+            EditorMsg::Delivered(count) => self.delivered(count),
+            _ if self.0.closing.load(Ordering::Relaxed) => {} // (The connection is being closed.)
             EditorMsg::Input(input) => {
                 for byte in input {
                     self.input_char(char::from(byte));
@@ -384,27 +409,28 @@ impl Editor {
             }
             EditorMsg::Terminal(terminal) => {
                 if let Some(drain) = self.terminal_home(terminal) {
-                    self.close_connection(drain).await;
+                    self.close_connection(drain);
                 }
             }
             EditorMsg::ResetHistory => self.reset_history(),
-            EditorMsg::Close(drain) => self.close_connection(drain).await,
-            EditorMsg::Closed => return true,
+            EditorMsg::Close(drain) => self.close_connection(drain),
             EditorMsg::Output(_) | EditorMsg::Text(_) => {}
         }
         false
     }
 
-    // Close the connection.  (This detaches the session or closes the login, which is done as an event of its own.)
-    //
-    // The connection starts closing at once, so that whether it has output to drain doesn't depend on how long the
-    // server lock takes to get.
-    pub async fn close_connection(&self, drain: bool) {
-        let Some(telnet) = self.telnet() else { return };
-        let draining = telnet.close_begin(drain);
-        let _server = SERVER.lock().await;
-        telnet.close_finish(draining);
-        telnet.server().notify();
+    // Close the connection, after the output so far, or at once without it.  (The connection detaches the login or
+    // session.  Nothing more is typed or displayed meanwhile; output for the session stays in its history.)
+    pub fn close_connection(&self, drain: bool) {
+        if drain {
+            self.flush_output(false);
+        } else {
+            self.0.out.lock().clear();
+        }
+        self.0.closing.store(true, Ordering::Relaxed);
+        if let Some(telnet) = self.telnet() {
+            telnet.send(ConnectionMsg::Close { drain });
+        }
     }
 
     // Set whether the connection closes on EOF.
@@ -430,21 +456,19 @@ impl Editor {
         }
     }
 
-    // Does the connection acknowledge the output it receives?
-    pub fn acknowledge(&self) -> bool {
-        self.telnet().is_some_and(|telnet| telnet.acknowledge())
-    }
-
-    // Ask the connection to acknowledge the output sent so far.
+    // Send the output so far to the connection, as an entry of the session history to be acknowledged.
     pub fn timing_mark(&self) {
-        if let Some(telnet) = self.telnet() {
-            telnet.timing_mark();
-        }
+        self.flush_output(true);
     }
 
-    // Has all of the output sent to the connection been written?
-    pub fn output_written(&self) -> bool {
-        self.telnet().is_none_or(|telnet| telnet.output_buffer().is_empty())
+    // Send the output so far to the connection.
+    pub fn flush_output(&self, acknowledge: bool) {
+        let text = std::mem::take(&mut *self.0.out.lock());
+        if (acknowledge || !text.is_empty())
+            && let Some(telnet) = self.telnet()
+        {
+            telnet.send(ConnectionMsg::Output { text, acknowledge });
+        }
     }
 
     // Get the session linked to this connection, if any.
@@ -481,25 +505,22 @@ impl Editor {
         self.0.reply_to.set(value);
     }
 
+    // Output is collected here as it is produced, and sent to the connection when there is an entry to acknowledge, or
+    // when the editor has finished with a message.
+
     // queue output byte
     pub fn output_char(&self, byte: char) {
-        if let Some(telnet) = self.telnet() {
-            telnet.output_char(byte);
-        }
+        self.0.out.lock().push(byte);
     }
 
     // queue output data
     pub fn output(&self, buf: &str) {
-        if let Some(telnet) = self.telnet() {
-            telnet.output(buf);
-        }
+        self.0.out.lock().push_str(buf);
     }
 
     // queue output data (with length)
     pub fn output_chars(&self, buf: &[char]) {
-        if let Some(telnet) = self.telnet() {
-            telnet.output_chars(buf);
-        }
+        self.0.out.lock().extend(buf);
     }
 
     // Should input be echoed right now?

@@ -18,6 +18,7 @@ const IAC: u8 = 255;
 const DO: u8 = 253;
 const WONT: u8 = 252;
 const WILL: u8 = 251;
+const ARE_YOU_THERE: u8 = 246;
 const TIMING_MARK: u8 = 6;
 const ACK_REQUEST: &[u8] = &[IAC, DO, TIMING_MARK]; // The server asks the client to acknowledge the output so far.
 
@@ -167,6 +168,26 @@ fn terminal_conversation() {
     alice.write_all(b"lo\r\n").unwrap();
     let data = read(&mut alice);
     assert_eq!(text(&data), format!("lo\r\n(message sent to discussion A.) [1 person]\r\n{}", text(ACK_REQUEST)));
+
+    // The client is answered even while an event is taking a long time.  Hold the server lock, as a long event would:
+    // "are you there" is answered, and typing is echoed.  A line submitted meanwhile waits, and so does what is typed
+    // after it, which isn't echoed until the line has been processed.
+    {
+        let _server = phoenix_cmc::phoenix::SERVER.blocking_lock();
+        alice.write_all(&[IAC, ARE_YOU_THERE]).unwrap();
+        assert_eq!(text(&read(&mut alice)), "\r\n[Yes]\r\n");
+        alice.write_all(b"/blurb busy").unwrap();
+        assert_eq!(text(&read(&mut alice)), "/blurb busy");
+        alice.write_all(b"\r\n/blurb testing").unwrap();
+        assert_eq!(text(&read(&mut alice)), "");
+        alice.write_all(&[IAC, ARE_YOU_THERE]).unwrap();
+        assert_eq!(text(&read(&mut alice)), "\r\n[Yes]\r\n");
+    }
+    let data = text(&read(&mut alice));
+    assert_eq!(data, format!("\r\nYour blurb has been set to [busy].\r\n{}/blurb testing", text(ACK_REQUEST)));
+    alice.write_all(b"\r\n").unwrap();
+    let data = text(&read(&mut alice));
+    assert_eq!(data, format!("\r\nYour blurb has been set to [testing].\r\n{}", text(ACK_REQUEST)));
 
     // A default sendlist which has nothing left in it is turned off, as "/send off" would turn it off: here the only
     // discussion in it is one which Alice has quit.

@@ -65,13 +65,6 @@ impl OutputStream {
         }
     }
 
-    // Acknowledge all of the output sent.  (A connection which doesn't acknowledge output does this when the output
-    // has been written.)
-    pub fn acknowledge_all(&self) {
-        let mut queue = self.0.lock();
-        queue.acknowledged = queue.sent;
-    }
-
     // Review detached output.
     pub fn attach(&self, editor: Option<&Editor>) {
         {

@@ -322,11 +322,6 @@ impl Login {
         self.0.pending.acknowledge();
     }
 
-    // Acknowledgement of all output sent.
-    pub fn acknowledge_all(&self) {
-        self.0.pending.acknowledge_all();
-    }
-
     // Print user's reserved names.
     pub fn print_reserved_names(&self, terminal: &mut Terminal) {
         let (Some(user), Some(_editor)) = (self.user(), self.editor()) else { return };

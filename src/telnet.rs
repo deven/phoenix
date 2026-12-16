@@ -24,11 +24,11 @@ use std::fmt;
 use std::io::{self, ErrorKind};
 use std::os::fd::{AsRawFd, RawFd};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::io::Interest;
 use tokio::net::TcpStream;
-use tokio::sync::Notify;
+use tokio::sync::mpsc;
 use tokio::time::sleep;
 
 // Telnet commands.
@@ -98,23 +98,29 @@ repr_u8_enum! {
 
 static COUNT: AtomicCell<i32> = AtomicCell::new(0); // Count of telnet connections. (global)
 
+// Messages to a connection.  (These are not specific to the protocol of the connection.)
+#[derive(Debug)]
+pub enum ConnectionMsg {
+    // Output from the editor.  If it is to be acknowledged, it is (or completes) an entry of the session history.
+    Output { text: String, acknowledge: bool },
+    Close { drain: bool }, // close the connection, after sending the output so far or at once
+    TimedOut,              // stop waiting for a closing connection to acknowledge the last output
+}
+
 // I/O events selected for a connection.  (This replaces the fd_set bits used for select() by the C++ FDTable class.)
 #[derive(Debug)]
 pub struct Select {
     pub read: AtomicCell<bool>,  // selected for reading?
     pub write: AtomicCell<bool>, // selected for writing?
-    pub changed: Notify,         // notified when selection changes
 }
 
 impl Select {
     pub const fn new() -> Self {
-        Select { read: AtomicCell::new(false), write: AtomicCell::new(false), changed: Notify::const_new() }
+        Select { read: AtomicCell::new(false), write: AtomicCell::new(false) }
     }
 
     pub fn set(&self, flag: &AtomicCell<bool>, value: bool) {
-        if flag.swap(value) != value {
-            self.changed.notify_one();
-        }
+        flag.store(value);
     }
 
     // Selected for reading?
@@ -135,11 +141,6 @@ impl Select {
             (false, true) => Some(Interest::WRITABLE),
             (false, false) => None,
         }
-    }
-
-    // Wait until the selection changes.
-    pub async fn changed(&self) {
-        self.changed.notified().await;
     }
 }
 
@@ -174,31 +175,36 @@ impl Eq for Telnet {}
 // Data about a particular telnet connection.
 #[derive(Debug)]
 pub struct TelnetInner {
-    pub server: Server,                         // server this connection belongs to
-    pub editor: Editor,                         // line editor for this connection
-    pub input: Mutex<Vec<u8>>,                  // input for the editor, collected while reading
-    pub any_input: AtomicBool,                  // any input for the editor so far?
-    pub skip_newline: AtomicBool,               // skip the character after a carriage return which wasn't passed on?
-    pub terminal: Mutex<Option<Terminal>>,      // terminal, until the connection is ready for a login
-    pub fd: AtomicI32,                          // file descriptor
-    pub select: Select,                         // I/O events selected
-    pub stream: Mutex<Option<Arc<TcpStream>>>,  // TCP connection
-    pub naws_width: AtomicI32,                  // NAWS negotiated screen width
-    pub naws_height: AtomicI32,                 // NAWS negotiated screen height
-    pub output_buffer: Mutex<OutputBuffer>,     // pending data output
-    pub command_buffer: Mutex<OutputBuffer>,    // pending command output
-    pub outstanding: AtomicI32,                 // outstanding acknowledgement count
-    pub state: AtomicU8,                        // input state (0/\r/IAC/WILL/WONT/DO/DONT/SB)
-    pub closing: AtomicBool,                    // connection closing?
-    pub close_timeout: AtomicAbortHandleOption, // close timeout task
-    pub close_on_eof: AtomicBool,               // close connection on EOF?
-    pub acknowledge: AtomicBool,                // use telnet TIMING-MARK option?
-    pub echo: AtomicU8,                         // ECHO option (local)
-    pub lsga: AtomicU8,                         // SUPPRESS-GO-AHEAD option (local)
-    pub rsga: AtomicU8,                         // SUPPRESS-GO-AHEAD option (remote)
-    pub lbin: AtomicU8,                         // TRANSMIT-BINARY option (local)
-    pub rbin: AtomicU8,                         // TRANSMIT-BINARY option (remote)
-    pub naws: AtomicU8,                         // NAWS option (remote)
+    pub server: Server,                                            // server this connection belongs to
+    pub editor: Editor,                                            // line editor for this connection
+    pub tx: mpsc::UnboundedSender<ConnectionMsg>,                  // mailbox of this connection
+    pub rx: Mutex<Option<mpsc::UnboundedReceiver<ConnectionMsg>>>, // receiver for the mailbox, until the task starts
+    pub input: Mutex<Vec<u8>>,                                     // input for the editor, collected while reading
+    pub any_input: AtomicBool,                                     // any input for the editor so far?
+    pub skip_newline: AtomicBool,                                  // skip the character after a carriage return which wasn't passed on?
+    pub terminal: Mutex<Option<Terminal>>,                         // terminal, until the connection is ready for a login
+    pub fd: AtomicI32,                                             // file descriptor
+    pub select: Select,                                            // I/O events selected
+    pub stream: Mutex<Option<Arc<TcpStream>>>,                     // TCP connection
+    pub naws_width: AtomicI32,                                     // NAWS negotiated screen width
+    pub naws_height: AtomicI32,                                    // NAWS negotiated screen height
+    pub output_buffer: Mutex<OutputBuffer>,                        // pending data output
+    pub command_buffer: Mutex<OutputBuffer>,                       // pending command output
+    pub outstanding: AtomicI32,                                    // outstanding acknowledgement count
+    pub state: AtomicU8,                                           // input state (0/\r/IAC/WILL/WONT/DO/DONT/SB)
+    pub unwritten: AtomicUsize,                                    // entries to acknowledge when the output has been written
+    pub closing: AtomicBool,                                       // connection closing?
+    pub detaching: AtomicBool,                                     // login or session to be detached?
+    pub finished: AtomicBool,                                      // connection finished with, and to be closed now?
+    pub close_timeout: AtomicAbortHandleOption,                    // close timeout task
+    pub close_on_eof: AtomicBool,                                  // close connection on EOF?
+    pub acknowledge: AtomicBool,                                   // use telnet TIMING-MARK option?
+    pub echo: AtomicU8,                                            // ECHO option (local)
+    pub lsga: AtomicU8,                                            // SUPPRESS-GO-AHEAD option (local)
+    pub rsga: AtomicU8,                                            // SUPPRESS-GO-AHEAD option (remote)
+    pub lbin: AtomicU8,                                            // TRANSMIT-BINARY option (local)
+    pub rbin: AtomicU8,                                            // TRANSMIT-BINARY option (remote)
+    pub naws: AtomicU8,                                            // NAWS option (remote)
     // One-shot option callbacks: call check_options() when the reply to the option's initial negotiation arrives, then
     // disarm.  (The C++ called the function pointer and then set it to NULL.)
     pub echo_callback: AtomicBool, // ECHO callback (local)
@@ -239,10 +245,6 @@ impl Telnet {
             _ => output.out(&[byte as u8]),                                  // normal character: send it
         };
     }
-
-    // The editor's task queues output while the connection's task writes it, so output is always queued as a whole
-    // with the buffer locked, and writing is selected after that.  (The connection's task stops selecting writing
-    // only with the buffers locked and empty, so it can't miss anything queued.)
 
     // queue output byte
     pub fn output_char(&self, byte: char) {
@@ -631,10 +633,14 @@ impl Telnet {
 
     // Telnet constructor.
     pub fn new(server: &Server, stream: TcpStream) -> Self {
+        let (tx, rx) = mpsc::unbounded_channel();
+
         // (The editor refers back to its connection.)
         let telnet = Telnet(Arc::new_cyclic(|telnet| TelnetInner {
             server: server.clone(),
             editor: Editor::new(telnet.clone()),
+            tx,
+            rx: Mutex::new(Some(rx)),
             input: Mutex::new(Vec::new()),
             any_input: AtomicBool::new(false),
             skip_newline: AtomicBool::new(false),
@@ -648,8 +654,11 @@ impl Telnet {
             output_buffer: Mutex::new(OutputBuffer::new()),
             command_buffer: Mutex::new(OutputBuffer::new()),
             outstanding: AtomicI32::new(0),
-            state: AtomicU8::new(TelnetState::Data as u8),                  // telnet input state = 0 (data)
-            closing: AtomicBool::new(false),                                // connection not closing
+            state: AtomicU8::new(TelnetState::Data as u8), // telnet input state = 0 (data)
+            unwritten: AtomicUsize::new(0),
+            closing: AtomicBool::new(false), // connection not closing
+            detaching: AtomicBool::new(false),
+            finished: AtomicBool::new(false),
             close_timeout: AtomicAbortHandleOption::new(None),              // no close timeout
             close_on_eof: AtomicBool::new(true),                            // close on EOF
             acknowledge: AtomicBool::new(false),                            // Test TIMING-MARK option before use.
@@ -734,46 +743,62 @@ impl Telnet {
         self.0.echo.store(if flag { TELNET_ENABLED } else { 0 }, Ordering::Relaxed);
     }
 
-    // Close telnet connection.
-    pub fn close(&self, drain: bool) {
-        let draining = self.close_begin(drain);
-        self.close_finish(draining);
+    // Send a message to this connection.  (If the connection has gone, the message means nothing.)
+    pub fn send(&self, msg: ConnectionMsg) {
+        let _ = self.0.tx.send(msg);
     }
 
-    // Start closing the connection.  Returns true if there is output to drain first.
-    pub fn close_begin(&self, drain: bool) -> bool {
+    // Act on a message.
+    pub fn handle(&self, msg: ConnectionMsg) {
+        match msg {
+            ConnectionMsg::Output { text, acknowledge } => {
+                self.output(&text);
+                if acknowledge {
+                    if self.acknowledge() {
+                        self.timing_mark();
+                    } else {
+                        // (This is acknowledged when it has been written.)
+                        self.0.unwritten.fetch_add(1, Ordering::Relaxed);
+                        self.write_select();
+                    }
+                }
+            }
+            ConnectionMsg::Close { drain } => self.start_closing(drain),
+            ConnectionMsg::TimedOut => self.finish(),
+        }
+    }
+
+    // Start closing the connection, after draining the output if there is any to drain.  (No more input is passed on.)
+    pub fn start_closing(&self, drain: bool) {
         self.set_closing(true); // Closing intentionally.
 
         // A client which acknowledges output is always asked to acknowledge the last of it, even if it has all been
-        // written by now: whether it has is only a matter of timing, since another task does the writing.
+        // written by now, since whether it has is only a matter of timing.
         if drain && (self.acknowledge() || !self.output_buffer().is_empty()) {
-            // Drain connection, then close.  (No more input is passed on.)
             if self.acknowledge() {
                 self.timing_mark(); // Send final acknowledgement.
             }
             self.write_select();
-            true
+            self.0.detaching.store(true, Ordering::Relaxed);
         } else {
-            // No output pending (or none wanted), close immediately.
-            self.output_buffer().reset();
-            false
+            self.finish(); // No output pending (or none wanted), close immediately.
         }
     }
 
-    // Finish closing the connection: detach what it is attached to, and close it now unless it is being drained.
-    pub fn close_finish(&self, draining: bool) {
-        if draining {
-            // Detach associated login or session.
-            if let Some(attached) = self.editor().attached() {
-                attached.detach(self.editor(), self.closing());
-            }
-            self.editor().set_login(None);
-            let session = self.editor().session();
-            self.editor().set_session(None);
-            drop(session);
-        } else {
-            self.closed();
+    // The connection is finished with.  (Its task closes it as soon as it has the server lock.)
+    pub fn finish(&self) {
+        self.0.finished.store(true, Ordering::Relaxed);
+    }
+
+    // Detach associated login or session.  (This is done under the server lock.)
+    pub fn detach(&self) {
+        if let Some(attached) = self.editor().attached() {
+            attached.detach(self.editor(), self.closing());
         }
+        self.editor().set_login(None);
+        let session = self.editor().session();
+        self.editor().set_session(None);
+        drop(session);
     }
 
     // Connection is closed.
@@ -783,14 +808,7 @@ impl Telnet {
             handle.abort();
         }
 
-        // Detach associated login or session.
-        if let Some(attached) = self.editor().attached() {
-            attached.detach(self.editor(), self.closing());
-        }
-        self.editor().set_login(None);
-        let session = self.editor().session();
-        self.editor().set_session(None);
-        drop(session);
+        self.detach();
 
         if self.fd() == -1 {
             return; // Skip the rest if there's no connection.
@@ -818,17 +836,17 @@ impl Telnet {
             Err(e) => {
                 match e.kind() {
                     ErrorKind::WouldBlock | ErrorKind::Interrupted => {}
-                    ErrorKind::ConnectionReset | ErrorKind::TimedOut => self.closed(),
+                    ErrorKind::ConnectionReset | ErrorKind::TimedOut => self.finish(),
                     _ => {
                         let fd = self.fd();
                         warn(&e, format_args!("Telnet::InputReady(): read(fd = {fd})"));
-                        self.closed();
+                        self.finish();
                     }
                 }
                 return;
             }
             Ok(0) => {
-                self.closed();
+                self.finish();
                 return;
             }
             Ok(n) => {
@@ -839,8 +857,8 @@ impl Telnet {
 
         let mut from = 0;
         while from < from_end {
-            // Stop if the connection was closed while processing the input.
-            if self.fd() == -1 {
+            // Stop if the connection was finished with while processing the input.
+            if self.0.finished.load(Ordering::Relaxed) {
                 return;
             }
 
@@ -966,10 +984,8 @@ impl Telnet {
                         }
                         TELNET_TIMING_MARK => {
                             self.decrement_outstanding();
-                            if self.acknowledge()
-                                && let Some(attached) = self.editor().attached()
-                            {
-                                attached.acknowledge_output();
+                            if self.acknowledge() {
+                                self.editor().send(EditorMsg::Delivered(1));
                             }
                             if self.outstanding() == 0 {
                                 self.set_acknowledge(true);
@@ -1174,7 +1190,7 @@ impl Telnet {
         }
         self.flush_input();
         if self.closing() && self.outstanding() == 0 && self.command_buffer().is_empty() && self.output_buffer().is_empty() {
-            self.closed();
+            self.finish();
         }
     }
 
@@ -1208,11 +1224,11 @@ impl Telnet {
             if let Err(e) = result {
                 match e.kind() {
                     ErrorKind::WouldBlock | ErrorKind::Interrupted => {}
-                    ErrorKind::ConnectionReset | ErrorKind::TimedOut => self.closed(),
+                    ErrorKind::ConnectionReset | ErrorKind::TimedOut => self.finish(),
                     _ => {
                         let fd = self.fd();
                         warn(&e, format_args!("Telnet::OutputReady(): write(fd = {fd})"));
-                        self.closed();
+                        self.finish();
                     }
                 }
                 return;
@@ -1228,7 +1244,7 @@ impl Telnet {
                         _ => {
                             let fd = self.fd();
                             warn(&e, format_args!("Telnet::OutputReady(): write(fd = {fd})"));
-                            self.closed();
+                            self.finish();
                         }
                     }
                     return;
@@ -1242,29 +1258,19 @@ impl Telnet {
             // specifications is supposed to reject any and all unknown option requests that come in, so the only reason
             // for the TIMING-MARK option to be disabled is if the remote end is really straight TCP or a very broken
             // telnet implementation.  All output is dumped to the Telnet buffers as it is queued, so everything which
-            // has been sent is acknowledged at once.
-
-            if !self.acknowledge()
-                && let Some(attached) = self.editor().attached()
-            {
-                attached.acknowledge_all();
-            }
+            // was waiting for this is acknowledged at once.
+        }
+        let written = self.0.unwritten.swap(0, Ordering::Relaxed);
+        if written != 0 {
+            self.editor().send(EditorMsg::Delivered(written));
         }
 
-        // Done sending all queued output, unless more was queued meanwhile.  (The buffers are locked for this, and
-        // output is queued before writing is selected, so nothing queued is missed.)
-        {
-            let command = self.command_buffer();
-            let output = self.output_buffer();
-            if !command.is_empty() || !output.is_empty() {
-                return; // (Writing is still selected.)
-            }
-            self.no_write_select();
-        }
+        // Done sending all queued output.
+        self.no_write_select();
 
         // Close connection if ready to.
         if self.closing() && self.outstanding() == 0 {
-            self.closed();
+            self.finish();
             return;
         }
 
@@ -1276,14 +1282,8 @@ impl Telnet {
             let handle = tokio::spawn(async move {
                 sleep(Self::CLOSE_TIMEOUT_TIME).await;
 
-                let _server = SERVER.lock().await;
-                let id = tokio::task::id();
-                if let Some(telnet) = telnet.upgrade().map(Telnet)
-                    && telnet.0.close_timeout.snapshot().is_some_and(|handle| handle.id() == id)
-                {
-                    telnet.0.close_timeout.set(None);
-                    telnet.closed(); // Stop waiting for TIMING-MARK replies.
-                    telnet.server().notify();
+                if let Some(telnet) = telnet.upgrade().map(Telnet) {
+                    telnet.send(ConnectionMsg::TimedOut);
                 }
             });
             self.0.close_timeout.set(Some(handle.abort_handle()));
@@ -1344,27 +1344,46 @@ impl Telnet {
     pub fn spawn(&self) {
         let Some(stream) = self.0.stream.lock().clone() else { return };
         self.editor().spawn(); // Start the editor's task.
+        let Some(mut rx) = self.0.rx.lock().take() else { return };
         let telnet = self.clone();
         tokio::spawn(async move {
-            // Handle I/O until the connection is closed.
-            while let Some(interest) = telnet.0.select.interest() {
+            let mut msgs = Vec::new();
+
+            // Handle messages and I/O until the connection is closed.  The server lock isn't needed for this, so the
+            // client is answered even while an event is taking a long time.
+            while telnet.fd() != -1
+                && let Some(interest) = telnet.0.select.interest()
+            {
                 tokio::select! {
-                    ready = stream.ready(interest) => {
-                        let _server = SERVER.lock().await;
-                        match ready {
-                            Ok(ready) => {
-                                if ready.is_readable() && telnet.0.select.reading() {
-                                    telnet.input_ready();
-                                }
-                                if ready.is_writable() && telnet.0.select.writing() {
-                                    telnet.output_ready();
-                                }
+                    ready = stream.ready(interest) => match ready {
+                        Ok(ready) => {
+                            if ready.is_readable() && telnet.0.select.reading() {
+                                telnet.input_ready();
                             }
-                            Err(_) => telnet.closed(),
+                            if ready.is_writable() && telnet.0.select.writing() {
+                                telnet.output_ready();
+                            }
                         }
-                        telnet.server().notify();
+                        Err(_) => telnet.finish(),
+                    },
+                    _ = rx.recv_many(&mut msgs, usize::MAX) => {
+                        for msg in msgs.drain(..) {
+                            telnet.handle(msg);
+                        }
                     }
-                    () = telnet.0.select.changed() => {}
+                }
+
+                // Detaching the login or session, and closing the connection, are events of their own.
+                let detaching = telnet.0.detaching.swap(false, Ordering::Relaxed);
+                let finished = telnet.0.finished.load(Ordering::Relaxed);
+                if detaching || finished {
+                    let _server = SERVER.lock().await;
+                    if finished {
+                        telnet.closed();
+                    } else {
+                        telnet.detach();
+                    }
+                    telnet.server().notify();
                 }
             }
         });
@@ -1373,6 +1392,7 @@ impl Telnet {
 
 const fn assert_send_sync_static<T: Send + Sync + 'static>() {}
 const _: () = {
+    assert_send_sync_static::<ConnectionMsg>();
     assert_send_sync_static::<TelnetState>();
     assert_send_sync_static::<TelnetSubnegotiationState>();
     assert_send_sync_static::<Select>();

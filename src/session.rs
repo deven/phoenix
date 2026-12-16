@@ -708,11 +708,6 @@ impl Session {
         self.0.pending.acknowledge();
     }
 
-    // Acknowledgement of all output sent.
-    pub fn acknowledge_all(&self) {
-        self.0.pending.acknowledge_all();
-    }
-
     // Find sessions/discussions matching sendlist string.
     pub fn find_sendable(&self, sendlist: &str, member: bool, exact: bool, do_sessions: bool, do_discussions: bool) -> Sendable {
         Self::find_sendable_for(Some(self), sendlist, member, exact, do_sessions, do_discussions)

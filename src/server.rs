@@ -186,6 +186,12 @@ impl Server {
         drop(self.0.listener.lock().take());
 
         let connections: Vec<Telnet> = self.0.connections.lock().values().cloned().collect();
+
+        // First stop all of them sending, so that nobody is told of the others being detached.  (A connection which is
+        // finished with does nothing more without the server lock, which is held here.)
+        for t in &connections {
+            t.finish();
+        }
         for t in connections {
             t.closed();
         }
