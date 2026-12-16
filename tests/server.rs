@@ -26,6 +26,11 @@ enum Step {
 
 use Step::*;
 
+const fn assert_send_sync_static<T: std::marker::Send + Sync + 'static>() {}
+const _: () = {
+    assert_send_sync_static::<Step>();
+};
+
 // This transcript was recorded from the C++ server (v1.0.0, with the ListIter
 // postfix operators and the missing break in Telnet::PrintMessage() fixed),
 // so it checks that this server still behaves in exactly the same way.  (The

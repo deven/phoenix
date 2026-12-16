@@ -3444,6 +3444,7 @@ pub fn message_start<'a>(line: &'a str, sendlist: &mut String, last_explicit_sen
 
 const fn assert_send_sync_static<T: Send + Sync + 'static>() {}
 const _: () = {
+    assert_send_sync_static::<Sendable>();
     assert_send_sync_static::<AwayState>();
     assert_send_sync_static::<LoginState>();
     assert_send_sync_static::<Session>();

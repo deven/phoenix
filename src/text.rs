@@ -948,8 +948,8 @@ pub trait TextPattern<'p> {
 // How a pattern is searched for.
 #[doc(hidden)]
 pub enum Matcher<'p> {
-    Text(String),                            // A string to find, with its case folded.
-    Char(Box<dyn FnMut(char) -> bool + 'p>), // A test for one character.
+    Text(String),                                          // A string to find, with its case folded.
+    Char(Box<dyn FnMut(char) -> bool + Send + Sync + 'p>), // A test for one character.
 }
 
 impl<'p> Matcher<'p> {
@@ -1023,7 +1023,7 @@ impl<'p> TextPattern<'p> for &[char] {
     }
 }
 
-impl<'p, F: FnMut(char) -> bool + 'p> TextPattern<'p> for F {
+impl<'p, F: FnMut(char) -> bool + Send + Sync + 'p> TextPattern<'p> for F {
     #[inline]
     fn into_matcher(self) -> Matcher<'p> {
         Matcher::Char(Box::new(self))
@@ -1729,7 +1729,12 @@ impl Hash for TextStr {
 const fn assert_send_sync_static<T: Send + Sync + ?Sized + 'static>() {}
 const _: () = {
     assert_send_sync_static::<Text>();
+    assert_send_sync_static::<ArcStrOwner>();
+    assert_send_sync_static::<Folded>();
+    assert_send_sync_static::<Matcher<'static>>();
     assert_send_sync_static::<TextStr>();
+    assert_send_sync_static::<Parts<'static>>();
+    assert_send_sync_static::<PartIndices<'static>>();
 };
 
 #[cfg(test)]
