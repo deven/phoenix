@@ -344,13 +344,13 @@ impl OutputObj for GoneNotify {
 #[derive(Debug)]
 pub struct CreateNotify {
     base: OutputBase,
-    discussion: Arc<Discussion>,
+    discussion: Discussion,
     public: bool, // Was discussion public at the time?
 }
 
 impl CreateNotify {
-    pub fn new(d: Arc<Discussion>, when: i64) -> Arc<Self> {
-        let public = d.public.load();
+    pub fn new(d: Discussion, when: i64) -> Arc<Self> {
+        let public = d.is_public();
         Arc::new(CreateNotify { base: OutputBase::new(OutputType::CreateOutput, OutputClass::NotificationClass, when), discussion: d, public })
     }
 }
@@ -362,10 +362,10 @@ impl OutputObj for CreateNotify {
 
     fn output(&self, telnet: &Telnet) {
         let discussion = &self.discussion;
-        let Some(creator) = &discussion.creator else { return };
+        let Some(creator) = &discussion.creator() else { return };
         let name = creator;
-        let disc = &discussion.name;
-        let title = &discussion.title;
+        let disc = &discussion.name();
+        let title = &discussion.title();
         let stamp = self.base.time.stamp();
         if self.public {
             telnet.output(&format!("*** {name} has created discussion {disc}, \"{title}\". [{stamp}] ***\n"));
@@ -378,12 +378,12 @@ impl OutputObj for CreateNotify {
 #[derive(Debug)]
 pub struct DestroyNotify {
     base: OutputBase,
-    discussion: Arc<Discussion>,
+    discussion: Discussion,
     name: Arc<Name>,
 }
 
 impl DestroyNotify {
-    pub fn new(d: &Arc<Discussion>, s: &Session, when: i64) -> Arc<Self> {
+    pub fn new(d: &Discussion, s: &Session, when: i64) -> Arc<Self> {
         Arc::new(DestroyNotify {
             base: OutputBase::new(OutputType::DestroyOutput, OutputClass::NotificationClass, when),
             discussion: d.clone(),
@@ -399,7 +399,7 @@ impl OutputObj for DestroyNotify {
 
     fn output(&self, telnet: &Telnet) {
         let name = &self.name;
-        let disc = &self.discussion.name;
+        let disc = &self.discussion.name();
         let stamp = self.base.time.stamp();
         telnet.output(&format!("*** {name} has destroyed discussion {disc}. [{stamp}] ***\n"));
     }
@@ -408,12 +408,12 @@ impl OutputObj for DestroyNotify {
 #[derive(Debug)]
 pub struct JoinNotify {
     base: OutputBase,
-    discussion: Arc<Discussion>,
+    discussion: Discussion,
     name: Arc<Name>,
 }
 
 impl JoinNotify {
-    pub fn new(d: &Arc<Discussion>, s: &Session, when: i64) -> Arc<Self> {
+    pub fn new(d: &Discussion, s: &Session, when: i64) -> Arc<Self> {
         Arc::new(JoinNotify { base: OutputBase::new(OutputType::JoinOutput, OutputClass::NotificationClass, when), discussion: d.clone(), name: s.name() })
     }
 }
@@ -425,7 +425,7 @@ impl OutputObj for JoinNotify {
 
     fn output(&self, telnet: &Telnet) {
         let name = &self.name;
-        let disc = &self.discussion.name;
+        let disc = &self.discussion.name();
         let stamp = self.base.time.stamp();
         telnet.output(&format!("*** {name} has joined discussion {disc}. [{stamp}] ***\n"));
     }
@@ -434,12 +434,12 @@ impl OutputObj for JoinNotify {
 #[derive(Debug)]
 pub struct QuitNotify {
     base: OutputBase,
-    discussion: Arc<Discussion>,
+    discussion: Discussion,
     name: Arc<Name>,
 }
 
 impl QuitNotify {
-    pub fn new(d: &Arc<Discussion>, s: &Session, when: i64) -> Arc<Self> {
+    pub fn new(d: &Discussion, s: &Session, when: i64) -> Arc<Self> {
         Arc::new(QuitNotify { base: OutputBase::new(OutputType::QuitOutput, OutputClass::NotificationClass, when), discussion: d.clone(), name: s.name() })
     }
 }
@@ -451,7 +451,7 @@ impl OutputObj for QuitNotify {
 
     fn output(&self, telnet: &Telnet) {
         let name = &self.name;
-        let disc = &self.discussion.name;
+        let disc = &self.discussion.name();
         let stamp = self.base.time.stamp();
         telnet.output(&format!("*** {name} has quit discussion {disc}. [{stamp}] ***\n"));
     }
@@ -460,12 +460,12 @@ impl OutputObj for QuitNotify {
 #[derive(Debug)]
 pub struct PublicNotify {
     base: OutputBase,
-    discussion: Arc<Discussion>,
+    discussion: Discussion,
     name: Arc<Name>,
 }
 
 impl PublicNotify {
-    pub fn new(d: &Arc<Discussion>, s: &Session, when: i64) -> Arc<Self> {
+    pub fn new(d: &Discussion, s: &Session, when: i64) -> Arc<Self> {
         Arc::new(PublicNotify { base: OutputBase::new(OutputType::PublicOutput, OutputClass::NotificationClass, when), discussion: d.clone(), name: s.name() })
     }
 }
@@ -477,7 +477,7 @@ impl OutputObj for PublicNotify {
 
     fn output(&self, telnet: &Telnet) {
         let name = &self.name;
-        let disc = &self.discussion.name;
+        let disc = &self.discussion.name();
         let stamp = self.base.time.stamp();
         telnet.output(&format!("*** {name} has made discussion {disc} public. [{stamp}] ***\n"));
     }
@@ -486,12 +486,12 @@ impl OutputObj for PublicNotify {
 #[derive(Debug)]
 pub struct PrivateNotify {
     base: OutputBase,
-    discussion: Arc<Discussion>,
+    discussion: Discussion,
     name: Arc<Name>,
 }
 
 impl PrivateNotify {
-    pub fn new(d: &Arc<Discussion>, s: &Session, when: i64) -> Arc<Self> {
+    pub fn new(d: &Discussion, s: &Session, when: i64) -> Arc<Self> {
         Arc::new(PrivateNotify {
             base: OutputBase::new(OutputType::PrivateOutput, OutputClass::NotificationClass, when),
             discussion: d.clone(),
@@ -507,7 +507,7 @@ impl OutputObj for PrivateNotify {
 
     fn output(&self, telnet: &Telnet) {
         let name = &self.name;
-        let disc = &self.discussion.name;
+        let disc = &self.discussion.name();
         let stamp = self.base.time.stamp();
         telnet.output(&format!("*** {name} has made discussion {disc} private. [{stamp}] ***\n"));
     }
@@ -516,20 +516,20 @@ impl OutputObj for PrivateNotify {
 #[derive(Debug)]
 pub struct PermitNotify {
     base: OutputBase,
-    discussion: Arc<Discussion>,
+    discussion: Discussion,
     name: Arc<Name>,
     is_explicit: bool,
     public: bool, // Was discussion public at the time?
 }
 
 impl PermitNotify {
-    pub fn new(d: &Arc<Discussion>, s: &Session, flag: bool, when: i64) -> Arc<Self> {
+    pub fn new(d: &Discussion, s: &Session, flag: bool, when: i64) -> Arc<Self> {
         Arc::new(PermitNotify {
             base: OutputBase::new(OutputType::PermitOutput, OutputClass::NotificationClass, when),
             discussion: d.clone(),
             name: s.name(),
             is_explicit: flag,
-            public: d.public.load(),
+            public: d.is_public(),
         })
     }
 }
@@ -542,7 +542,7 @@ impl OutputObj for PermitNotify {
     fn output(&self, telnet: &Telnet) {
         let discussion = &self.discussion;
         let name = &self.name;
-        let disc = &discussion.name;
+        let disc = &discussion.name();
         let stamp = self.base.time.stamp();
         if self.public {
             if self.is_explicit {
@@ -561,7 +561,7 @@ impl OutputObj for PermitNotify {
 #[derive(Debug)]
 pub struct DepermitNotify {
     base: OutputBase,
-    discussion: Arc<Discussion>,
+    discussion: Discussion,
     name: Arc<Name>,
     is_explicit: bool,
     public: bool, // Was discussion public at the time?
@@ -570,13 +570,13 @@ pub struct DepermitNotify {
 }
 
 impl DepermitNotify {
-    pub fn new(d: &Arc<Discussion>, s: &Session, flag: bool, who: Option<&Session>, when: i64) -> Arc<Self> {
+    pub fn new(d: &Discussion, s: &Session, flag: bool, who: Option<&Session>, when: i64) -> Arc<Self> {
         Arc::new(DepermitNotify {
             base: OutputBase::new(OutputType::DepermitOutput, OutputClass::NotificationClass, when),
             discussion: d.clone(),
             name: s.name(),
             is_explicit: flag,
-            public: d.public.load(),
+            public: d.is_public(),
             removed: who.map(|who| who.name()),
             removed_session: who.cloned(),
         })
@@ -591,7 +591,7 @@ impl OutputObj for DepermitNotify {
     fn output(&self, telnet: &Telnet) {
         let discussion = &self.discussion;
         let name = &self.name;
-        let disc = &discussion.name;
+        let disc = &discussion.name();
         let stamp = self.base.time.stamp();
         if self.public {
             if let Some(removed) = &self.removed {
@@ -620,14 +620,14 @@ impl OutputObj for DepermitNotify {
 #[derive(Debug)]
 pub struct AppointNotify {
     base: OutputBase,
-    discussion: Arc<Discussion>,
+    discussion: Discussion,
     appointer: Arc<Name>,
     appointee: Arc<Name>,
     appointee_session: Session, // Session appointed.
 }
 
 impl AppointNotify {
-    pub fn new(d: &Arc<Discussion>, s1: &Session, s2: &Session, when: i64) -> Arc<Self> {
+    pub fn new(d: &Discussion, s1: &Session, s2: &Session, when: i64) -> Arc<Self> {
         Arc::new(AppointNotify {
             base: OutputBase::new(OutputType::AppointOutput, OutputClass::NotificationClass, when),
             discussion: d.clone(),
@@ -646,7 +646,7 @@ impl OutputObj for AppointNotify {
     fn output(&self, telnet: &Telnet) {
         let appointer = &self.appointer;
         let appointee = self.appointee.you(telnet.session().as_ref() == Some(&self.appointee_session));
-        let disc = &self.discussion.name;
+        let disc = &self.discussion.name();
         let stamp = self.base.time.stamp();
         telnet.output(&format!("*** {appointer} has appointed {appointee} as a moderator of discussion {disc}. [{stamp}] ***\n"));
     }
@@ -655,14 +655,14 @@ impl OutputObj for AppointNotify {
 #[derive(Debug)]
 pub struct UnappointNotify {
     base: OutputBase,
-    discussion: Arc<Discussion>,
+    discussion: Discussion,
     unappointer: Arc<Name>,
     unappointee: Arc<Name>,
     unappointee_session: Session, // Session unappointed.
 }
 
 impl UnappointNotify {
-    pub fn new(d: &Arc<Discussion>, s1: &Session, s2: &Session, when: i64) -> Arc<Self> {
+    pub fn new(d: &Discussion, s1: &Session, s2: &Session, when: i64) -> Arc<Self> {
         Arc::new(UnappointNotify {
             base: OutputBase::new(OutputType::UnappointOutput, OutputClass::NotificationClass, when),
             discussion: d.clone(),
@@ -681,7 +681,7 @@ impl OutputObj for UnappointNotify {
     fn output(&self, telnet: &Telnet) {
         let unappointer = &self.unappointer;
         let unappointee = self.unappointee.you(telnet.session().as_ref() == Some(&self.unappointee_session));
-        let disc = &self.discussion.name;
+        let disc = &self.discussion.name();
         let stamp = self.base.time.stamp();
         telnet.output(&format!("*** {unappointer} has unappointed {unappointee} as a moderator of discussion {disc}. [{stamp}] ***\n"));
     }

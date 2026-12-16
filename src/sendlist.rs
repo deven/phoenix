@@ -14,7 +14,6 @@ use crate::set::Set;
 use crate::string::isspace;
 use crate::text::Text;
 use std::fmt::Write;
-use std::sync::Arc;
 
 // Convert a typed sendlist to internal form, handling backslashes, quotes,
 // underscores and commas.
@@ -49,7 +48,7 @@ pub struct Sendlist {
     pub errors: String,
     pub typed: String,
     pub sessions: Vec<Session>,
-    pub discussions: Vec<Arc<Discussion>>,
+    pub discussions: Vec<Discussion>,
 }
 
 impl Sendlist {
@@ -132,7 +131,7 @@ impl Sendlist {
                                 _ => self.errors += ", ",
                             }
 
-                            self.errors += &discussion.name;
+                            self.errors += &discussion.name();
                         }
 
                         self.errors += ".\n";
@@ -182,11 +181,11 @@ impl Sendlist {
         }
 
         for discussion in &self.discussions {
-            let name = &discussion.name;
-            if discussion.destroyed.load() {
+            let name = discussion.name();
+            if discussion.destroyed() {
                 departed.push_str(&format!("Discussion {name} no longer exists.\n"));
                 changed = true;
-            } else if !discussion.members.lock().contains(sender) {
+            } else if !discussion.is_member(sender) {
                 departed.push_str(&format!("You are not a member of discussion {name}.\n"));
                 changed = true;
             } else {

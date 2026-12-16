@@ -343,7 +343,7 @@ impl Telnet {
                     flag = true;
                 } else {
                     for discussion in &to.discussions {
-                        if discussion.members.lock().contains(&session) && !discussion.public.load() {
+                        if discussion.is_member(&session) && !discussion.is_public() {
                             flag = true;
                             break;
                         }
@@ -416,7 +416,7 @@ impl Telnet {
                             } else {
                                 self.output(", ");
                             }
-                            self.output(&discussion.name);
+                            self.output(&discussion.name());
                         }
                     }
                 }

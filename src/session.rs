@@ -51,12 +51,12 @@ pub enum LoginState {
 
 // Session and/or discussion found to match a sendlist string, each with the
 // set of sessions or discussions which matched it.
-pub type Sendable = (Option<Session>, Vec<Session>, Option<Arc<Discussion>>, Vec<Arc<Discussion>>);
+pub type Sendable = (Option<Session>, Vec<Session>, Option<Discussion>, Vec<Discussion>);
 
 pub static SESSION_COUNTER: AtomicCell<usize> = AtomicCell::new(1); // Next session ID.
 static INITS: Mutex<Vec<Session>> = Mutex::new(Vec::new()); // List of sessions initializing.
 static SESSIONS: Mutex<Vec<Session>> = Mutex::new(Vec::new()); // List of signed-on sessions.
-static DISCUSSIONS: Mutex<Vec<Arc<Discussion>>> = Mutex::new(Vec::new()); // List of active discussions.
+static DISCUSSIONS: Mutex<Vec<Discussion>> = Mutex::new(Vec::new()); // List of active discussions.
 
 // default session-level system variables
 pub static DEFAULTS: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
@@ -182,7 +182,7 @@ impl Session {
     }
 
     // Get a copy of the list of active discussions.
-    pub fn discussions() -> Vec<Arc<Discussion>> {
+    pub fn discussions() -> Vec<Discussion> {
         DISCUSSIONS.lock().clone()
     }
 
@@ -464,7 +464,7 @@ impl Session {
 
         // Quit all discussions. (silently)
         for d in Self::discussions() {
-            if d.members.lock().contains(self) {
+            if d.is_member(self) {
                 d.quit(self);
             }
         }
@@ -601,14 +601,14 @@ impl Session {
     }
 
     // Remove a discussion from the user's list of discussions.
-    pub fn remove_discussion(discussion: &Arc<Discussion>) {
+    pub fn remove_discussion(discussion: &Discussion) {
         DISCUSSIONS.lock().retain(|d| d != discussion);
     }
 
     // Make sure discussion A exists.
     pub fn ensure_discussion_a() {
         let mut discussions = DISCUSSIONS.lock();
-        if !discussions.iter().any(|discussion| discussion.name == "A") {
+        if !discussions.iter().any(|discussion| discussion.name() == "A") {
             // Silently create the discussion. (no creator)
             let discussion = Discussion::new(None, "A", "General Discussion", true);
             discussions.insert(0, discussion);
@@ -710,14 +710,14 @@ impl Session {
 
         if do_discussions {
             for d in Self::discussions() {
-                if member && !d.members.lock().contains(self) {
+                if member && !d.is_member(self) {
                     continue;
                 }
-                if d.name == sendlist {
+                if d.name() == sendlist {
                     discussion = Some(d.clone());
                     discussionmatches.add(d);
                 } else if !exact {
-                    let pos = match_name(&d.name, sendlist);
+                    let pos = match_name(&d.name(), sendlist);
                     if pos != 0 {
                         if pos == 1 {
                             count += 1;
@@ -752,7 +752,7 @@ impl Session {
     }
 
     // Find discussions matching sendlist string.
-    pub fn find_discussion(&self, sendlist: &str, member: bool) -> (Option<Arc<Discussion>>, Vec<Arc<Discussion>>) {
+    pub fn find_discussion(&self, sendlist: &str, member: bool) -> (Option<Discussion>, Vec<Discussion>) {
         let (_, _, discussion, matches) = self.find_sendable(sendlist, member, false, false, true);
         (discussion, matches)
     }
@@ -768,12 +768,12 @@ impl Session {
     }
 
     // Print a set of discussions.
-    pub fn print_discussions(&self, discussions: &[Arc<Discussion>]) {
+    pub fn print_discussions(&self, discussions: &[Discussion]) {
         for (i, discussion) in discussions.iter().enumerate() {
             if i > 0 {
                 self.output(", ");
             }
-            self.output(&discussion.name);
+            self.output(&discussion.name());
         }
     }
 
@@ -802,7 +802,7 @@ impl Session {
     }
 
     // Print discussions matching sendlist string.
-    pub fn discussion_matches(&self, name: &str, matches: &[Arc<Discussion>]) {
+    pub fn discussion_matches(&self, name: &str, matches: &[Discussion]) {
         let tmp = name.replace(UnquotedUnderscore, "_");
 
         if !matches.is_empty() {
@@ -816,7 +816,7 @@ impl Session {
                     _ => self.output(", "),
                 }
 
-                self.output(&discussion.name);
+                self.output(&discussion.name());
             }
 
             self.output(".\n");
@@ -983,7 +983,7 @@ impl Session {
             }
             (_, _, Some(discussion), _) => {
                 let already = if double_check { "now" } else { "already" };
-                let found_name = &discussion.name;
+                let found_name = &discussion.name();
                 self.output(&format!("There is {already} a discussion named \"{found_name}\".  Choose another name.\n"));
                 self.switch_login_state(LoginState::AwaitingName, Some("Enter name: "));
 
@@ -2231,7 +2231,7 @@ impl Session {
 
         // Scan users for long idle times.
         for discussion in &sendlist.discussions {
-            let days = ((now - discussion.idle_since.load()) / 86400) as i32;
+            let days = ((now - discussion.idle_since()) / 86400) as i32;
             if days == 0 {
                 continue;
             }
@@ -2248,14 +2248,14 @@ impl Session {
         for discussion in &sendlist.discussions {
             self.output_char(Space);
             let (members, member) = {
-                let members = discussion.members.lock();
+                let members = discussion.0.members.lock();
                 (members.len(), members.contains(self))
             };
-            let disc = &discussion.name;
+            let disc = &discussion.name();
             let plus = if length(disc) > 15 { '+' } else { ' ' };
             let star = if member { '*' } else { Space };
             self.output(&format!("{disc:<15.15}{plus}{members:3}{star} "));
-            let idle = ((now - discussion.idle_since.load()) / 60) as i32;
+            let idle = ((now - discussion.idle_since()) / 60) as i32;
             if idle != 0 {
                 let mut hours = idle / 60;
                 let minutes = idle - hours * 60;
@@ -2274,8 +2274,8 @@ impl Session {
                 let width = extend + 8;
                 self.output(&format!("{pad:width$}"));
             }
-            if discussion.permitted(self) {
-                let title = &discussion.title;
+            if discussion.is_permitted(self) {
+                let title = &discussion.title();
                 if length(title) > 49 {
                     self.output(&format!("{title:<48.48}+\n"));
                 } else {
@@ -2524,7 +2524,7 @@ impl Session {
                 return;
             }
             (_, _, Some(discussion), _) => {
-                let found_name = &discussion.name;
+                let found_name = &discussion.name();
                 self.output(&format!("There is already a discussion named \"{found_name}\". (not created)\n"));
                 return;
             }
@@ -2533,8 +2533,8 @@ impl Session {
         let discussion = Discussion::new(Some(self), name, args, public);
         DISCUSSIONS.lock().push(discussion.clone());
         self.enqueue_others(CreateNotify::new(discussion.clone(), 0));
-        let disc = &discussion.name;
-        let title = &discussion.title;
+        let disc = &discussion.name();
+        let title = &discussion.title();
         self.output(&format!("You have created discussion {disc}, \"{title}\".\n"));
     }
 
@@ -2734,7 +2734,7 @@ impl Session {
                 }
             }
             (_, _, Some(discussion), _) => {
-                let found_name = &discussion.name;
+                let found_name = &discussion.name();
                 self.output(&format!("There is already a discussion named \"{found_name}\". (name unchanged)\n"));
                 return;
             }
@@ -3330,7 +3330,7 @@ impl Session {
             self.print_discussions(&sendlist.discussions);
 
             for discussion in &sendlist.discussions {
-                discussion.idle_since.store(now);
+                discussion.set_idle_since(now);
             }
         }
 
