@@ -9,8 +9,9 @@
 
 use crate::session::Session;
 use crate::string::length;
-use crate::text::Text;
+use crate::text::{AsText, Text, TextStr};
 use crate::user::User;
+use std::borrow::Borrow;
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::ops::Deref;
@@ -152,6 +153,51 @@ impl PartialEq for Name {
 
 impl Eq for Name {}
 
+// A Name compares with text by the name alone, as it does with another Name.
+impl PartialEq<TextStr> for Name {
+    fn eq(&self, other: &TextStr) -> bool {
+        self.name().as_text() == other
+    }
+}
+
+impl PartialEq<Name> for TextStr {
+    fn eq(&self, other: &Name) -> bool {
+        self == other.name().as_text()
+    }
+}
+
+impl PartialEq<Text> for Name {
+    fn eq(&self, other: &Text) -> bool {
+        self.name().as_text() == &**other
+    }
+}
+
+impl PartialEq<Name> for Text {
+    fn eq(&self, other: &Name) -> bool {
+        &**self == other.name().as_text()
+    }
+}
+
+impl PartialEq<str> for Name {
+    fn eq(&self, other: &str) -> bool {
+        self.name().as_text() == other.as_text()
+    }
+}
+
+impl PartialEq<&str> for Name {
+    fn eq(&self, other: &&str) -> bool {
+        self.name().as_text() == other.as_text()
+    }
+}
+
+// A set or map keyed by Name can be searched with the name alone, as text.
+// (Not with a str, which doesn't compare or hash as a Name does.)
+impl Borrow<TextStr> for Name {
+    fn borrow(&self) -> &TextStr {
+        self.name().as_text()
+    }
+}
+
 impl Hash for Name {
     fn hash<H: Hasher>(&self, state: &mut H) {
         UniCase::new(self.name()).hash(state);
@@ -198,6 +244,33 @@ mod tests {
         assert_eq!(Name::new("Alice", "one"), Name::with_name_only("ALICE"));
         assert_eq!(Name::with_name_only("\u{c9}ric"), Name::with_name_only("\u{e9}RIC"));
         assert_ne!(Name::with_name_only("Alice"), Name::with_name_only("Alice2"));
+    }
+
+    #[test]
+    fn test_compare_with_text() {
+        let name = Name::new("Alice", "away");
+
+        assert!(*name == Text::new("ALICE"));
+        assert!(Text::new("alice") == *name);
+        assert!(*name == *TextStr::new("alice"));
+        assert!(*name == "ALICE");
+        assert!(*name != "Alice [away]");
+        assert!(*name != Text::new("Bob"));
+    }
+
+    #[test]
+    fn test_lookup_by_name() {
+        use std::collections::HashSet;
+
+        let mut names = HashSet::new();
+        names.insert(Name::new("Alice", "away").as_ref().clone());
+        names.insert(Name::with_name_only("\u{c9}ric").as_ref().clone());
+
+        assert!(names.contains(TextStr::new("ALICE")));
+        assert!(names.contains("\u{e9}RIC".as_text()));
+        assert!(names.contains(&*Text::new("alice")));
+        assert!(!names.contains(TextStr::new("Alice [away]")));
+        assert!(names.contains(Name::new("ALICE", "other").as_ref()));
     }
 
     #[test]
