@@ -11,7 +11,8 @@ use std::borrow::Borrow;
 use std::cmp::Ordering;
 use std::fmt;
 use std::hash::{Hash, Hasher};
-use std::ops::{Add, Deref};
+use std::ops::{Add, Deref, Index};
+use std::slice::SliceIndex;
 use std::sync::{Arc, LazyLock};
 use unicase::UniCase;
 
@@ -33,7 +34,7 @@ use unicase::UniCase;
 /// assert_eq!(name1.as_str(), "Alice");
 /// assert_eq!(name2.as_str(), "ALICE");
 /// ```
-#[derive(Debug, Clone, Eq, Ord, PartialOrd)]
+#[derive(Clone, Eq, Ord, PartialOrd)]
 #[repr(transparent)]
 pub struct Text(UniCase<Arc<str>>);
 
@@ -55,61 +56,12 @@ impl Text {
         self.0.as_ref()
     }
 
-    /// Returns the length of the string in bytes.
-    pub fn len(&self) -> usize {
-        self.as_str().len()
-    }
-
-    /// Returns true if the string is empty.
-    pub fn is_empty(&self) -> bool {
-        self.as_str().is_empty()
-    }
-
-    /// Creates a lowercase version as a new `String`.
-    pub fn to_lowercase(&self) -> String {
-        self.as_str().to_lowercase()
-    }
-
-    /// Creates an uppercase version as a new `String`.
-    pub fn to_uppercase(&self) -> String {
-        self.as_str().to_uppercase()
-    }
-
     /// Concatenates two `Text` values into a new `Text`.
     pub fn concat(left: &Text, right: &Text) -> Self {
         let mut s = String::with_capacity(left.len() + right.len());
         s.push_str(left.as_str());
         s.push_str(right.as_str());
         Text::new(s)
-    }
-
-    /// Checks if this text starts with the given pattern (case-insensitive).
-    pub fn starts_with(&self, pat: &str) -> bool {
-        let s = self.as_str();
-
-        pat.is_empty() || s.len() >= pat.len() && s.is_char_boundary(pat.len()) && UniCase::new(&s[..pat.len()]) == UniCase::new(pat)
-    }
-
-    /// Checks if this text ends with the given pattern (case-insensitive).
-    pub fn ends_with(&self, pat: &str) -> bool {
-        let s = self.as_str();
-
-        pat.is_empty() || s.len() >= pat.len() && s.is_char_boundary(s.len() - pat.len()) && UniCase::new(&s[s.len() - pat.len()..]) == UniCase::new(pat)
-    }
-
-    /// Checks if this text contains the given pattern (case-insensitive).
-    pub fn contains(&self, pat: &str) -> bool {
-        pat.is_empty() || self.to_lowercase().contains(&pat.to_lowercase())
-    }
-
-    /// Remove a prefix, if this text starts with it (case-insensitive).
-    pub fn trim_prefix(&self, prefix: &str) -> Self {
-        if self.starts_with(prefix) { Text::new(&self.as_str()[prefix.len()..]) } else { self.clone() }
-    }
-
-    /// Remove a suffix, if this text ends with it (case-insensitive).
-    pub fn trim_suffix(&self, suffix: &str) -> Self {
-        if self.ends_with(suffix) { Text::new(&self.as_str()[..self.len() - suffix.len()]) } else { self.clone() }
     }
 
     /// Returns a clone of the underlying `Arc<str>`.
@@ -121,14 +73,6 @@ impl Text {
     pub fn into_arc(self) -> Arc<str> {
         self.0.into_inner()
     }
-
-    /// Case-sensitive equality check.
-    ///
-    /// Use this when you need exact matching instead of the default
-    /// case-insensitive comparison.
-    pub fn eq_exact(&self, other: &str) -> bool {
-        self.as_str() == other
-    }
 }
 
 // Default implementation
@@ -138,12 +82,22 @@ impl Default for Text {
     }
 }
 
-// Deref to str for convenience
+// Text derefs to TextStr, which derefs to str, as String derefs to str and
+// PathBuf to Path.  The methods which ignore case are those of TextStr, so
+// they work on borrowed text too; the rest are those of str.
 impl Deref for Text {
-    type Target = str;
+    type Target = TextStr;
 
     fn deref(&self) -> &Self::Target {
-        self.as_str()
+        TextStr::new(self.as_str())
+    }
+}
+
+// Debug implementation
+impl fmt::Debug for Text {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Format as a str, in quotes.
+        self.as_str().fmt(f)
     }
 }
 
@@ -151,7 +105,7 @@ impl Deref for Text {
 impl fmt::Display for Text {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         // Format as a str, so that width and precision are honored.
-        (**self).fmt(f)
+        self.as_str().fmt(f)
     }
 }
 
@@ -351,6 +305,43 @@ impl TextStr {
     fn unicase(&self) -> UniCase<&str> {
         UniCase::new(&self.0)
     }
+
+    /// Checks if this text starts with the given pattern (case-insensitive).
+    pub fn starts_with(&self, pat: &str) -> bool {
+        let s = self.as_str();
+
+        pat.is_empty() || s.len() >= pat.len() && s.is_char_boundary(pat.len()) && UniCase::new(&s[..pat.len()]) == UniCase::new(pat)
+    }
+
+    /// Checks if this text ends with the given pattern (case-insensitive).
+    pub fn ends_with(&self, pat: &str) -> bool {
+        let s = self.as_str();
+
+        pat.is_empty() || s.len() >= pat.len() && s.is_char_boundary(s.len() - pat.len()) && UniCase::new(&s[s.len() - pat.len()..]) == UniCase::new(pat)
+    }
+
+    /// Checks if this text contains the given pattern (case-insensitive).
+    pub fn contains(&self, pat: &str) -> bool {
+        pat.is_empty() || self.to_lowercase().contains(&pat.to_lowercase())
+    }
+
+    /// Remove a prefix, if this text starts with it (case-insensitive).
+    pub fn trim_prefix(&self, prefix: &str) -> &TextStr {
+        if self.starts_with(prefix) { &self[prefix.len()..] } else { self }
+    }
+
+    /// Remove a suffix, if this text ends with it (case-insensitive).
+    pub fn trim_suffix(&self, suffix: &str) -> &TextStr {
+        if self.ends_with(suffix) { &self[..self.len() - suffix.len()] } else { self }
+    }
+
+    /// Case-sensitive equality check.
+    ///
+    /// Use this when you need exact matching instead of the default
+    /// case-insensitive comparison.
+    pub fn eq_exact(&self, other: &str) -> bool {
+        self.as_str() == other
+    }
 }
 
 impl Deref for TextStr {
@@ -370,6 +361,15 @@ impl fmt::Debug for TextStr {
 impl fmt::Display for TextStr {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.0.fmt(f)
+    }
+}
+
+// A slice of a TextStr is a TextStr.
+impl<I: SliceIndex<str, Output = str>> Index<I> for TextStr {
+    type Output = TextStr;
+
+    fn index(&self, index: I) -> &TextStr {
+        TextStr::new(&self.0[index])
     }
 }
 
@@ -429,6 +429,55 @@ impl Ord for TextStr {
 impl Hash for TextStr {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.unicase().hash(state);
+    }
+}
+
+// TextStr == str
+impl PartialEq<str> for TextStr {
+    fn eq(&self, other: &str) -> bool {
+        self.unicase() == UniCase::new(other)
+    }
+}
+
+// str == TextStr
+impl PartialEq<TextStr> for str {
+    fn eq(&self, other: &TextStr) -> bool {
+        UniCase::new(self) == other.unicase()
+    }
+}
+
+// TextStr == &str
+impl PartialEq<&str> for TextStr {
+    fn eq(&self, other: &&str) -> bool {
+        self.unicase() == UniCase::new(*other)
+    }
+}
+
+// TextStr == Text
+impl PartialEq<Text> for TextStr {
+    fn eq(&self, other: &Text) -> bool {
+        self.unicase() == other.0
+    }
+}
+
+// Text == TextStr
+impl PartialEq<TextStr> for Text {
+    fn eq(&self, other: &TextStr) -> bool {
+        self.0 == other.unicase()
+    }
+}
+
+// Text == str
+impl PartialEq<str> for Text {
+    fn eq(&self, other: &str) -> bool {
+        self.0 == UniCase::new(other)
+    }
+}
+
+// str == Text
+impl PartialEq<Text> for str {
+    fn eq(&self, other: &Text) -> bool {
+        UniCase::new(self) == other.0
     }
 }
 
@@ -577,6 +626,55 @@ mod tests {
     }
 
     #[test]
+    fn test_deref_chain() {
+        let text = Text::new("Hello World");
+
+        // Methods of TextStr ignore case; methods of str do not.
+        assert!(text.starts_with("HELLO"));
+        assert!(text.as_str().starts_with("Hello"));
+        assert!(!text.as_str().starts_with("HELLO"));
+
+        // Methods of str which TextStr doesn't define are reached through it.
+        assert_eq!(text.len(), 11);
+        assert_eq!(text.to_uppercase(), "HELLO WORLD");
+        assert_eq!(text.chars().count(), 11);
+
+        // A &Text is accepted where a &TextStr or a &str is wanted.
+        fn takes_textstr(s: &TextStr) -> usize {
+            s.len()
+        }
+        fn takes_str(s: &str) -> usize {
+            s.len()
+        }
+        assert_eq!(takes_textstr(&text), 11);
+        assert_eq!(takes_str(&text), 11);
+
+        // A slice of a Text is a TextStr.
+        assert!(text[..5] == *"HELLO");
+        assert!(&text[6..] == "world");
+    }
+
+    #[test]
+    fn test_reference_equality() {
+        let text = Text::new("Hello");
+        let other = String::from("HELLO");
+
+        assert!(&text == "hello");
+        assert!(text == *"hello");
+        let (left, right): (&Text, &str) = (&text, &other);
+        assert!(left == right);
+        assert!(*"hello" == text);
+        assert!(*text == *"HELLO");
+        assert!(*text == text);
+    }
+
+    #[test]
+    fn test_debug_format() {
+        assert_eq!(format!("{:?}", Text::new("Hello \"World\"")), r#""Hello \"World\"""#);
+        assert_eq!(format!("{:?}", TextStr::new("Hello")), r#""Hello""#);
+    }
+
+    #[test]
     fn test_textstr_conversions() {
         let text = Text::new("Hello");
         let borrowed: &TextStr = text.as_ref();
@@ -610,6 +708,10 @@ mod tests {
         assert!(text.trim_suffix("Hello").eq_exact("Hello World"));
         assert!(text.trim_prefix("").eq_exact("Hello World"));
         assert!(text.trim_prefix("Hello World").is_empty());
+
+        // The result is a slice of the text, which still ignores case.
+        assert!(text.trim_prefix("hello ") == "WORLD");
+        assert!(TextStr::new("Hello World").trim_suffix(" WORLD") == "hello");
     }
 
     #[test]
