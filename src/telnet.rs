@@ -171,9 +171,6 @@ impl TelnetSubnegotiationState {
     }
 }
 
-// Callback function pointer type.
-pub type CallbackFuncPtr = fn(&Telnet);
-
 static COUNT: AtomicCell<i32> = AtomicCell::new(0); // Count of telnet connections. (global)
 
 // I/O events selected for a connection.  (This replaces the fd_set bits used
@@ -244,49 +241,53 @@ impl Eq for Telnet {}
 // Data about a particular telnet connection.
 #[derive(Debug)]
 pub struct TelnetInner {
-    pub server: Server,                                     // server this connection belongs to
-    pub fd: AtomicI32,                                      // file descriptor
-    pub select: Select,                                     // I/O events selected
-    pub stream: Mutex<Option<Arc<TcpStream>>>,              // TCP connection
-    pub width: AtomicI32,                                   // current screen width
-    pub height: AtomicI32,                                  // current screen height
-    pub naws_width: AtomicI32,                              // NAWS negotiated screen width
-    pub naws_height: AtomicI32,                             // NAWS negotiated screen height
-    pub session: AtomicSessionOption,                       // link to session object
-    pub login_timeout: ArcSwapOption<AbortHandle>,          // login timeout task
-    pub data: Mutex<Vec<char>>,                             // input data (allocated block)
-    pub free: AtomicUsize,                                  // start of free area of allocated block
-    pub point: AtomicUsize,                                 // current point location
-    pub mark: AtomicUsizeOption,                            // current mark location
-    pub prompt: AtomicText,                                 // current prompt
-    pub history: Mutex<VecDeque<String>>,                   // history lines
-    pub history_position: AtomicUsizeOption,                // history position
-    pub kill_ring: Mutex<VecDeque<String>>,                 // kill-ring
-    pub reply_to: AtomicNameOption,                         // sender of last private message
-    pub output_buffer: Mutex<OutputBuffer>,                 // pending data output
-    pub command_buffer: Mutex<OutputBuffer>,                // pending command output
-    pub outstanding: AtomicI32,                             // outstanding acknowledgement count
-    pub state: AtomicU8,                                    // input state (0/\r/IAC/WILL/WONT/DO/DONT/SB)
-    pub resume_state: AtomicU8,                             // input state to resume after telnet command
-    pub undrawn: AtomicBool,                                // input line undrawn for output?
-    pub closing: AtomicBool,                                // connection closing?
-    pub close_timeout: ArcSwapOption<AbortHandle>,          // close timeout task
-    pub close_on_eof: AtomicBool,                           // close connection on EOF?
-    pub acknowledge: AtomicBool,                            // use telnet TIMING-MARK option?
-    pub do_echo: AtomicBool,                                // should server be echoing?
-    pub echo: AtomicU8,                                     // ECHO option (local)
-    pub lsga: AtomicU8,                                     // SUPPRESS-GO-AHEAD option (local)
-    pub rsga: AtomicU8,                                     // SUPPRESS-GO-AHEAD option (remote)
-    pub lbin: AtomicU8,                                     // TRANSMIT-BINARY option (local)
-    pub rbin: AtomicU8,                                     // TRANSMIT-BINARY option (remote)
-    pub naws: AtomicU8,                                     // NAWS option (remote)
-    pub echo_callback: AtomicCell<Option<CallbackFuncPtr>>, // ECHO callback (local)
-    pub lsga_callback: AtomicCell<Option<CallbackFuncPtr>>, // SUPPRESS-GO-AHEAD callback (local)
-    pub rsga_callback: AtomicCell<Option<CallbackFuncPtr>>, // SUPPRESS-GO-AHEAD callback (remote)
-    pub lbin_callback: AtomicCell<Option<CallbackFuncPtr>>, // TRANSMIT-BINARY callback (local)
-    pub rbin_callback: AtomicCell<Option<CallbackFuncPtr>>, // TRANSMIT-BINARY callback (remote)
-    pub naws_callback: AtomicCell<Option<CallbackFuncPtr>>, // NAWS callback (remote)
-    pub sb_state: AtomicU8,                                 // subnegotiation state
+    pub server: Server,                            // server this connection belongs to
+    pub fd: AtomicI32,                             // file descriptor
+    pub select: Select,                            // I/O events selected
+    pub stream: Mutex<Option<Arc<TcpStream>>>,     // TCP connection
+    pub width: AtomicI32,                          // current screen width
+    pub height: AtomicI32,                         // current screen height
+    pub naws_width: AtomicI32,                     // NAWS negotiated screen width
+    pub naws_height: AtomicI32,                    // NAWS negotiated screen height
+    pub session: AtomicSessionOption,              // link to session object
+    pub login_timeout: ArcSwapOption<AbortHandle>, // login timeout task
+    pub data: Mutex<Vec<char>>,                    // input data (allocated block)
+    pub free: AtomicUsize,                         // start of free area of allocated block
+    pub point: AtomicUsize,                        // current point location
+    pub mark: AtomicUsizeOption,                   // current mark location
+    pub prompt: AtomicText,                        // current prompt
+    pub history: Mutex<VecDeque<String>>,          // history lines
+    pub history_position: AtomicUsizeOption,       // history position
+    pub kill_ring: Mutex<VecDeque<String>>,        // kill-ring
+    pub reply_to: AtomicNameOption,                // sender of last private message
+    pub output_buffer: Mutex<OutputBuffer>,        // pending data output
+    pub command_buffer: Mutex<OutputBuffer>,       // pending command output
+    pub outstanding: AtomicI32,                    // outstanding acknowledgement count
+    pub state: AtomicU8,                           // input state (0/\r/IAC/WILL/WONT/DO/DONT/SB)
+    pub resume_state: AtomicU8,                    // input state to resume after telnet command
+    pub undrawn: AtomicBool,                       // input line undrawn for output?
+    pub closing: AtomicBool,                       // connection closing?
+    pub close_timeout: ArcSwapOption<AbortHandle>, // close timeout task
+    pub close_on_eof: AtomicBool,                  // close connection on EOF?
+    pub acknowledge: AtomicBool,                   // use telnet TIMING-MARK option?
+    pub do_echo: AtomicBool,                       // should server be echoing?
+    pub echo: AtomicU8,                            // ECHO option (local)
+    pub lsga: AtomicU8,                            // SUPPRESS-GO-AHEAD option (local)
+    pub rsga: AtomicU8,                            // SUPPRESS-GO-AHEAD option (remote)
+    pub lbin: AtomicU8,                            // TRANSMIT-BINARY option (local)
+    pub rbin: AtomicU8,                            // TRANSMIT-BINARY option (remote)
+    pub naws: AtomicU8,                            // NAWS option (remote)
+    // One-shot option callbacks: call check_options() when the reply to the
+    // option's initial negotiation arrives, then disarm.  (The C++ called the
+    // function pointer and then set it to NULL.)
+    pub echo_callback: AtomicBool, // ECHO callback (local)
+    pub lsga_callback: AtomicBool, // SUPPRESS-GO-AHEAD callback (local)
+    pub rsga_callback: AtomicBool, // SUPPRESS-GO-AHEAD callback (remote)
+    pub lbin_callback: AtomicBool, // TRANSMIT-BINARY callback (local)
+    pub rbin_callback: AtomicBool, // TRANSMIT-BINARY callback (remote)
+    pub naws_callback: AtomicBool, // NAWS callback (remote)
+    pub welcome_sent: AtomicBool,  // welcome banner sent?
+    pub sb_state: AtomicU8,        // subnegotiation state
 }
 
 impl Telnet {
@@ -551,26 +552,51 @@ impl Telnet {
         self.output_char(NEWLINE);
     }
 
-    // Send welcome banner and login prompt.
+    // Send welcome banner.
     pub fn welcome(&self) {
-        // Make sure we're done with required initial option negotiations.
-        // Intentionally use == with bitfield mask to test both bits at once.
-        if self.lbin() == TELNET_WILL_WONT {
-            return;
+        if !self.welcome_sent() {
+            self.output(&format!("\nWelcome to Phoenix! ({VERSION})\n\n"));
+            self.set_welcome_sent(true);
         }
-        if self.rbin() == TELNET_DO_DONT {
-            return;
-        }
-        if self.echo_option() == TELNET_WILL_WONT {
-            return;
+    }
+
+    // Check the initial option negotiations and send the login prompt.  (This
+    // is the C++ Welcome() function; with "force", the options are first set
+    // as they are assumed to be for a raw TCP connection.)
+    pub fn check_options(&self, force: bool) {
+        if force {
+            // Assume this is a raw TCP connection.
+            self.0.lsga.store(TELNET_ENABLED, Ordering::Relaxed);
+            self.0.rsga.store(TELNET_ENABLED, Ordering::Relaxed);
+            self.0.lbin.store(TELNET_ENABLED, Ordering::Relaxed);
+            self.0.rbin.store(TELNET_ENABLED, Ordering::Relaxed);
+            self.0.echo.store(0, Ordering::Relaxed);
+            self.0.naws.store(0, Ordering::Relaxed);
+            self.output(concat!(
+                "You don't appear to be running a telnet client.  Assuming raw ",
+                "TCP connection.\n(Use C-x C-e to toggle remote echo if you ",
+                "need it.)\n\n"
+            ));
+        } else {
+            // Make sure we're done with required initial option negotiations.
+            // Intentionally use == with bitfield mask to test both bits at once.
+            if self.lbin() == TELNET_WILL_WONT {
+                return;
+            }
+            if self.rbin() == TELNET_DO_DONT {
+                return;
+            }
+            if self.echo_option() == TELNET_WILL_WONT {
+                return;
+            }
         }
 
         // Only welcome once, even if other option negotiations finish later.
-        self.0.lsga_callback.store(None);
-        self.0.rsga_callback.store(None);
-        self.0.lbin_callback.store(None);
-        self.0.rbin_callback.store(None);
-        self.0.echo_callback.store(None);
+        self.0.lsga_callback.store(false, Ordering::Relaxed);
+        self.0.rsga_callback.store(false, Ordering::Relaxed);
+        self.0.lbin_callback.store(false, Ordering::Relaxed);
+        self.0.rbin_callback.store(false, Ordering::Relaxed);
+        self.0.echo_callback.store(false, Ordering::Relaxed);
 
         // Announce guest account.
         #[cfg(feature = "guest-access")]
@@ -609,7 +635,7 @@ impl Telnet {
 
         // Initialize user input processing function, send login prompt.
         if let Some(session) = self.session() {
-            session.init_login_sequence();
+            session.init_input_function();
         }
     }
 
@@ -683,66 +709,6 @@ impl Telnet {
     pub fn dont_naws(&self) {
         self.command(&[TELNET_IAC, TELNET_DONT, TELNET_NAWS]);
         self.0.naws.store(self.naws() & !TELNET_DO_DONT, Ordering::Relaxed);
-    }
-
-    // Set telnet ECHO option. (local)
-    pub fn set_echo_option(&self, callback: Option<CallbackFuncPtr>, state: bool) {
-        if state {
-            self.will_echo(); // mark WILL sent
-        } else {
-            self.wont_echo(); // mark WON'T sent
-        }
-        self.0.echo_callback.store(callback); // save callback function
-    }
-
-    // Set telnet SUPPRESS-GO-AHEAD option. (local)
-    pub fn set_lsga(&self, callback: Option<CallbackFuncPtr>, state: bool) {
-        if state {
-            self.will_lsga(); // mark WILL sent
-        } else {
-            self.wont_lsga(); // mark WON'T sent
-        }
-        self.0.lsga_callback.store(callback); // save callback function
-    }
-
-    // Set telnet SUPPRESS-GO-AHEAD option. (remote)
-    pub fn set_rsga(&self, callback: Option<CallbackFuncPtr>, state: bool) {
-        if state {
-            self.do_rsga(); // mark DO sent
-        } else {
-            self.dont_rsga(); // mark DON'T sent
-        }
-        self.0.rsga_callback.store(callback); // save callback function
-    }
-
-    // Set telnet TRANSMIT-BINARY option. (local)
-    pub fn set_lbin(&self, callback: Option<CallbackFuncPtr>, state: bool) {
-        if state {
-            self.will_lbin(); // mark WILL sent
-        } else {
-            self.wont_lbin(); // mark WON'T sent
-        }
-        self.0.lbin_callback.store(callback); // save callback function
-    }
-
-    // Set telnet TRANSMIT-BINARY option. (remote)
-    pub fn set_rbin(&self, callback: Option<CallbackFuncPtr>, state: bool) {
-        if state {
-            self.do_rbin(); // mark DO sent
-        } else {
-            self.dont_rbin(); // mark DON'T sent
-        }
-        self.0.rbin_callback.store(callback); // save callback function
-    }
-
-    // Set telnet NAWS option. (remote)
-    pub fn set_naws(&self, callback: Option<CallbackFuncPtr>, state: bool) {
-        if state {
-            self.do_naws(); // mark DO sent
-        } else {
-            self.dont_naws(); // mark DON'T sent
-        }
-        self.0.naws_callback.store(callback); // save callback function
     }
 
     // Get the server this connection belongs to.
@@ -933,6 +899,14 @@ impl Telnet {
         self.0.do_echo.store(value, Ordering::Relaxed);
     }
 
+    pub fn welcome_sent(&self) -> bool {
+        self.0.welcome_sent.load(Ordering::Relaxed)
+    }
+
+    pub fn set_welcome_sent(&self, value: bool) {
+        self.0.welcome_sent.store(value, Ordering::Relaxed);
+    }
+
     // Get the state of the ECHO option. (local)
     pub fn echo_option(&self) -> u8 {
         self.0.echo.load(Ordering::Relaxed)
@@ -1010,12 +984,13 @@ impl Telnet {
             lbin: AtomicU8::new(0),                                         // TRANSMIT-BINARY option off (local)
             rbin: AtomicU8::new(0),                                         // TRANSMIT-BINARY option off (remote)
             naws: AtomicU8::new(0),                                         // NAWS option off (remote)
-            echo_callback: AtomicCell::new(None),                           // no ECHO callback (local)
-            lsga_callback: AtomicCell::new(None),                           // no SUPPRESS-GO-AHEAD callback (local)
-            rsga_callback: AtomicCell::new(None),                           // no SUPPRESS-GO-AHEAD callback (remote)
-            lbin_callback: AtomicCell::new(None),                           // no TRANSMIT-BINARY callback (local)
-            rbin_callback: AtomicCell::new(None),                           // no TRANSMIT-BINARY callback (remote)
-            naws_callback: AtomicCell::new(None),                           // no NAWS callback (remote)
+            echo_callback: AtomicBool::new(false),                          // no ECHO callback (local)
+            lsga_callback: AtomicBool::new(false),                          // no SUPPRESS-GO-AHEAD callback (local)
+            rsga_callback: AtomicBool::new(false),                          // no SUPPRESS-GO-AHEAD callback (remote)
+            lbin_callback: AtomicBool::new(false),                          // no TRANSMIT-BINARY callback (local)
+            rbin_callback: AtomicBool::new(false),                          // no TRANSMIT-BINARY callback (remote)
+            naws_callback: AtomicBool::new(false),                          // no NAWS callback (remote)
+            welcome_sent: AtomicBool::new(false),                           // welcome banner not sent yet
             sb_state: AtomicU8::new(TelnetSubnegotiationState::Idle as u8), // telnet subnegotiation state = idle
         }));
 
@@ -1042,16 +1017,24 @@ impl Telnet {
         self.command(&[TELNET_IAC, TELNET_DO, TELNET_TIMING_MARK]);
         self.set_outstanding(2); // Two outstanding acknowledgements.
 
-        // Start initial options negotiations.
-        self.set_lsga(Some(Telnet::welcome), true);
-        self.set_rsga(Some(Telnet::welcome), true);
-        self.set_lbin(Some(Telnet::welcome), true);
-        self.set_rbin(Some(Telnet::welcome), true);
-        self.set_echo_option(Some(Telnet::welcome), true);
-        self.set_naws(None, true);
+        // Start initial options negotiations, arming each option's one-shot
+        // callback.  NAWS is requested but gets no callback, as in the C++:
+        // its reply often arrives after the required options are settled,
+        // and must not repeat the check.
+        self.0.lsga_callback.store(true, Ordering::Relaxed);
+        self.will_lsga(); // Send IAC WILL SUPPRESS-GO-AHEAD option sequence. (local)
+        self.0.rsga_callback.store(true, Ordering::Relaxed);
+        self.do_rsga(); // Send IAC DO SUPPRESS-GO-AHEAD option sequence. (remote)
+        self.0.lbin_callback.store(true, Ordering::Relaxed);
+        self.will_lbin(); // Send IAC WILL TRANSMIT-BINARY option sequence. (local)
+        self.0.rbin_callback.store(true, Ordering::Relaxed);
+        self.do_rbin(); // Send IAC DO TRANSMIT-BINARY option sequence. (remote)
+        self.0.echo_callback.store(true, Ordering::Relaxed);
+        self.will_echo(); // Send IAC WILL ECHO option sequence.
+        self.do_naws(); // Send IAC DO NAWS option sequence.
 
         // Send welcome banner.
-        self.output(&format!("\nWelcome to Phoenix! ({VERSION})\n\n"));
+        self.welcome();
     }
 
     // Count of telnet connections.
@@ -1560,32 +1543,22 @@ impl Telnet {
         let free = self.free();
         self.data()[free] = NULL; // Make input line null-terminated.
 
-        // Check if initial option negotiations are pending.
-        if is_welcome(&self.0.echo_callback)
-            && is_welcome(&self.0.lsga_callback)
-            && is_welcome(&self.0.rsga_callback)
-            && is_welcome(&self.0.lbin_callback)
-            && is_welcome(&self.0.rbin_callback)
+        // Check if initial option negotiations are pending: if no reply to
+        // any of them has arrived (every callback is still armed), assume a
+        // raw TCP connection.
+        if self.0.echo_callback.load(Ordering::Relaxed)
+            && self.0.lsga_callback.load(Ordering::Relaxed)
+            && self.0.rsga_callback.load(Ordering::Relaxed)
+            && self.0.lbin_callback.load(Ordering::Relaxed)
+            && self.0.rbin_callback.load(Ordering::Relaxed)
         {
-            // Assume this is a raw TCP connection.
-            self.0.lsga.store(TELNET_ENABLED, Ordering::Relaxed);
-            self.0.rsga.store(TELNET_ENABLED, Ordering::Relaxed);
-            self.0.lbin.store(TELNET_ENABLED, Ordering::Relaxed);
-            self.0.rbin.store(TELNET_ENABLED, Ordering::Relaxed);
-            self.0.echo.store(0, Ordering::Relaxed);
-            self.0.naws.store(0, Ordering::Relaxed);
-            self.0.echo_callback.store(None);
-            self.0.lsga_callback.store(None);
-            self.0.rsga_callback.store(None);
-            self.0.lbin_callback.store(None);
-            self.0.rbin_callback.store(None);
-            self.0.naws_callback.store(None);
-            self.output(concat!(
-                "You don't appear to be running a telnet client.  Assuming raw ",
-                "TCP connection.\n(Use C-x C-e to toggle remote echo if you ",
-                "need it.)\n\n"
-            ));
-            self.welcome();
+            self.0.echo_callback.store(false, Ordering::Relaxed);
+            self.0.lsga_callback.store(false, Ordering::Relaxed);
+            self.0.rsga_callback.store(false, Ordering::Relaxed);
+            self.0.lbin_callback.store(false, Ordering::Relaxed);
+            self.0.rbin_callback.store(false, Ordering::Relaxed);
+            self.0.naws_callback.store(false, Ordering::Relaxed);
+            self.check_options(true);
             if free == 0 {
                 return; // Don't queue line if blank.
             }
@@ -2036,9 +2009,9 @@ impl Telnet {
                                     self.command(&[TELNET_IAC, TELNET_DONT, TELNET_TRANSMIT_BINARY]);
                                 }
                             }
-                            if let Some(callback) = self.0.rbin_callback.load() {
-                                callback(self);
-                                self.0.rbin_callback.store(None);
+                            // Invoke this option's one-shot callback, if still armed.
+                            if self.0.rbin_callback.swap(false, Ordering::Relaxed) {
+                                self.check_options(false);
                             }
                         }
                         TELNET_SUPPRESS_GO_AHEAD => {
@@ -2062,9 +2035,9 @@ impl Telnet {
                                     self.command(&[TELNET_IAC, TELNET_DONT, TELNET_SUPPRESS_GO_AHEAD]);
                                 }
                             }
-                            if let Some(callback) = self.0.rsga_callback.load() {
-                                callback(self);
-                                self.0.rsga_callback.store(None);
+                            // Invoke this option's one-shot callback, if still armed.
+                            if self.0.rsga_callback.swap(false, Ordering::Relaxed) {
+                                self.check_options(false);
                             }
                         }
                         TELNET_NAWS => {
@@ -2083,9 +2056,9 @@ impl Telnet {
                                     self.command(&[TELNET_IAC, TELNET_DONT, TELNET_NAWS]);
                                 }
                             }
-                            if let Some(callback) = self.0.naws_callback.load() {
-                                callback(self);
-                                self.0.naws_callback.store(None);
+                            // Invoke this option's one-shot callback, if still armed.
+                            if self.0.naws_callback.swap(false, Ordering::Relaxed) {
+                                self.check_options(false);
                             }
                         }
                         TELNET_TIMING_MARK => {
@@ -2132,9 +2105,9 @@ impl Telnet {
                                     self.command(&[TELNET_IAC, TELNET_WONT, TELNET_TRANSMIT_BINARY]);
                                 }
                             }
-                            if let Some(callback) = self.0.lbin_callback.load() {
-                                callback(self);
-                                self.0.lbin_callback.store(None);
+                            // Invoke this option's one-shot callback, if still armed.
+                            if self.0.lbin_callback.swap(false, Ordering::Relaxed) {
+                                self.check_options(false);
                             }
                         }
                         TELNET_ECHO => {
@@ -2153,9 +2126,9 @@ impl Telnet {
                                     self.command(&[TELNET_IAC, TELNET_WONT, TELNET_ECHO]);
                                 }
                             }
-                            if let Some(callback) = self.0.echo_callback.load() {
-                                callback(self);
-                                self.0.echo_callback.store(None);
+                            // Invoke this option's one-shot callback, if still armed.
+                            if self.0.echo_callback.swap(false, Ordering::Relaxed) {
+                                self.check_options(false);
                             }
                         }
                         TELNET_SUPPRESS_GO_AHEAD => {
@@ -2179,9 +2152,9 @@ impl Telnet {
                                     self.command(&[TELNET_IAC, TELNET_WONT, TELNET_SUPPRESS_GO_AHEAD]);
                                 }
                             }
-                            if let Some(callback) = self.0.lsga_callback.load() {
-                                callback(self);
-                                self.0.lsga_callback.store(None);
+                            // Invoke this option's one-shot callback, if still armed.
+                            if self.0.lsga_callback.swap(false, Ordering::Relaxed) {
+                                self.check_options(false);
                             }
                         }
                         _ => {
@@ -2777,14 +2750,8 @@ impl Telnet {
     }
 }
 
-// Check if an option callback is still pending for the initial option negotiations.
-fn is_welcome(callback: &AtomicCell<Option<CallbackFuncPtr>>) -> bool {
-    callback.load().is_some_and(|callback| std::ptr::fn_addr_eq(callback, Telnet::welcome as CallbackFuncPtr))
-}
-
 const fn assert_send_sync_static<T: Send + Sync + 'static>() {}
 const _: () = {
-    assert_send_sync_static::<CallbackFuncPtr>();
     assert_send_sync_static::<TelnetState>();
     assert_send_sync_static::<TelnetSubnegotiationState>();
     assert_send_sync_static::<Select>();

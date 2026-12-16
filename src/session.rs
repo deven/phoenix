@@ -657,8 +657,8 @@ impl Session {
         }
     }
 
-    // Initialize login sequence, starting with the login prompt.
-    pub fn init_login_sequence(&self) {
+    // Initialize input function to Login.
+    pub fn init_input_function(&self) {
         self.switch_login_state(LoginState::AwaitingLogin, Some("login: "));
     }
 
