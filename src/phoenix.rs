@@ -10,19 +10,20 @@
 use crate::VERSION;
 use crate::error::PhoenixError;
 use crate::format_text;
+use crate::logging::{close_log, open_log, report};
 use crate::server::{Server, is_port_busy};
 use crate::session::Session;
-use crate::string::{isspace, latin1, scan_int, strerror};
-use crate::timestamp::Timestamp;
+use crate::string::{isspace, scan_int, strerror};
 use nix::sys::wait::{WaitStatus, wait};
 use nix::unistd::{ForkResult, dup2_stderr, dup2_stdin, dup2_stdout, fork, getpid, setsid};
-use parking_lot::Mutex;
 use std::error::Error;
 use std::fmt;
 use std::fs::{self, DirBuilder, File, OpenOptions, TryLockError};
 use std::io::{self, ErrorKind, Write};
-use std::os::unix::fs::{DirBuilderExt, symlink};
+use std::os::unix::fs::DirBuilderExt;
 use std::process::exit;
+use tracing::info;
+use tracing_subscriber::filter::ParseError;
 
 // TCP port number to listen on.  (TELNET protocol default is 23.)
 pub const PORT: i32 = match option_env!("PHOENIX_PORT") {
@@ -55,19 +56,17 @@ const fn parse_port(port: &str) -> i32 {
     value
 }
 
-// Global variables.
-static LOGFILE: Mutex<Option<File>> = Mutex::new(None); // log file
-
 // Error which keeps the server from starting.
 #[derive(Debug)]
 pub enum StartupError {
-    OpenLog(String, io::Error), // the log file can't be opened
-    LinkLog(String, io::Error), // the link to the log file can't be made
-    CreateDirectory(io::Error), // LIBDIR can't be created
-    ChangeDirectory(io::Error), // LIBDIR can't be entered
-    Lock(String, io::Error),    // the lock file can't be opened or locked
-    Fork(io::Error),            // no process to run in the background
-    Runtime(io::Error),         // Tokio can't start
+    OpenLog(String, io::Error),    // the log file can't be opened
+    LinkLog(String, io::Error),    // the link to the log file can't be made
+    CreateDirectory(io::Error),    // LIBDIR can't be created
+    ChangeDirectory(io::Error),    // LIBDIR can't be entered
+    LogFilter(String, ParseError), // what to log isn't valid
+    Lock(String, io::Error),       // the lock file can't be opened or locked
+    Fork(io::Error),               // no process to run in the background
+    Runtime(io::Error),            // Tokio can't start
 }
 
 impl Error for StartupError {
@@ -80,6 +79,7 @@ impl Error for StartupError {
             | Self::Lock(_, err)
             | Self::Fork(err)
             | Self::Runtime(err) => Some(err),
+            Self::LogFilter(_, err) => Some(err),
         }
     }
 }
@@ -87,6 +87,7 @@ impl Error for StartupError {
 impl fmt::Display for StartupError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let (what, err) = match self {
+            Self::LogFilter(filter, err) => return write!(f, "PHOENIX_LOG=\"{filter}\": {err}"),
             Self::OpenLog(filename, err) => (format!("OpenLog(): {filename}"), err),
             Self::LinkLog(filename, err) => (format!("OpenLog(): log -> {filename}"), err),
             Self::CreateDirectory(err) => (format!("mkdir(\"{LIBDIR}\", 0700)"), err),
@@ -98,26 +99,6 @@ impl fmt::Display for StartupError {
         let strerror = strerror(err);
         write!(f, "{what}: {strerror}")
     }
-}
-
-// XXX Should logfile use non-blocking code instead?
-
-// XXX class Log?
-// Open log file.
-pub fn open_log() -> Result<(), StartupError> {
-    let t = Timestamp::now();
-
-    let filename = t.localtime().format("logs/%Y%m%d-%H%M%S").to_string();
-    match OpenOptions::new().append(true).create(true).open(&filename) {
-        Ok(logfile) => *LOGFILE.lock() = Some(logfile),
-        Err(e) => return Err(StartupError::OpenLog(filename, e)),
-    }
-    let _ = fs::remove_file("log");
-    if let Err(e) = symlink(&filename, "log") {
-        return Err(StartupError::LinkLog(filename, e));
-    }
-    eprintln!("Logging on \"{filename}\".");
-    Ok(())
 }
 
 // Lock a file which is locked for as long as a server runs, or return None if another server has it locked.  If asked to
@@ -141,66 +122,17 @@ pub fn lock_server(filename: &str, wait: bool) -> Result<Option<File>, StartupEr
     }
 }
 
-// Close log file.
-pub fn close_log() {
-    *LOGFILE.lock() = None;
-}
-
-// XXX Use << operator instead of printf() formats?
-// XXX log message
-pub fn log_message(args: fmt::Arguments<'_>) {
-    let t = Timestamp::now();
-    let date = t.date(4, 15);
-
-    if let Some(logfile) = LOGFILE.lock().as_mut() {
-        let _ = logfile.write_all(&latin1(&format!("[{date}] {args}\n")));
-    }
-}
-
-// Log a formatted message.
-macro_rules! log {
-    ($($arg:tt)*) => {
-        $crate::phoenix::log_message(format_args!($($arg)*))
-    };
-}
-pub(crate) use log;
-
-// XXX print error message
-pub fn warn(err: &io::Error, args: fmt::Arguments<'_>) {
-    let t = Timestamp::now();
-    let date = t.date(4, 15);
-
-    let strerror = strerror(err);
-    let msg = format!("{args}: {strerror}");
-    let _ = io::stderr().write_all(&latin1(&format!("\n{msg}\n")));
-    if let Some(logfile) = LOGFILE.lock().as_mut() {
-        let _ = logfile.write_all(&latin1(&format!("[{date}] {msg}\n")));
-    }
-}
-
-// XXX print error message and exit
+// Report an error and exit.
 pub fn error(err: &PhoenixError) -> ! {
-    let t = Timestamp::now();
-    let date = t.date(4, 15);
-
-    let msg = err.to_string();
-    let _ = io::stderr().write_all(&latin1(&format!("\n{msg}\n")));
-    if let Some(mut logfile) = LOGFILE.lock().take() {
-        let _ = logfile.write_all(&latin1(&format!("[{date}] {msg}\n")));
-    }
+    report(&err.to_string());
+    close_log();
     exit(1);
 }
 
-// XXX print error message and crash
+// Report a bug and crash.
 pub fn crash(args: fmt::Arguments<'_>) -> ! {
-    let t = Timestamp::now();
-    let date = t.date(4, 15);
-
-    let msg = args.to_string();
-    let _ = io::stderr().write_all(&latin1(&format!("\n{msg}\n")));
-    if let Some(mut logfile) = LOGFILE.lock().take() {
-        let _ = logfile.write_all(&latin1(&format!("[{date}] {msg}\n")));
-    }
+    report(&args.to_string());
+    close_log();
     std::process::abort();
 }
 
@@ -231,7 +163,7 @@ pub fn duration(seconds: u64) -> String {
 // received SIGQUIT or SIGTERM
 pub fn quit(server: &Server, sig: i32) {
     if server.shutdown_handle().is_some() {
-        log!("Additional shutdown signal {sig} received.");
+        info!("Additional shutdown signal {sig} received.");
     } else {
         let signal = format_text!("signal {sig}");
         server.schedule_shutdown(signal, Some(5));
@@ -395,8 +327,8 @@ pub fn start(port: i32, debug: bool, cron: bool) -> Result<(), PhoenixError> {
     // Fork subprocess and exit parent.
     if debug {
         let pid = getpid();
-        log!("Started Phoenix server, version {VERSION}.");
-        log!("Listening for connections on TCP port {port}. (pid {pid})");
+        info!("Started Phoenix server, version {VERSION}.");
+        info!("Listening for connections on TCP port {port}. (pid {pid})");
     } else {
         // SAFETY: No other threads have been started yet.
         match unsafe { fork() } {
@@ -412,8 +344,8 @@ pub fn start(port: i32, debug: bool, cron: bool) -> Result<(), PhoenixError> {
                         let _ = dup2_stderr(&null);
                     }
                     let pid = getpid();
-                    log!("Started Phoenix server, version {VERSION}.");
-                    log!("Listening for connections on TCP port {port}. (pid {pid})");
+                    info!("Started Phoenix server, version {VERSION}.");
+                    info!("Listening for connections on TCP port {port}. (pid {pid})");
                 }
                 Err(e) => return Err(StartupError::Fork(e.into()).into()),
                 Ok(ForkResult::Parent { child }) => {

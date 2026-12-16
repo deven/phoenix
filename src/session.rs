@@ -20,7 +20,7 @@ use crate::login::Login;
 use crate::name::Name;
 use crate::output::*;
 use crate::outstr::OutputStream;
-use crate::phoenix::{getword, log, match_, system_uptime, trim};
+use crate::phoenix::{getword, match_, system_uptime, trim};
 use crate::sendlist::{Sendlist, parse_sendlist};
 use crate::server::Server;
 use crate::set::Set;
@@ -34,6 +34,7 @@ use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock};
 use tokio::sync::mpsc;
+use tracing::{Instrument, Span, info, info_span};
 use unicase::UniCase;
 
 // Degrees of "away" status.
@@ -167,7 +168,7 @@ impl SessionObj {
                     USER_MANAGER.update_all().await; // Update user accounts.  (The user may be back.)
                     if self.session.editor().is_none() && self.session.user().is_some_and(|user| user.removed()) {
                         let who = self.session.name_user();
-                        log!("Closing detached session {who}; account removed.");
+                        info!("Closing detached session {who}; account removed.");
                         self.session.close(true, None).await;
                     }
                     self.session.server().notify();
@@ -205,18 +206,19 @@ impl SessionObj {
         terminal.set_prompt(""); // A session has no prompt.
 
         let who = self.session.name_user();
-        let new_fd = editor.fd();
+        let conn = editor.conn();
+        Span::current().record("conn", conn); // (The span of this task.)
         let old = self.session.editor();
         self.session.set_editor(Some(editor.clone()));
         if let Some(old) = old {
-            let old_fd = old.fd();
-            log!("Transfer: {who} from fd {old_fd} to fd {new_fd}.");
+            let old_conn = old.conn();
+            info!("Transfer: {who} from conn {old_conn}.");
             old.set_session(None);
             old.display("*** This session has been transferred to a new connection. ***\n");
             old.close(true);
             self.session.enqueue_others(TransferNotify::new(self.session.name()));
         } else {
-            log!("Attach: {who} on fd {new_fd}.");
+            info!("Attach: {who}.");
             self.session.enqueue_others(AttachNotify::new(self.session.name()));
         }
         terminal.release();
@@ -236,15 +238,15 @@ impl SessionObj {
         USER_MANAGER.update_all().await; // Update user accounts.
         if self.session.priv_level() > 0 && !self.session.user().is_some_and(|user| user.removed()) {
             let who = self.session.name_user();
-            let fd = editor.fd();
             if intentional {
-                log!("Detach: {who} on fd {fd}. (intentional)");
+                info!("Detach: {who}. (intentional)");
             } else {
-                log!("Detach: {who} on fd {fd}. (accidental)");
+                info!("Detach: {who}. (accidental)");
             }
             self.session.enqueue_others(DetachNotify::new(self.session.name(), intentional));
             self.session.set_editor(None);
             self.to = None;
+            Span::current().record("conn", ""); // (No connection.)
         } else {
             self.session.close(true, None).await;
         }
@@ -256,15 +258,14 @@ impl SessionObj {
         let Nuke { by, by_user, drain } = nuke;
         let who = self.session.name_user();
         if let Some(editor) = self.session.editor() {
-            let fd = editor.fd();
-            log!("{who} on fd {fd} has been nuked by {by_user}.");
+            info!("{who} has been nuked by {by_user}.");
             if drain {
                 editor.display(&format!("\x07\x07\x07*** You have been nuked by {by}. ***\n"));
             }
             editor.close(drain); // (Immediately, without sending anything more, unless the connection is drained first.)
             self.detach(&editor, false).await;
         } else {
-            log!("{who}, detached, has been nuked by {by_user}.");
+            info!("{who}, detached, has been nuked by {by_user}.");
             self.session.close(true, None).await;
         }
     }
@@ -387,7 +388,9 @@ impl Session {
         // Start the task of this session.  Its history begins with the output of the login which hasn't been acknowledged.
         let history = OutputStream::new();
         history.take_over(&login.0.pending);
-        tokio::spawn(SessionObj { session: session.clone(), rx, history, to: Some(t.clone()), recent: VecDeque::new() }.run());
+        let obj = SessionObj { session: session.clone(), rx, history, to: Some(t.clone()), recent: VecDeque::new() };
+        let span = info_span!(parent: None, "session", conn = t.conn(), session = session.id());
+        tokio::spawn(obj.run().instrument(span));
 
         session
     }
@@ -1031,11 +1034,12 @@ impl Session {
     // Notify other users of entry and log.
     pub fn notify_entry(&self) {
         let who = self.name_user();
+        let session = self.id();
         if let Some(editor) = self.editor() {
-            let fd = editor.fd();
-            log!("Enter: {who} on fd {fd}.");
+            let conn = editor.conn();
+            info!(conn, session, "Enter: {who}.");
         } else {
-            log!("Enter: {who}, detached.");
+            info!(session, "Enter: {who}, detached.");
         }
         let now = Timestamp::now();
         self.set_login_time(now);
@@ -1046,11 +1050,12 @@ impl Session {
     // Notify other users of exit and log.
     pub fn notify_exit(&self) {
         let who = self.name_user();
+        let session = self.id();
         if let Some(editor) = self.editor() {
-            let fd = editor.fd();
-            log!("Exit: {who} on fd {fd}.");
+            let conn = editor.conn();
+            info!(conn, session, "Exit: {who}.");
         } else {
-            log!("Exit: {who}, detached.");
+            info!(session, "Exit: {who}, detached.");
         }
         self.enqueue_others(ExitNotify::new(self.name()));
     }
@@ -1259,11 +1264,11 @@ impl Session {
         } else if match_(&mut args, "cancel", 0) {
             match self.server().cancel_shutdown() {
                 Some(false) => {
-                    log!("Shutdown cancelled by {who}.");
+                    info!("Shutdown cancelled by {who}.");
                     Self::announce(&format!("*** {name} has cancelled the server shutdown. ***\n"));
                 }
                 Some(true) => {
-                    log!("Restart cancelled by {who}.");
+                    info!("Restart cancelled by {who}.");
                     Self::announce(&format!("*** {name} has cancelled the server restart. ***\n"));
                 }
                 None => terminal.output("The server was not about to shut down.\n"),
@@ -1290,11 +1295,11 @@ impl Session {
         } else if match_(&mut args, "cancel", 0) {
             match self.server().cancel_shutdown() {
                 Some(false) => {
-                    log!("Shutdown cancelled by {who}.");
+                    info!("Shutdown cancelled by {who}.");
                     Self::announce(&format!("*** {name} has cancelled the server shutdown. ***\n"));
                 }
                 Some(true) => {
-                    log!("Restart cancelled by {who}.");
+                    info!("Restart cancelled by {who}.");
                     Self::announce(&format!("*** {name} has cancelled the server restart. ***\n"));
                 }
                 None => terminal.output("The server was not about to shut down.\n"),

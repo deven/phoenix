@@ -24,6 +24,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot};
+use tracing::{Instrument, info_span};
 
 static DISCUSSION_COUNTER: AtomicUsize = AtomicUsize::new(1); // Next discussion ID.
 
@@ -340,7 +341,8 @@ impl Discussion {
         }
         let rx = self.0.rx.lock().take();
         if let Some(rx) = rx {
-            tokio::spawn(DiscussionObj { discussion: self.clone(), rx }.run());
+            let span = info_span!(parent: None, "discussion", discussion = self.name().as_str());
+            tokio::spawn(DiscussionObj { discussion: self.clone(), rx }.run().instrument(span));
         }
     }
 

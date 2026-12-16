@@ -9,8 +9,9 @@
 
 use crate::atomic::AtomicAbortHandleOption;
 use crate::discussion::Discussion;
+use crate::logging::close_log;
 use crate::login::Login;
-use crate::phoenix::{SERVER_PATH, close_log, crash, duration, log, quit, system_uptime, warn};
+use crate::phoenix::{SERVER_PATH, crash, duration, quit, system_uptime};
 use crate::session::Session;
 use crate::string::strerror;
 use crate::telnet::{ConnectionMsg, Telnet};
@@ -35,6 +36,7 @@ use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::task::AbortHandle;
 use tokio::time::{Instant, sleep, sleep_until};
+use tracing::{info, warn};
 
 // Server handle.  (This is cheap to clone; all clones refer to the same server.)
 #[derive(Clone, Debug)]
@@ -232,7 +234,8 @@ impl Server {
         // Send output as it is written, without waiting to fill a packet: the connection is interactive, and each
         // character typed is echoed.
         if let Err(e) = stream.set_nodelay(true) {
-            warn(&e, format_args!("Server::open_telnet(): setsockopt(TCP_NODELAY)"));
+            let strerror = strerror(&e);
+            warn!("Server::open_telnet(): setsockopt(TCP_NODELAY): {strerror}");
         }
 
         // Acknowledge input at once, too.  (This has to be repeated after
@@ -418,7 +421,8 @@ impl Server {
                     // are too many open files.  Wait a while first, and only report the error once.
                     Err(e) => {
                         if accept_error != Some(e.raw_os_error()) {
-                            warn(&e, format_args!("Server::run(): accept()"));
+                            let strerror = strerror(&e);
+                            warn!("Server::run(): accept(): {strerror}");
                             accept_error = Some(e.raw_os_error());
                         }
                         accept_at = Some(Instant::now() + ACCEPT_RETRY_TIME);
@@ -449,10 +453,10 @@ impl Server {
 
         if self.shutdown_handle().is_some() {
             if self.restarting() {
-                log!("All connections closed, restarting.");
+                info!("All connections closed, restarting.");
                 return Err(self.restart_server().await);
             } else {
-                log!("All connections closed, shutting down.");
+                info!("All connections closed, shutting down.");
                 shutdown_server();
             }
         }
@@ -492,17 +496,17 @@ impl Server {
             Some(seconds) => {
                 let when = duration(seconds);
                 if restart {
-                    log!("Restart requested by {who} in {when}.");
+                    info!("Restart requested by {who} in {when}.");
                 } else {
-                    log!("Shutdown requested by {who} in {when}.");
+                    info!("Shutdown requested by {who} in {when}.");
                 }
                 shutdown_warning(seconds, restart);
             }
             None => {
                 if restart {
-                    log!("Immediate restart requested by {who}.");
+                    info!("Immediate restart requested by {who}.");
                 } else {
-                    log!("Immediate shutdown requested by {who}.");
+                    info!("Immediate shutdown requested by {who}.");
                 }
                 final_warning(restart);
             }
@@ -562,7 +566,7 @@ impl Server {
 
     // Restart the server.  (This only returns if there is an error, which is to stop the server.)
     pub async fn restart_server(&self) -> ServerError {
-        log!("Restarting server.");
+        info!("Restarting server.");
         self.close_all().await; // (The log file will be closed by exec().)
 
         // Restart server with the same port and debug mode.
@@ -594,16 +598,16 @@ pub fn shutdown_warning(remaining: u64, restart: bool) {
 // Give the final warning of a shutdown or restart.
 pub fn final_warning(restart: bool) {
     if restart {
-        log!("Final restart warning.");
+        info!("Final restart warning.");
         Session::announce("\x07>>> Server restarting NOW!  Goodbye. <<<\n\x07");
     } else {
-        log!("Final shutdown warning.");
+        info!("Final shutdown warning.");
         Session::announce("\x07>>> Server shutting down NOW!  Goodbye. <<<\n\x07");
     }
 }
 
 pub fn shutdown_server() -> ! {
-    log!("Server down.");
+    info!("Server down.");
     close_log();
     exit(0);
 }

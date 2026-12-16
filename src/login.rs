@@ -26,6 +26,7 @@ use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 use tokio::time::sleep;
+use tracing::Instrument;
 
 // Login states, which select the function to process an input line.
 repr_u8_enum! {
@@ -291,17 +292,21 @@ impl Login {
     // is finished: the session which it created or attached its connection to takes the terminal.
     pub fn input_line(&self, editor: &Editor, mut terminal: Terminal) {
         let login = self.clone();
+        let span = editor.span();
         let editor = editor.clone();
-        tokio::spawn(async move {
-            login.handle_input(&mut terminal).await;
-            let session = login.0.attach_to.snapshot();
-            login.0.attach_to.set(None);
-            match session {
-                Some(session) => session.send(SessionMsg::Attach(terminal, editor)),
-                None => terminal.release(),
+        tokio::spawn(
+            async move {
+                login.handle_input(&mut terminal).await;
+                let session = login.0.attach_to.snapshot();
+                login.0.attach_to.set(None);
+                match session {
+                    Some(session) => session.send(SessionMsg::Attach(terminal, editor)),
+                    None => terminal.release(),
+                }
+                login.server().notify();
             }
-            login.server().notify();
-        });
+            .instrument(span),
+        );
     }
 
     // Call the input line processor for the current login state.  (The response isn't recorded; a login has no

@@ -22,6 +22,9 @@
 //! * `PHOENIX_SERVER_PATH` - path of the installed server executable, used
 //!   to restart the server (default "/usr/local/sbin/phoenixd")
 //! * the "guest-access" feature enables the guest account (on by default)
+//!
+//! The log has everything from level "info" up, unless the environment variable `PHOENIX_LOG` says otherwise when the server
+//! starts: e.g. "debug" for everything from level "debug" up, or "info,phoenix_cmc::session=debug" for one module.
 
 #![deny(rust_2018_idioms, nonstandard_style, unused_must_use, clippy::all)]
 // The handle types refer to each other (a connection to its editor and its session, a session to its user and its
@@ -36,6 +39,7 @@ pub mod constants;
 pub mod discussion;
 pub mod editor;
 pub mod error;
+pub mod logging;
 pub mod login;
 pub mod makepw;
 pub mod name;

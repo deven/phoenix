@@ -7,7 +7,7 @@
 // SPDX-License-Identifier: MIT
 //
 
-use phoenix_cmc::phoenix::open_log;
+use phoenix_cmc::logging::open_log;
 use phoenix_cmc::user::UserManager;
 use std::fs;
 

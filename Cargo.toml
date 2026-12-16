@@ -39,21 +39,23 @@ name = "makepw"
 path = "src/bin/makepw.rs"
 
 [dependencies]
-arc-swap        = "1.9.5"
-argon2          = { version = "0.5.3", features = ["std"] }
-bytes           = "1.12.2"
-bytestring      = "1.6.1"
-chrono          = { version = "0.4.45", default-features = false, features = ["clock"] }
-crossbeam-utils = "0.8.23"
-imbl            = "7.1.0"
-nix             = { version = "0.32.0", features = ["fs", "process"] }
-parking_lot     = "0.12.5"
-pwhash          = "1.0.0"
-rpassword       = "7.5.5"
-serde           = { version = "1.0.230", default-features = false, features = ["std"] }
-socket2         = "0.6.5"
-tokio           = { version = "1.54.1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
-unicase         = "2.10.0"
+arc-swap           = "1.9.5"
+argon2             = { version = "0.5.3", features = ["std"] }
+bytes              = "1.12.2"
+bytestring         = "1.6.1"
+chrono             = { version = "0.4.45", default-features = false, features = ["clock"] }
+crossbeam-utils    = "0.8.23"
+imbl               = "7.1.0"
+nix                = { version = "0.32.0", features = ["fs", "process"] }
+parking_lot        = "0.12.5"
+pwhash             = "1.0.0"
+rpassword          = "7.5.5"
+serde              = { version = "1.0.230", default-features = false, features = ["std"] }
+socket2            = "0.6.5"
+tokio              = { version = "1.54.1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tracing            = { version = "0.1.44", default-features = false, features = ["attributes", "std"] }
+tracing-subscriber = { version = "0.3.20", default-features = false, features = ["registry", "std"] }
+unicase            = "2.10.0"
 
 [dev-dependencies]
 nix = { version = "0.32.0", features = ["resource"] }

@@ -15,8 +15,8 @@ use crate::constants::*;
 use crate::editor::{EchoControl, Editor, EditorMsg};
 use crate::login::Login;
 use crate::outbuf::OutputBuffer;
-use crate::phoenix::{log, warn};
 use crate::server::Server;
+use crate::string::strerror;
 use crate::terminal::{Terminal, TerminalType};
 use crossbeam_utils::atomic::AtomicCell;
 use parking_lot::{Mutex, MutexGuard};
@@ -30,6 +30,7 @@ use tokio::io::Interest;
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 use tokio::time::sleep;
+use tracing::{Instrument, info, warn};
 
 // Define an enum of TELNET codes.  A code converts to a byte, and a byte to a code if it is one of those known here.
 macro_rules! telnet_codes {
@@ -266,14 +267,17 @@ impl Telnet {
     pub fn log_caller(&self) {
         let Some(stream) = self.0.stream.lock().clone() else { return };
 
-        let fd = self.fd();
+        let conn = self.editor().conn();
         match stream.peer_addr() {
             Ok(saddr) => {
                 let ip = saddr.ip();
                 let port = saddr.port();
-                log!("Accepted connection on fd #{fd} from {ip} port {port}.")
+                info!(conn, "Accepted connection from {ip} port {port}.")
             }
-            Err(e) => warn(&e, format_args!("Telnet::LogCaller(): getpeername()")),
+            Err(e) => {
+                let strerror = strerror(&e);
+                warn!(conn, "Telnet::LogCaller(): getpeername(): {strerror}");
+            }
         }
     }
 
@@ -874,8 +878,8 @@ impl Telnet {
                     ErrorKind::WouldBlock | ErrorKind::Interrupted => {}
                     ErrorKind::ConnectionReset | ErrorKind::TimedOut => self.finish(),
                     _ => {
-                        let fd = self.fd();
-                        warn(&e, format_args!("Telnet::InputReady(): read(fd = {fd})"));
+                        let strerror = strerror(&e);
+                        warn!("Telnet::InputReady(): read(): {strerror}");
                         self.finish();
                     }
                 }
@@ -1263,8 +1267,8 @@ impl Telnet {
                     ErrorKind::WouldBlock | ErrorKind::Interrupted => {}
                     ErrorKind::ConnectionReset | ErrorKind::TimedOut => self.finish(),
                     _ => {
-                        let fd = self.fd();
-                        warn(&e, format_args!("Telnet::OutputReady(): write(fd = {fd})"));
+                        let strerror = strerror(&e);
+                        warn!("Telnet::OutputReady(): write(): {strerror}");
                         self.finish();
                     }
                 }
@@ -1279,8 +1283,8 @@ impl Telnet {
                     match e.kind() {
                         ErrorKind::WouldBlock | ErrorKind::Interrupted => {}
                         _ => {
-                            let fd = self.fd();
-                            warn(&e, format_args!("Telnet::OutputReady(): write(fd = {fd})"));
+                            let strerror = strerror(&e);
+                            warn!("Telnet::OutputReady(): write(): {strerror}");
                             self.finish();
                         }
                     }
@@ -1316,13 +1320,16 @@ impl Telnet {
         if self.closing() && self.0.close_timeout.snapshot().is_none() {
             // The connection reference is weak, since the connection refers to its close timeout task.
             let telnet = Arc::downgrade(&self.0);
-            let handle = tokio::spawn(async move {
-                sleep(Self::CLOSE_TIMEOUT_TIME).await;
+            let handle = tokio::spawn(
+                async move {
+                    sleep(Self::CLOSE_TIMEOUT_TIME).await;
 
-                if let Some(telnet) = telnet.upgrade().map(Telnet) {
-                    telnet.send(ConnectionMsg::TimedOut);
+                    if let Some(telnet) = telnet.upgrade().map(Telnet) {
+                        telnet.send(ConnectionMsg::TimedOut);
+                    }
                 }
-            });
+                .instrument(self.editor().span()),
+            );
             self.0.close_timeout.set(Some(handle.abort_handle()));
         }
 
@@ -1383,45 +1390,48 @@ impl Telnet {
         self.editor().spawn(); // Start the editor's task.
         let Some(mut rx) = self.0.rx.lock().take() else { return };
         let telnet = self.clone();
-        tokio::spawn(async move {
-            let mut msgs = Vec::new();
+        tokio::spawn(
+            async move {
+                let mut msgs = Vec::new();
 
-            // Handle messages and I/O until the connection is closed.
-            while telnet.fd() != -1
-                && let Some(interest) = telnet.0.select.interest()
-            {
-                tokio::select! {
-                    ready = stream.ready(interest) => match ready {
-                        Ok(ready) => {
-                            if ready.is_readable() && telnet.0.select.reading() {
-                                telnet.input_ready();
+                // Handle messages and I/O until the connection is closed.
+                while telnet.fd() != -1
+                    && let Some(interest) = telnet.0.select.interest()
+                {
+                    tokio::select! {
+                        ready = stream.ready(interest) => match ready {
+                            Ok(ready) => {
+                                if ready.is_readable() && telnet.0.select.reading() {
+                                    telnet.input_ready();
+                                }
+                                if ready.is_writable() && telnet.0.select.writing() {
+                                    telnet.output_ready();
+                                }
                             }
-                            if ready.is_writable() && telnet.0.select.writing() {
-                                telnet.output_ready();
+                            Err(_) => telnet.finish(),
+                        },
+                        _ = rx.recv_many(&mut msgs, usize::MAX) => {
+                            for msg in msgs.drain(..) {
+                                telnet.handle(msg);
                             }
                         }
-                        Err(_) => telnet.finish(),
-                    },
-                    _ = rx.recv_many(&mut msgs, usize::MAX) => {
-                        for msg in msgs.drain(..) {
-                            telnet.handle(msg);
-                        }
                     }
-                }
 
-                // Detaching the login or session, and closing the connection, are events of their own.
-                let detaching = telnet.0.detaching.swap(false, Ordering::Relaxed);
-                let finished = telnet.0.finished.load(Ordering::Relaxed);
-                if detaching || finished {
-                    if finished {
-                        telnet.closed();
-                    } else {
-                        telnet.editor().detach(telnet.closing());
+                    // Detaching the login or session, and closing the connection, are events of their own.
+                    let detaching = telnet.0.detaching.swap(false, Ordering::Relaxed);
+                    let finished = telnet.0.finished.load(Ordering::Relaxed);
+                    if detaching || finished {
+                        if finished {
+                            telnet.closed();
+                        } else {
+                            telnet.editor().detach(telnet.closing());
+                        }
+                        telnet.server().notify();
                     }
-                    telnet.server().notify();
                 }
             }
-        });
+            .instrument(self.editor().span()),
+        );
     }
 }
 

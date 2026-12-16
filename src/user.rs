@@ -8,9 +8,8 @@
 //
 
 use crate::atomic::{AtomicOrdSet, AtomicText, AtomicTextOption, AtomicVector};
-use crate::phoenix::warn;
 use crate::session::{Session, SessionMsg};
-use crate::string::{atoi, from_latin1, isspace, latin1};
+use crate::string::{atoi, from_latin1, isspace, latin1, strerror};
 use crate::text::Text;
 use crate::timestamp::Timestamp;
 use argon2::Argon2;
@@ -26,6 +25,7 @@ use std::os::unix::fs::MetadataExt;
 use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock};
 use tokio::sync::{mpsc, oneshot};
+use tracing::warn;
 
 // List of users in system, in the order they appear in the "passwd" file.
 pub static USERS: LazyLock<AtomicVector<User>> = LazyLock::new(AtomicVector::empty);
@@ -302,7 +302,8 @@ impl UserManagerObj {
         if let Err(e) = &pw
             && error != self.error
         {
-            warn(e, format_args!("UserManager::update_all(): passwd"));
+            let strerror = strerror(e);
+            warn!("UserManager::update_all(): passwd: {strerror}");
         }
         self.error = error;
 

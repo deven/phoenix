@@ -28,6 +28,9 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio::time::{Instant, timeout_at};
+use tracing::{Instrument, Span, info_span};
+
+static CONNECTION_COUNTER: AtomicUsize = AtomicUsize::new(1); // Next connection ID.
 
 // Time to wait for more output before the input line is redrawn.
 const REDRAW_DELAY: Duration = Duration::from_millis(2);
@@ -153,6 +156,7 @@ impl Eq for Editor {}
 // Data about a particular editor.
 #[derive(Debug)]
 pub struct EditorInner {
+    pub conn: usize,                                           // connection ID, unique while the server runs
     pub telnet: Weak<TelnetInner>,                             // telnet connection for this editor
     pub tx: mpsc::UnboundedSender<EditorMsg>,                  // mailbox of this editor
     pub rx: Mutex<Option<mpsc::UnboundedReceiver<EditorMsg>>>, // receiver for the mailbox, until the editor's task starts
@@ -190,6 +194,7 @@ impl Editor {
     pub fn new(telnet: Weak<TelnetInner>) -> Self {
         let (tx, rx) = mpsc::unbounded_channel();
         Editor(Arc::new(EditorInner {
+            conn: CONNECTION_COUNTER.fetch_add(1, Ordering::Relaxed),
             telnet,
             tx,
             rx: Mutex::new(Some(rx)),
@@ -224,7 +229,17 @@ impl Editor {
         self.0.telnet.upgrade().map(Telnet)
     }
 
-    // file descriptor of the connection, for the log (-1 if there is no connection)
+    // Get the number of the connection, for the log.  (Unlike the file descriptor, it is never used again.)
+    pub fn conn(&self) -> usize {
+        self.0.conn
+    }
+
+    // Make a span for a task which belongs to this connection, so that everything it logs has the number of the connection.
+    pub fn span(&self) -> Span {
+        info_span!(parent: None, "connection", conn = self.conn())
+    }
+
+    // file descriptor of the connection (-1 if there is no connection)
     pub fn fd(&self) -> RawFd {
         self.telnet().map_or(-1, |telnet| telnet.fd())
     }
@@ -282,7 +297,7 @@ impl Editor {
     pub fn spawn(&self) {
         let rx = self.0.rx.lock().take();
         if let Some(rx) = rx {
-            tokio::spawn(self.clone().run(rx));
+            tokio::spawn(self.clone().run(rx).instrument(self.span()));
         }
     }
 
