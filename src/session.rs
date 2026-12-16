@@ -2313,7 +2313,7 @@ impl Session {
         for discussion in &sendlist.discussions {
             self.output_char(SPACE);
             let (members, member) = {
-                let members = discussion.0.members.lock();
+                let members = discussion.members();
                 (members.len(), members.contains(self))
             };
             let disc = &discussion.name();
