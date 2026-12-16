@@ -3636,6 +3636,35 @@ mod tests {
     }
 
     #[test]
+    fn test_find_unquoted_comma() {
+        assert_eq!(Session::find_unquoted_comma("a,b"), Some(1));
+        assert_eq!(Session::find_unquoted_comma("abc"), None);
+        assert_eq!(Session::find_unquoted_comma("\"a,b\",c"), Some(5));
+        assert_eq!(Session::find_unquoted_comma("a\\,b,c"), Some(4));
+        assert_eq!(Session::find_unquoted_comma("\"a\\\",b\",c"), Some(7));
+        assert_eq!(Session::find_unquoted_comma("\"unterminated, x"), None);
+        assert_eq!(Session::find_unquoted_comma("\"a\\"), None);
+        assert_eq!(Session::find_unquoted_comma("a\\"), None);
+        assert_eq!(Session::find_unquoted_comma(","), Some(0));
+        assert_eq!(Session::find_unquoted_comma(""), None);
+    }
+
+    #[test]
+    fn test_parse_seconds() {
+        assert_eq!(Session::parse_seconds(""), Some(30));
+        assert_eq!(Session::parse_seconds("5"), Some(5));
+        assert_eq!(Session::parse_seconds("00000050 "), Some(50));
+        assert_eq!(Session::parse_seconds("99999999"), Some(99_999_999));
+        assert_eq!(Session::parse_seconds("999999999"), None);
+        assert_eq!(Session::parse_seconds("0"), None);
+        assert_eq!(Session::parse_seconds("-5"), None);
+        assert_eq!(Session::parse_seconds("+5"), None);
+        assert_eq!(Session::parse_seconds("5x"), None);
+        assert_eq!(Session::parse_seconds("5 5"), None);
+        assert_eq!(Session::parse_seconds("cancle"), None);
+    }
+
+    #[test]
     fn test_message_start() {
         assert_eq!(start("hello there"), ("hello there".into(), "default".into(), "unchanged".into(), false));
         assert_eq!(start(" hello"), ("hello".into(), "default".into(), "unchanged".into(), false));

@@ -300,3 +300,38 @@ const _: () = {
     assert_send_sync_static::<Sendlist>();
     assert_send_sync_static::<SendlistInner>();
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(args: &str) -> String {
+        let mut slist = String::new();
+        parse_sendlist(args, &mut slist);
+        slist
+    }
+
+    #[test]
+    fn test_parse_sendlist() {
+        assert_eq!(parse("bob"), "bob");
+        assert_eq!(parse("bob,carol"), "bob\u{81}carol");
+        assert_eq!(parse("bob_smith"), "bob\u{80}smith");
+        assert_eq!(parse("\"carol, jr\",dan"), "carol, jr\u{81}dan");
+        assert_eq!(parse("\"dan_o\""), "dan_o");
+        assert_eq!(parse("carol\\, jr"), "carol, jr");
+        assert_eq!(parse("dan\\_o"), "dan_o");
+        assert_eq!(parse("\"a\\\"b\""), "a\"b");
+        // An unterminated quote ends at the end of the line, as does a trailing backslash in one.
+        assert_eq!(parse("\"bob, x"), "bob, x");
+        assert_eq!(parse("\"bob\\"), "bob");
+        assert_eq!(parse("bob\\"), "bob\\");
+        assert_eq!(parse(""), "");
+    }
+
+    #[test]
+    fn test_parse_sendlist_appends() {
+        let mut slist = String::from("first\u{81}");
+        parse_sendlist("second", &mut slist);
+        assert_eq!(slist, "first\u{81}second");
+    }
+}
