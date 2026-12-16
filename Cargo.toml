@@ -20,12 +20,12 @@ homepage      = "https://phoenix-cmc.org/"
 repository    = "https://github.com/deven/phoenix/"
 license       = "MIT"
 keywords      = ["cmc", "chat", "conferencing", "communication", "im", "instant message"]
-default-run = "phoenixd"
-exclude = ["/C", "/C++", "/client", "/STREAMS", "/OODB", "/TODO", "/MAKEDIST", "/sign_release", "/update_copyrights"]
+default-run   = "phoenixd"
+exclude       = ["/C", "/C++", "/client", "/STREAMS", "/OODB", "/TODO", "/MAKEDIST", "/sign_release", "/update_copyrights"]
 
 [features]
-default = ["guest-access"]
-guest-access = []                   # Enable guest access.
+default      = ["guest-access"]
+guest-access = [] # Enable guest access.
 
 [lib]
 name = "phoenix_cmc"
@@ -39,21 +39,21 @@ name = "makepw"
 path = "src/bin/makepw.rs"
 
 [dependencies]
-arc-swap = "1.7"
-argon2 = "0.5"
-bytes = "1.10"
-bytestring = "1.5"
-chrono = { version = "0.4", default-features = false, features = ["clock"] }
-crossbeam-utils = "0.8"
-im = "15"
-nix = { version = "0.32", features = ["fs", "process"] }
-parking_lot = "0.12"
-pwhash = "1"
-rpassword = "7"
-serde = { version = "1", default-features = false, features = ["std"] }
-socket2 = "0.6"
-tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
-unicase = "2.8"
+arc-swap        = "1.9.5"
+argon2          = "0.5.3"
+bytes           = "1.12.2"
+bytestring      = "1.6.1"
+chrono          = { version = "0.4.45", default-features = false, features = ["clock"] }
+crossbeam-utils = "0.8.23"
+im              = "15.1.0"
+nix             = { version = "0.32.0", features = ["fs", "process"] }
+parking_lot     = "0.12.5"
+pwhash          = "1.0.0"
+rpassword       = "7.5.5"
+serde           = { version = "1.0.230", default-features = false, features = ["std"] }
+socket2         = "0.6.5"
+tokio           = { version = "1.54.1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+unicase         = "2.10.0"
 
 [profile.release]
 lto           = true
