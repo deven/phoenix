@@ -1391,7 +1391,12 @@ impl Session {
 
     // Do /clear command.
     pub fn do_clear(&self, _args: &str) {
-        self.output("\x1b[H\x1b[J"); // XXX ANSI!
+        // Clear the screen, if the terminal can.
+        if let Some(terminal_type) = self.telnet().and_then(|telnet| telnet.terminal_type()) {
+            let mut out = String::new();
+            terminal_type.clear_screen(&mut out);
+            self.output(&out);
+        }
     }
 
     // Do /detach command.

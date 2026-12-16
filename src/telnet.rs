@@ -21,6 +21,7 @@ use crate::sendlist::Sendlist;
 use crate::server::Server;
 use crate::session::Session;
 use crate::string::{isalpha, islower, isupper, length};
+use crate::terminal::{Terminal, TerminalType};
 use crate::text::Text;
 use crate::timestamp::Timestamp;
 use crossbeam_utils::atomic::AtomicCell;
@@ -275,8 +276,7 @@ pub struct TelnetInner {
     pub fd: AtomicI32,                          // file descriptor
     pub select: Select,                         // I/O events selected
     pub stream: Mutex<Option<Arc<TcpStream>>>,  // TCP connection
-    pub width: AtomicI32,                       // current screen width
-    pub height: AtomicI32,                      // current screen height
+    pub terminal: Mutex<Terminal>,              // terminal: its type and current screen size
     pub naws_width: AtomicI32,                  // NAWS negotiated screen width
     pub naws_height: AtomicI32,                 // NAWS negotiated screen height
     pub login: AtomicLoginOption,               // link to login object, until logged in
@@ -405,6 +405,24 @@ impl Telnet {
     pub fn echo(&self, buf: &str) {
         if self.echoing() {
             self.output(buf);
+        }
+    }
+
+    // Output terminal codes, which depend on the type of the terminal.  (A dumb terminal, which has no terminal type,
+    // gets nothing.)
+    pub fn output_codes(&self, codes: impl FnOnce(TerminalType, &mut String)) {
+        if let Some(terminal_type) = self.terminal_type() {
+            let mut out = String::new();
+            codes(terminal_type, &mut out);
+            self.output(&out);
+        }
+    }
+
+    // Echo terminal codes, which depend on the type of the terminal.  (A dumb terminal, which has no terminal type,
+    // gets nothing.)
+    pub fn echo_codes(&self, codes: impl FnOnce(TerminalType, &mut String)) {
+        if self.echoing() {
+            self.output_codes(codes);
         }
     }
 
@@ -774,20 +792,30 @@ impl Telnet {
         }
     }
 
+    // Get the terminal of this connection.
+    pub fn terminal(&self) -> MutexGuard<'_, Terminal> {
+        self.0.terminal.lock()
+    }
+
+    // Get the terminal type, or None for a dumb terminal.
+    pub fn terminal_type(&self) -> Option<TerminalType> {
+        self.terminal().kind()
+    }
+
     pub fn width(&self) -> i32 {
-        self.0.width.load(Ordering::Relaxed)
+        self.terminal().width()
     }
 
     pub fn set_width(&self, value: i32) {
-        self.0.width.store(value, Ordering::Relaxed);
+        self.terminal().set_width(value);
     }
 
     pub fn height(&self) -> i32 {
-        self.0.height.load(Ordering::Relaxed)
+        self.terminal().height()
     }
 
     pub fn set_height(&self, value: i32) {
-        self.0.height.store(value, Ordering::Relaxed);
+        self.terminal().set_height(value);
     }
 
     pub fn naws_width(&self) -> i32 {
@@ -996,10 +1024,10 @@ impl Telnet {
             fd: AtomicI32::new(stream.as_raw_fd()), // Accepted TCP connection.
             select: Select::new(),
             stream: Mutex::new(Some(Arc::new(stream))),
-            width: AtomicI32::new(Self::DEFAULT_WIDTH),   // Set default terminal width.
-            height: AtomicI32::new(Self::DEFAULT_HEIGHT), // Set default terminal height.
-            naws_width: AtomicI32::new(0),                // No NAWS subnegotiation yet.
-            naws_height: AtomicI32::new(0),               // No NAWS subnegotiation yet.
+            // Assume an ANSI terminal of the default size.
+            terminal: Mutex::new(Terminal::new(Some(TerminalType::Ansi), Self::DEFAULT_WIDTH, Self::DEFAULT_HEIGHT)),
+            naws_width: AtomicI32::new(0),  // No NAWS subnegotiation yet.
+            naws_height: AtomicI32::new(0), // No NAWS subnegotiation yet.
             login: AtomicLoginOption::new(None),
             session: AtomicSessionOption::new(None),
             data: Mutex::new(vec![NULL; Self::INPUT_SIZE]), // Allocate input line buffer.
@@ -1269,11 +1297,19 @@ impl Telnet {
             }
             self.start_line()
         };
-        // XXX ANSI!
         if lines != 0 {
-            self.output(&format!("\r\x1b[{lines}A\x1b[J")); // Move cursor up and erase.
+            // Move cursor up and erase.
+            self.output_codes(|t, out| {
+                out.push('\r');
+                t.cursor_up(lines, out);
+                t.erase_to_end(out);
+            });
         } else {
-            self.output("\r\x1b[J"); // Erase line.
+            // Erase line.
+            self.output_codes(|t, out| {
+                out.push('\r');
+                t.erase_to_end(out);
+            });
         }
     }
 
@@ -1297,15 +1333,14 @@ impl Telnet {
                 // Move cursor back to point.
                 let lines = self.end_line() - self.point_line();
                 let columns = self.end_column() - self.point_column();
-                // XXX ANSI!
                 if lines != 0 {
-                    self.echo(&format!("\x1b[{lines}A"));
+                    self.echo_codes(|t, out| t.cursor_up(lines, out));
                 }
                 if columns > 0 {
-                    self.echo(&format!("\x1b[{columns}D"));
+                    self.echo_codes(|t, out| t.cursor_left(columns, out));
                 } else if columns < 0 {
                     let columns = -columns;
-                    self.echo(&format!("\x1b[{columns}C"));
+                    self.echo_codes(|t, out| t.cursor_right(columns, out));
                 }
             }
         }
@@ -1384,15 +1419,14 @@ impl Telnet {
             // Move cursor back to point.
             let lines = self.end_line() - self.point_line();
             let columns = self.end_column() - self.point_column();
-            // XXX ANSI!
             if lines != 0 {
-                self.echo(&format!("\x1b[{lines}A"));
+                self.echo_codes(|t, out| t.cursor_up(lines, out));
             }
             if columns > 0 {
-                self.echo(&format!("\x1b[{columns}D"));
+                self.echo_codes(|t, out| t.cursor_left(columns, out));
             } else if columns < 0 {
                 let columns = -columns;
-                self.echo(&format!("\x1b[{columns}C"));
+                self.echo_codes(|t, out| t.cursor_right(columns, out));
             }
         }
     }
@@ -1403,13 +1437,13 @@ impl Telnet {
             let lines = self.point_line() - self.start_line();
             let columns = self.point_column() - self.start_column();
             if lines != 0 {
-                self.echo(&format!("\x1b[{lines}A")); // XXX ANSI!
+                self.echo_codes(|t, out| t.cursor_up(lines, out));
             }
             if columns > 0 {
-                self.echo(&format!("\x1b[{columns}D")); // XXX ANSI!
+                self.echo_codes(|t, out| t.cursor_left(columns, out));
             } else if columns < 0 {
                 let columns = -columns;
-                self.echo(&format!("\x1b[{columns}C")); // XXX ANSI!
+                self.echo_codes(|t, out| t.cursor_right(columns, out));
             }
         }
         self.set_point(0);
@@ -1421,13 +1455,13 @@ impl Telnet {
             let lines = self.end_line() - self.point_line();
             let columns = self.end_column() - self.point_column();
             if lines != 0 {
-                self.echo(&format!("\x1b[{lines}B")); // XXX ANSI!
+                self.echo_codes(|t, out| t.cursor_down(lines, out));
             }
             if columns > 0 {
-                self.echo(&format!("\x1b[{columns}C")); // XXX ANSI!
+                self.echo_codes(|t, out| t.cursor_right(columns, out));
             } else if columns < 0 {
                 let columns = -columns;
-                self.echo(&format!("\x1b[{columns}D")); // XXX ANSI!
+                self.echo_codes(|t, out| t.cursor_left(columns, out));
             }
         }
         self.set_point(self.free());
@@ -1438,7 +1472,7 @@ impl Telnet {
         if !self.at_end() {
             let (point, free) = (self.0.point.load(Ordering::Relaxed), self.free());
 
-            self.echo("\x1b[J"); // XXX ANSI!
+            self.echo_codes(|t, out| t.erase_to_end(out));
 
             let kill: String = self.data()[point..free].iter().collect();
             let mut kill_ring = self.kill_ring();
@@ -1646,26 +1680,28 @@ impl Telnet {
                 self.set_free(free);
                 let mut lines = self.end_line() - self.point_line();
                 let mut wrap = point as i32 - self.point_column();
-                self.echo("\x1b[@"); // Insert character. // XXX ANSI!
+                self.echo_codes(|t, out| t.insert_char(out)); // Insert character.
                 while lines > 0 {
                     // Handle line wrapping.
                     lines -= 1;
                     // Go to the start of the next line and insert a character.
-                    self.echo("\r\n\x1b[@"); // XXX ANSI!
+                    self.echo_codes(|t, out| {
+                        out.push_str("\r\n");
+                        t.insert_char(out);
+                    });
                     wrap += self.width(); // Find wrapped character.
                     self.echo_char(if wrap < free as i32 { self.data_at(wrap as usize) } else { SPACE }); // Echo wrapped character.
                 }
                 if self.end_line() > self.point_line() {
                     // Move cursor back to point.
                     let columns = 1 - self.point_column();
-                    // XXX ANSI!
                     let lines = self.end_line() - self.point_line();
-                    self.echo(&format!("\x1b[{lines}A"));
+                    self.echo_codes(|t, out| t.cursor_up(lines, out));
                     if columns > 0 {
-                        self.echo(&format!("\x1b[{columns}D"));
+                        self.echo_codes(|t, out| t.cursor_left(columns, out));
                     } else if columns < 0 {
                         let columns = -columns;
-                        self.echo(&format!("\x1b[{columns}C"));
+                        self.echo_codes(|t, out| t.cursor_right(columns, out));
                     }
                 }
                 // Insert character at point, echo if necessary.
@@ -1689,7 +1725,7 @@ impl Telnet {
             self.set_point(self.0.point.load(Ordering::Relaxed) + 1); // Change point in buffer.
             if self.point_column() != 0 {
                 // Advance cursor on current line.
-                self.echo("\x1b[C"); // XXX ANSI!
+                self.echo_codes(|t, out| t.cursor_right_one(out));
             } else {
                 // Move to start of next screen line.
                 self.echo("\r\n");
@@ -1706,7 +1742,10 @@ impl Telnet {
             } else {
                 // Move to end of previous screen line.
                 let columns = self.width() - 1;
-                self.echo(&format!("\x1b[A\x1b[{columns}C")); // XXX ANSI!
+                self.echo_codes(|t, out| {
+                    t.cursor_up_one(out);
+                    t.cursor_right(columns, out);
+                });
             }
             self.set_point(self.0.point.load(Ordering::Relaxed) - 1); // Change point in buffer.
         }
@@ -1725,7 +1764,7 @@ impl Telnet {
         if self.end() != 0 && !self.at_end() {
             let (point, free) = (self.0.point.load(Ordering::Relaxed), self.free());
 
-            self.echo("\x1b[P"); // Delete character. // XXX ANSI!
+            self.echo_codes(|t, out| t.delete_char(out)); // Delete character.
             // Make room for the new character if necessary.
             if !self.at_end() {
                 let mut lines = self.end_line() - self.point_line();
@@ -1735,23 +1774,28 @@ impl Telnet {
                     lines -= 1;
                     // Go to the end of the current line.
                     let columns = self.width() - 1;
-                    self.echo(&format!("\r\x1b[{columns}C")); // XXX ANSI!
+                    self.echo_codes(|t, out| {
+                        out.push('\r');
+                        t.cursor_right(columns, out);
+                    });
                     wrap += self.width(); // Find wrapped character.
                     self.echo_char(if wrap < free as i32 { self.data_at(wrap as usize) } else { SPACE }); // Echo wrapped character.
                     // Force line wrap and delete a character.
-                    self.echo(" \x08\x1b[P"); // XXX ANSI!
+                    self.echo_codes(|t, out| {
+                        out.push_str(" \x08");
+                        t.delete_char(out);
+                    });
                 }
                 if self.end_line() > self.point_line() {
                     // Move cursor back to point.
                     let columns = -self.point_column();
-                    // XXX ANSI!
                     let lines = self.end_line() - self.point_line();
-                    self.echo(&format!("\x1b[{lines}A"));
+                    self.echo_codes(|t, out| t.cursor_up(lines, out));
                     if columns > 0 {
-                        self.echo(&format!("\x1b[{columns}D"));
+                        self.echo_codes(|t, out| t.cursor_left(columns, out));
                     } else if columns < 0 {
                         let columns = -columns;
-                        self.echo(&format!("\x1b[{columns}C"));
+                        self.echo_codes(|t, out| t.cursor_right(columns, out));
                     }
                 }
             }
@@ -2256,7 +2300,7 @@ impl Telnet {
                     '[' | 'O' => self.set_state(TelnetState::CSI),
                     CONTROL_L => {
                         self.undraw_input();
-                        self.output("\x1b[H\x1b[J"); // XXX ANSI!
+                        self.output_codes(|t, out| t.clear_screen(out));
                         self.redraw_input();
                         self.set_state(TelnetState::Data);
                     }
