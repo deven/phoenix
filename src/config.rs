@@ -34,7 +34,7 @@ const CONFIG_FILE: &str = "config.toml";
 pub struct Config {
     pub config_file: Option<PathBuf>, // configuration file, if it isn't the usual one
     pub lib_dir: PathBuf,             // directory the server runs in
-    pub debug: bool,                  // run in the foreground?
+    pub daemonize: bool,              // run in the background?
     pub user: Option<String>,         // user to run as, if started by root
     pub log: String,                  // what to log
     pub bind_addr: IpAddr,            // address to listen on
@@ -86,7 +86,7 @@ impl Default for Config {
         Config {
             config_file: None,
             lib_dir: PathBuf::from(LIBDIR),
-            debug: false,
+            daemonize: false,
             user: None,
             log: String::from("info"),
             bind_addr: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
@@ -105,7 +105,7 @@ impl Default for Config {
 #[command(name = "Phoenix", version = concat!(env!("CARGO_PKG_VERSION"), " (Rust version)"), about, args_override_self = true)]
 #[serde(default, deny_unknown_fields)]
 pub struct Options {
-    /// Do nothing if a server is running already (to start it from cron)
+    /// Do nothing if a server is running already, and run in the background otherwise (to start it from cron)
     #[arg(long)]
     #[serde(skip)]
     pub cron: bool,
@@ -119,9 +119,9 @@ pub struct Options {
     #[arg(long, value_name = "DIR", env = "PHOENIX_LIB_DIR", help = format!("Library directory, with the password file and the logs [default: {LIBDIR}]"))]
     pub lib_dir: Option<PathBuf>,
 
-    /// Run in the foreground
-    #[arg(long, value_name = "BOOL", env = "PHOENIX_DEBUG", num_args = 0..=1, require_equals = true, default_missing_value = "true", value_parser = BoolishValueParser::new())]
-    pub debug: Option<bool>,
+    /// Run in the background
+    #[arg(long, value_name = "BOOL", env = "PHOENIX_DAEMONIZE", num_args = 0..=1, require_equals = true, default_missing_value = "true", value_parser = BoolishValueParser::new())]
+    pub daemonize: Option<bool>,
 
     /// User to run as once the port is open, if started by root
     #[arg(long, value_name = "USER", env = "PHOENIX_USER")]
@@ -259,7 +259,8 @@ impl Config {
         let config = Config {
             config_file,
             lib_dir: absolute_path(&options.lib_dir.or(file.lib_dir).unwrap_or(defaults.lib_dir))?,
-            debug: options.debug.or(file.debug).unwrap_or(defaults.debug),
+            // (Cron would wait for a server in the foreground, so only another option keeps it there.)
+            daemonize: options.daemonize.or(options.cron.then_some(true)).or(file.daemonize).unwrap_or(defaults.daemonize),
             user: options.user.or(file.user),
             log: options.log.or(file.log).unwrap_or(defaults.log),
             bind_addr: match (options.bind_addr.or(file.bind_addr), options.ipv6.or(file.ipv6)) {
@@ -445,7 +446,7 @@ mod tests {
     #[test]
     fn test_options() {
         Options::command().debug_assert();
-        for args in [&["--telnet-port"][..], &["--telnet-port", "x"], &["--telnet-port", "65536"], &["--debug=maybe"], &["--nosuch"], &["extra"]] {
+        for args in [&["--telnet-port"][..], &["--telnet-port", "x"], &["--telnet-port", "65536"], &["--daemonize=maybe"], &["--nosuch"], &["extra"]] {
             assert!(Options::try_parse_from([&["phoenixd"], args].concat()).is_err(), "{args:?}");
         }
     }
@@ -462,14 +463,14 @@ mod tests {
 
     #[test]
     fn test_priority() {
-        let dir = directory("priority", "debug = true\nlog = \"warn\"\n[telnet]\nport = 1234\n");
+        let dir = directory("priority", "daemonize = true\nlog = \"warn\"\n[telnet]\nport = 1234\n");
         let lib_dir = dir.to_str().unwrap();
 
         // The file has priority over the defaults, and the command line over the file.
         let config = load(&["--lib-dir", lib_dir]).unwrap();
-        assert_eq!((config.debug, config.log.as_str(), config.telnet_port), (true, "warn", 1234));
-        let config = load(&["--lib-dir", lib_dir, "--telnet-port", "2345", "--debug=false", "--log", "debug"]).unwrap();
-        assert_eq!((config.debug, config.log.as_str(), config.telnet_port), (false, "debug", 2345));
+        assert_eq!((config.daemonize, config.log.as_str(), config.telnet_port), (true, "warn", 1234));
+        let config = load(&["--lib-dir", lib_dir, "--telnet-port", "2345", "--daemonize=false", "--log", "debug"]).unwrap();
+        assert_eq!((config.daemonize, config.log.as_str(), config.telnet_port), (false, "debug", 2345));
 
         // A file which is asked for replaces the usual one.  The library directory in it is relative to the file.
         let other = dir.join("other.toml");
@@ -523,12 +524,12 @@ mod tests {
         let file = dir.join(CONFIG_FILE);
         let lib_dir = dir.to_str().unwrap();
         for (text, expected) in [
-            ("debugg = true\n", "unknown field `debugg`"),
+            ("daemon = true\n", "unknown field `daemon`"),
             ("cron = true\n", "unknown field `cron`"),
             ("[telnet]\nprot = 23\n", "unknown field `prot`"),
             ("[telnet]\nport = 70000\n", "invalid value: integer `70000`"),
-            ("debug = \"maybe\"\n", "invalid type: string \"maybe\""),
-            ("debug\n", "TOML parse error at line 1"),
+            ("daemonize = \"maybe\"\n", "invalid type: string \"maybe\""),
+            ("daemonize\n", "TOML parse error at line 1"),
             ("[session]\ntime_format = \"short\"\n", "unknown variant `short`, expected one of `verbose`, `terse`, `both`"),
         ] {
             fs::write(&file, text).unwrap();
@@ -571,9 +572,27 @@ mod tests {
     }
 
     #[test]
+    fn test_daemonize() {
+        // The server runs in the foreground unless told otherwise, except from cron.
+        let dir = directory("daemonize", "");
+        let daemonize = |text: &str, args: &[&str]| {
+            fs::write(dir.join(CONFIG_FILE), text).unwrap();
+            load(&[&["--lib-dir", dir.to_str().unwrap()], args].concat()).unwrap().daemonize
+        };
+        assert!(!daemonize("", &[]));
+        assert!(daemonize("", &["--daemonize"]));
+        assert!(daemonize("daemonize = true", &[]));
+        assert!(!daemonize("daemonize = true", &["--daemonize=false"]));
+        assert!(daemonize("", &["--cron"]));
+        assert!(daemonize("daemonize = false", &["--cron"]));
+        assert!(!daemonize("", &["--cron", "--daemonize=false"]));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn test_restart_args() {
         // Restarting gives the same configuration, from another directory, and without "--cron".
-        let args = ["--cron", "--lib-dir", "some/dir", "--telnet-port", "1234", "--debug"];
+        let args = ["--cron", "--lib-dir", "some/dir", "--telnet-port", "1234", "--daemonize"];
         let config = load(&args).unwrap();
         let args = config.restart_args(args.map(OsString::from));
         let options = Options::try_parse_from([vec![OsString::from("phoenixd")], args.clone()].concat()).unwrap();

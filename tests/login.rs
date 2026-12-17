@@ -63,7 +63,7 @@ fn login_becomes_session() {
     fs::write("passwd", "alice::Alice:50\nadmin::Admin:100\n").unwrap();
 
     let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap().local_addr().unwrap().port();
-    let server = Server::new(Config { telnet_port: port, debug: true, ..Config::default() }).unwrap();
+    let server = Server::new(Config { telnet_port: port, ..Config::default() }).unwrap();
     thread::spawn(move || phoenix_cmc::run(&server));
 
     // Connections which close at any moment while signing on leave nothing behind.  (Sessions of guests can't be detached.)

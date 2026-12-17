@@ -459,9 +459,9 @@ impl Server {
 
         // Setup signal handlers.  (Signals with a handler which is never checked are effectively ignored.)
         let _sighup = handle_signal(SignalKind::hangup())?;
-        let _sigint = handle_signal(SignalKind::interrupt())?;
         let _sigpipe = handle_signal(SignalKind::pipe())?;
         let _sigalrm = handle_signal(SignalKind::alarm())?;
+        let mut sigint = handle_signal(SignalKind::interrupt())?; // (Ctrl-C, when running in the foreground)
         let mut sigquit = handle_signal(SignalKind::quit())?;
         let mut sigterm = handle_signal(SignalKind::terminate())?;
 
@@ -495,6 +495,7 @@ impl Server {
                 () = sleep_until(accept_at.unwrap_or_else(Instant::now)), if accept_at.is_some() => accept_at = None,
                 Some(msg) = rx.recv() => self.handle(msg)?,
                 () = self.0.ready.notified() => {}
+                _ = sigint.recv() => self.signal(SignalKind::interrupt()),
                 _ = sigquit.recv() => self.signal(SignalKind::quit()),
                 _ = sigterm.recv() => self.signal(SignalKind::terminate()),
             }

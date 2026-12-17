@@ -55,10 +55,11 @@ original C++ version is in the `C++` directory.)  To build and install it:
     install target/release/phoenixd /usr/local/sbin
     install target/release/makepw /usr/local/bin
 
-Then run `phoenixd`.  It runs in the background, with its library directory,
-`/usr/local/lib/phoenix`, as its current directory.  The log files are in the
-`logs` directory in there, and `log` is a link to the latest one.  Users
-connect with `telnet <host> 9999`.
+Then run `phoenixd`, or `phoenixd --daemonize` to run it in the background.  In
+the foreground, Ctrl-C shuts it down, after a warning to the users.  It runs
+with its library directory, `/usr/local/lib/phoenix`, as its current directory.
+The log files are in the `logs` directory in there, and `log` is a link to the
+latest one.  Users connect with `telnet <host> 9999`.
 
 ### Configuration
 
@@ -86,7 +87,8 @@ The server refuses to run as root unless it is told which user to run as.  With
 as the standard port 23, and runs as that user once the port is open.
 
 To start the server from `cron`, for example every few minutes in case it isn't
-running, use `phoenixd --cron`.  This does nothing if it is.
+running, use `phoenixd --cron`.  This does nothing if it is, and runs the server
+in the background if it isn't.
 
 ### User accounts
 

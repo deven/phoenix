@@ -72,7 +72,7 @@ pub fn open_log(filter: Targets) -> Result<(), StartupError> {
     if let Err(e) = symlink(&filename, "log") {
         return Err(StartupError::LinkLog(filename, e));
     }
-    eprintln!("Logging on \"{filename}\".");
+    let _ = writeln!(io::stderr(), "Logging on \"{filename}\"."); // (The terminal can be gone if the server was restarted.)
 
     if FILTER.get().is_none() {
         start_logging();

@@ -122,7 +122,7 @@ fn unacknowledged_output_is_reviewed() {
     fs::write("passwd", "alice::Alice:50\nbob::Bob:50\n").unwrap();
 
     let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap().local_addr().unwrap().port();
-    let server = Server::new(Config { telnet_port: port, debug: true, ..Config::default() }).unwrap();
+    let server = Server::new(Config { telnet_port: port, ..Config::default() }).unwrap();
     thread::spawn(move || phoenix_cmc::run(&server));
 
     let mut bob = Client::new(port);

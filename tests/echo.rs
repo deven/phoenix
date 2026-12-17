@@ -50,7 +50,7 @@ fn read(stream: &mut TcpStream) -> (String, Vec<u8>) {
 #[test]
 fn echo_changes_in_order() {
     let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap().local_addr().unwrap().port();
-    let server = Server::new(Config { telnet_port: port, debug: true, ..Config::default() }).unwrap();
+    let server = Server::new(Config { telnet_port: port, ..Config::default() }).unwrap();
     thread::spawn(move || phoenix_cmc::run(&server));
 
     // Everything is echoed once.  Until the client has agreed that the server does it, the client does, so the server doesn't echo a

@@ -27,7 +27,7 @@ fn connections_over_both() {
             return;
         }
     };
-    let server = Server::new(Config { bind_addr: IpAddr::V6(Ipv6Addr::UNSPECIFIED), telnet_port: port, debug: true, ..Config::default() }).unwrap();
+    let server = Server::new(Config { bind_addr: IpAddr::V6(Ipv6Addr::UNSPECIFIED), telnet_port: port, ..Config::default() }).unwrap();
     {
         let server = server.clone();
         thread::spawn(move || phoenix_cmc::run(&server));

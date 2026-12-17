@@ -35,6 +35,7 @@ const LISTEN_FDS_START: RawFd = 3;
 pub struct Inherited {
     telnet: Vec<OwnedFd>,  // sockets which may be listening for TELNET connections
     lock: Option<OwnedFd>, // lock file
+    pub restarted: bool,   // did a server restart itself as this one?
 }
 
 impl Inherited {
@@ -47,6 +48,7 @@ impl Inherited {
         let mut inherited = Self::default();
         let variable = |name| std::env::var(name).unwrap_or_default();
         let files = parse_restart(&variable(RESTART_VARIABLE), process::id());
+        inherited.restarted = !files.is_empty();
         let files = if files.is_empty() { parse_systemd(&variable("LISTEN_PID"), &variable("LISTEN_FDS"), process::id()) } else { files };
         for (name, fd) in files {
             // SAFETY: The caller makes sure that nothing else in this process owns the file.  If it isn't open, this fails.
@@ -169,7 +171,7 @@ mod tests {
         let client = std::net::TcpStream::connect(addr).unwrap();
 
         // Only the one which listens on the right address will do.
-        let mut inherited = Inherited { telnet: vec![file.into(), client.into(), other.into(), listener.into()], lock: None };
+        let mut inherited = Inherited { telnet: vec![file.into(), client.into(), other.into(), listener.into()], lock: None, restarted: true };
         assert_eq!(inherited.listener(addr).unwrap().local_addr().unwrap(), addr);
         assert!(inherited.listener(addr).is_none());
     }
@@ -182,10 +184,10 @@ mod tests {
         file.try_lock().unwrap();
 
         // The file is still locked, and no other file will do.
-        let mut inherited = Inherited { telnet: Vec::new(), lock: Some(file.into()) };
+        let mut inherited = Inherited { telnet: Vec::new(), lock: Some(file.into()), restarted: true };
         let file = inherited.lock(filename).unwrap();
         assert!(File::open(filename).unwrap().try_lock().is_err());
-        let mut inherited = Inherited { telnet: Vec::new(), lock: Some(file.into()) };
+        let mut inherited = Inherited { telnet: Vec::new(), lock: Some(file.into()), restarted: true };
         assert!(inherited.lock("/dev/null").is_none());
         fs::remove_file(&path).unwrap();
     }

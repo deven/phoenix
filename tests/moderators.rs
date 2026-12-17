@@ -45,7 +45,7 @@ impl Client {
 #[test]
 fn creator_stays_moderator() {
     let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap().local_addr().unwrap().port();
-    let server = Server::new(Config { telnet_port: port, debug: true, ..Config::default() }).unwrap();
+    let server = Server::new(Config { telnet_port: port, ..Config::default() }).unwrap();
     thread::spawn(move || phoenix_cmc::run(&server));
 
     let mut alice = Client::new(port, "Alice");

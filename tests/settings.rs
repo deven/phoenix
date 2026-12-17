@@ -47,7 +47,7 @@ fn settings_are_used() {
     let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap().local_addr().unwrap().port();
     let server = Server::new(Config {
         telnet_port: port,
-        debug: true,
+
         terminal: TerminalConfig { width: 50, height: 30, min_width: 20 },
         time_format: TimeFormat::Terse,
         enable_guests: false,

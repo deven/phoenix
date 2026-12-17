@@ -33,7 +33,7 @@ impl Running {
 
         let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap().local_addr().unwrap().port();
         let mut command = Command::new(env!("CARGO_BIN_EXE_phoenixd"));
-        command.arg("--debug").arg("--lib-dir").arg(&dir).arg("--telnet-port").arg(port.to_string());
+        command.arg("--lib-dir").arg(&dir).arg("--telnet-port").arg(port.to_string());
         let process = command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
 
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -112,6 +112,16 @@ fn signal_replaces_later_shutdown() {
     assert!(output.contains("This server will shutdown in 5 seconds..."), "{output}");
     let log = server.finish(LIMIT);
     assert!(log.contains("Shutdown requested by signal 15 in 5 seconds."), "{log}");
+}
+
+#[test]
+fn interrupt_shuts_down() {
+    let mut server = Running::start("interrupt");
+    server.signal(Signal::SIGINT);
+    let output = server.read();
+    assert!(output.contains("This server will shutdown in 5 seconds..."), "{output}");
+    let log = server.finish(LIMIT);
+    assert!(log.contains("Shutdown requested by signal 2 in 5 seconds."), "{log}");
 }
 
 #[test]

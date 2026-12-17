@@ -25,7 +25,7 @@ use std::error::Error;
 use std::ffi::CString;
 use std::fmt;
 use std::fs::{self, DirBuilder, File, OpenOptions, TryLockError};
-use std::io::{self, ErrorKind};
+use std::io::{self, ErrorKind, Write};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::PathBuf;
 use std::process::exit;
@@ -301,11 +301,11 @@ pub fn main() {
     }
 }
 
-// Start the server, in the background unless debugging, and run it.  If started by cron, do nothing if there is a server
+// Start the server, in the background if it is to be a daemon, and run it.  If started by cron, do nothing if there is a server
 // running already.
 pub fn start(config: Config, mut inherited: Inherited, cron: bool) -> Result<(), PhoenixError> {
     let port = config.telnet_port;
-    let debug = config.debug;
+    let daemonize = config.daemonize && !inherited.restarted; // (A restarted server stays where it was.)
 
     // Act as the user to run as, if started by root.
     let user = user_to_run_as(config.user.as_deref(), geteuid())?;
@@ -362,9 +362,10 @@ pub fn start(config: Config, mut inherited: Inherited, cron: bool) -> Result<(),
 
     let server = Server::with_files(config, listener, Some(lock));
 
-    // Fork subprocess and exit parent.
-    if debug {
+    // Fork subprocess and exit parent, if it is to run in the background.
+    if !daemonize {
         let pid = getpid();
+        let _ = write!(io::stderr(), "Started Phoenix server, version {VERSION}.\nListening for connections on TCP port {port}. (pid {pid})\n");
         info!("Started Phoenix server, version {VERSION}.");
         info!("Listening for connections on TCP port {port}. (pid {pid})");
     } else {

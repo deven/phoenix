@@ -7,8 +7,8 @@
 # file.
 #lib_dir = "/usr/local/lib/phoenix"
 
-# Run in the foreground?
-debug = false
+# Run in the background?  (With "--cron", the server always does.)
+daemonize = false
 
 # User to run as, if started by root.  The port is opened before that, so it can be one which is reserved for root.  The
 # server doesn't run as root unless this is "root", which isn't recommended.

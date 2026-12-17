@@ -34,7 +34,7 @@ fn sign_on(port: u16, name: &str) -> TcpStream {
 #[test]
 fn messages_arrive_in_order() {
     let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap().local_addr().unwrap().port();
-    let server = Server::new(Config { telnet_port: port, debug: true, ..Config::default() }).unwrap();
+    let server = Server::new(Config { telnet_port: port, ..Config::default() }).unwrap();
     thread::spawn(move || phoenix_cmc::run(&server));
 
     // (Bob comes last in the discussion, after others who get each message before him.)

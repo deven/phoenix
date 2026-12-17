@@ -92,7 +92,7 @@ fn change_password() {
     let hash = || fs::read_to_string("passwd").unwrap().lines().find_map(|line| line.strip_prefix("alice:")?.split(':').next().map(String::from)).unwrap();
 
     let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap().local_addr().unwrap().port();
-    let server = Server::new(Config { telnet_port: port, debug: true, ..Config::default() }).unwrap();
+    let server = Server::new(Config { telnet_port: port, ..Config::default() }).unwrap();
     thread::spawn(move || phoenix_cmc::run(&server));
 
     // It isn't changed if any prompt is left empty, if the current password is wrong, or if the new ones differ.
