@@ -9,7 +9,6 @@
 
 use crate::atomic::{AtomicBTreeSet, AtomicText, AtomicTextOption, AtomicVec};
 use crate::session::{Session, SessionMsg};
-use crate::string::{from_latin1, isspace, latin1, scan_int, strerror};
 use crate::text::{Text, TextStr};
 use crate::timestamp::Timestamp;
 use arc_swap::ArcSwap;
@@ -118,7 +117,7 @@ impl User {
         if let Some(names) = names {
             for name in names.split(',') {
                 // Add a reserved name (trimmed), unless it's empty.
-                let name = name.trim_matches(isspace);
+                let name = name.trim();
                 if !name.is_empty() {
                     reserved.push(Text::new(name));
                 }
@@ -529,7 +528,7 @@ impl UserManagerObj {
     // Write the password file, and read it again.
     #[framed]
     async fn write(&mut self, lines: &str) -> Result<(), UserError> {
-        let contents = latin1(lines);
+        let contents = lines.chars().map(|c| c as u8).collect::<Vec<u8>>();
         self.last_size = contents.len() as u64;
         tokio::task::spawn_blocking(move || write_file(Path::new("."), "passwd", &contents))
             .await
@@ -579,8 +578,7 @@ impl UserManagerObj {
         if let Err(e) = &file
             && error != self.error
         {
-            let strerror = strerror(e);
-            warn!("UserManager::update_all(): passwd: {strerror}");
+            warn!("UserManager::update_all(): passwd: {e}");
         }
         self.error = error;
 
@@ -613,13 +611,22 @@ impl UserManagerObj {
         if let Some((stamp, pw)) = file {
             // (Each line is read whole, however long it is.)
             for (i, line) in pw.split_inclusive(|&byte| byte == b'\n').enumerate() {
-                let line = from_latin1(line);
+                let line: String = line.iter().map(|&byte| char::from(byte)).collect(); // (ISO Latin-1)
 
                 let mut fields = line.splitn(4, ':');
                 if !line.starts_with('#')
                     && let (Some(username), Some(password), Some(names), Some(privilege)) = (fields.next(), fields.next(), fields.next(), fields.next())
                 {
-                    self.update(&mut accounts, Some(i), username, Some(password), Some(names), None, scan_int(privilege).unwrap_or(0));
+                    // (There can be a comment after it, or further fields, which are ignored.  The field isn't logged: if the line is
+                    // wrong, it could be part of the password.)
+                    let privilege = privilege.split([':', '#']).next().unwrap_or_default().trim();
+                    let level = privilege.parse().unwrap_or_else(|_| {
+                        if !privilege.is_empty() {
+                            warn!("UserManager::update_all(): passwd: The privilege level of \"{username}\" isn't a number.  (using 0)");
+                        }
+                        0
+                    });
+                    self.update(&mut accounts, Some(i), username, Some(password), Some(names), None, level);
                 }
                 accounts.lines.push(line);
             }
@@ -691,8 +698,7 @@ impl fmt::Display for UserError {
         match self {
             Self::PasswordHash(err) => write!(f, "Password hashing failed: {err}"),
             Self::Write(err) => {
-                let strerror = strerror(err);
-                write!(f, "The password file can't be written: {strerror}")
+                write!(f, "The password file can't be written: {err}")
             }
             Self::NotDamaged => write!(f, "The password file isn't damaged"),
             Self::NotRead => write!(f, "No complete password file has been read since the server started"),
@@ -725,7 +731,7 @@ pub fn verify_password(input: &str, encrypted: &str) -> bool {
 fn verify_crypt_password(input: &str, encrypted: &str) -> bool {
     // This supports various crypt formats including DES, MD5, SHA-256, SHA-512, etc.  The password is checked as it was
     // typed, in ISO Latin-1.
-    pwhash::unix::verify(latin1(input), encrypted)
+    pwhash::unix::verify(input.chars().map(|c| c as u8).collect::<Vec<u8>>(), encrypted) // (ISO Latin-1)
 }
 
 // Password hashing for new passwords
@@ -930,7 +936,7 @@ mod tests {
     fn test_verify_password_as_typed() {
         // An accented character is one byte for crypt(), as in the C++ server.
         let typed = "caf\u{e9}";
-        let encrypted = pwhash::unix_crypt::hash_with("ab", latin1(typed)).unwrap();
+        let encrypted = pwhash::unix_crypt::hash_with("ab", typed.chars().map(|c| c as u8).collect::<Vec<u8>>()).unwrap();
         assert!(verify_password(typed, &encrypted));
         assert!(!verify_password("cafe", &encrypted));
     }

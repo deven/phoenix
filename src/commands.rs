@@ -16,7 +16,6 @@ use crate::phoenix::{getword, match_, system_uptime, trim};
 use crate::sendlist::{OrderedSet, Sendlist, parse_sendlist};
 use crate::server::task_list;
 use crate::session::{AwayState, DEFAULTS, Nuke, PasswdState, REPORT_IDLE_DEFAULT, Session, SessionMsg};
-use crate::string::{isspace, scan_int};
 use crate::terminal::Terminal;
 use crate::text::Text;
 use crate::timestamp::Timestamp;
@@ -190,7 +189,7 @@ impl Session {
         let mut idle = (now - self.idle_since()) / 60;
 
         let skip_space = |pos: &mut usize| {
-            while *pos < args.len() && isspace(args[*pos] as char) {
+            while *pos < args.len() && args[*pos].is_ascii_whitespace() {
                 *pos += 1;
             }
         };
@@ -284,7 +283,7 @@ impl Session {
             seconds = seconds * 10 + i64::from(digit);
             args = &args[1..];
         }
-        (args.trim_start_matches(isspace).is_empty() && seconds > 0).then_some(seconds)
+        (args.trim_start().is_empty() && seconds > 0).then_some(seconds)
     }
 
     // Do !restart command.
@@ -368,7 +367,7 @@ impl Session {
             terminal.output(&format!("Unknown setting: \"{name}\"\n"));
             return;
         }
-        match self.server().set(&name, args.trim_end_matches(isspace)).await {
+        match self.server().set(&name, args.trim_end()).await {
             Some(Ok(before)) => {
                 let who = self.name_user();
                 let (before, value) = (setting(&before).unwrap_or_default(), setting(&self.server().config()).unwrap_or_default());
@@ -446,7 +445,7 @@ impl Session {
         // Parse name the same way as /send.
         let mut target = String::new();
         parse_sendlist(args, &mut target);
-        let target = target.trim_matches(isspace);
+        let target = target.trim();
 
         match self.find_session(target) {
             (Some(session), _) => {
@@ -505,12 +504,12 @@ impl Session {
                 terminal.output("Usage: /set echo=[on|off]\n");
             }
         } else if match_(&mut var, "height", 0) {
-            if scan_int(args).unwrap_or(0) <= 0 {
+            let Some(height) = args.trim().parse().ok().filter(|&height| height > 0) else {
                 terminal.output("Usage: /set height=<number of rows>\n");
                 return;
-            }
+            };
             terminal.skip_history(); // This is about the terminal itself.
-            let height = terminal.set_new_height(scan_int(args).unwrap_or(0));
+            let height = terminal.set_new_height(height);
             terminal.output(&format!("Terminal height is now set to {height}.\n"));
         } else if match_(&mut var, "idle", 0) {
             self.set_idle(terminal, args);
@@ -529,12 +528,12 @@ impl Session {
         } else if match_(&mut var, "uptime", 0) {
             terminal.output("Server uptime is a readonly variable.\n");
         } else if match_(&mut var, "width", 0) {
-            if scan_int(args).unwrap_or(0) <= 0 {
+            let Some(width) = args.trim().parse().ok().filter(|&width| width > 0) else {
                 terminal.output("Usage: /set width=<number of columns>\n");
                 return;
-            }
+            };
             terminal.skip_history(); // This is about the terminal itself.
-            let width = terminal.set_new_width(scan_int(args).unwrap_or(0));
+            let width = terminal.set_new_width(width);
             terminal.output(&format!("Terminal width is now set to {width}.\n"));
         } else {
             terminal.output(&format!("Unknown system variable: \"{var}\"\n"));
@@ -771,7 +770,7 @@ impl Session {
             // Check for categorical keywords (which may be separated by spaces); anything else is treated as a name, up
             // to the next comma.
             while !args.is_empty() {
-                args = args.trim_start_matches(isspace); // Skip leading whitespace.
+                args = args.trim_start(); // Skip leading whitespace.
                 if args.is_empty() {
                     break;
                 }
@@ -1401,9 +1400,9 @@ impl Session {
     #[framed]
     pub async fn do_blurb(&self, terminal: &mut Terminal, start: &str, entry: bool) {
         USER_MANAGER.update_all().await; // Update user accounts.  (The name is checked against the reserved names.)
-        let start = start.trim_start_matches(isspace);
+        let start = start.trim_start();
         if !start.is_empty() {
-            let blurb = start.trim_end_matches(isspace);
+            let blurb = start.trim_end();
             if blurb.eq_ignore_ascii_case("off") {
                 if entry || self.has_blurb() {
                     self.reset_idle(terminal, REPORT_IDLE_DEFAULT);
@@ -1813,7 +1812,7 @@ impl Session {
     #[framed]
     pub async fn do_rename(&self, terminal: &mut Terminal, args: &str) {
         let Some(user) = self.user() else { return };
-        let args = args.trim_matches(isspace);
+        let args = args.trim();
 
         if args.is_empty() {
             terminal.output("Usage: /rename <name>\n");
@@ -2407,7 +2406,7 @@ Type "/help <command>" for more information about a particular command.
         self.set_last_explicit(last_explicit);
 
         // Remove trailing whitespace.  (Only a single leading space is removed, by message_start().)
-        let line = line.trim_end_matches(isspace);
+        let line = line.trim_end();
 
         // Use last sendlist if none specified.
         if send.is_empty() {
@@ -2443,9 +2442,9 @@ pub fn message_start<'a>(line: &'a str, sendlist: &mut String, last_explicit_sen
     *is_explicit = false; // Assume implicit sendlist.
 
     // Attempt to detect smileys that shouldn't be sendlists...
-    if !line.starts_with(|c: char| c.is_ascii_alphabetic() || isspace(c)) {
+    if !line.starts_with(|c: char| c.is_ascii_alphabetic() || c.is_whitespace()) {
         // Only compare initial non-whitespace characters.
-        let smiley = &line[..line.find(isspace).unwrap_or(line.len())];
+        let smiley = &line[..line.find(char::is_whitespace).unwrap_or(line.len())];
 
         // Just special-case a few smileys... (The smiley must match exactly.)
         if [":-)", ":-(", ":-P", ";-)", ":_)", ":_(", ":)", ":(", ":P", ";)"].contains(&smiley) {

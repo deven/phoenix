@@ -15,7 +15,6 @@ use crate::inherit::Inherited;
 use crate::logging::{close_log, open_log, report, start_logging};
 use crate::server::{Server, is_port_busy};
 use crate::session::Session;
-use crate::string::{isspace, scan_int, strerror};
 use clap::Parser;
 use nix::errno::Errno;
 use nix::sys::wait::{WaitStatus, wait};
@@ -113,8 +112,7 @@ impl fmt::Display for StartupError {
             Self::Fork(err) => (String::from("main(): fork()"), err),
             Self::Runtime(err) => (String::from("main(): tokio runtime"), err),
         };
-        let strerror = strerror(err);
-        write!(f, "{what}: {strerror}")
+        write!(f, "{what}: {err}")
     }
 }
 
@@ -229,21 +227,23 @@ pub fn quit(server: &Server, sig: i32) {
 
 // Get system uptime, if available.
 pub fn system_uptime() -> i64 {
-    fs::read_to_string("/proc/uptime").ok().and_then(|uptime| scan_int(&uptime)).map_or(0, i64::from)
+    // (The first number is the uptime in seconds, with decimals.)
+    let uptime = fs::read_to_string("/proc/uptime").unwrap_or_default();
+    uptime.split('.').next().and_then(|seconds| seconds.parse().ok()).unwrap_or(0)
 }
 
 pub fn trim(input: &mut &str) {
-    *input = input.trim_start_matches(isspace).trim_end_matches(isspace);
+    *input = input.trim();
 }
 
 pub fn getword<'a>(input: &mut &'a str, separator: char) -> Option<&'a str> {
-    *input = input.trim_start_matches(isspace);
-    let p = &input[..input.find(|c| isspace(c) || c == separator).unwrap_or(input.len())];
+    *input = input.trim_start();
+    let p = &input[..input.find(|c: char| c.is_whitespace() || c == separator).unwrap_or(input.len())];
     *input = &input[p.len()..];
     if !input.is_empty() {
-        *input = input.trim_start_matches(isspace);
+        *input = input.trim_start();
         *input = input.trim_prefix(separator);
-        *input = input.trim_start_matches(isspace);
+        *input = input.trim_start();
     }
     if p.is_empty() { None } else { Some(p) }
 }
@@ -258,7 +258,7 @@ pub fn match_(input: &mut &str, keyword: &str, min: usize) -> bool {
         let (rest, more) = (p.as_str(), q.as_str());
         let Some(k) = q.next() else { break };
         match p.next() {
-            Some(c) if !isspace(c) => {
+            Some(c) if !c.is_whitespace() => {
                 if !c.eq_ignore_ascii_case(&k) {
                     return false;
                 }
@@ -271,10 +271,10 @@ pub fn match_(input: &mut &str, keyword: &str, min: usize) -> bool {
         i += 1;
     }
     let p = p.as_str();
-    if (p.starts_with(|c| !isspace(c)) && q.as_str().is_empty()) || i < min {
+    if (p.starts_with(|c: char| !c.is_whitespace()) && q.as_str().is_empty()) || i < min {
         return false;
     }
-    *input = p.trim_start_matches(isspace);
+    *input = p.trim_start();
     true
 }
 
@@ -453,7 +453,7 @@ mod tests {
         fs::remove_file(&path).unwrap();
 
         let err = lock_server("/nonexistent/lock", false).unwrap_err();
-        assert_eq!(err.to_string(), "lock(\"/nonexistent/lock\"): No such file or directory");
+        assert_eq!(err.to_string(), "lock(\"/nonexistent/lock\"): No such file or directory (os error 2)");
     }
 
     #[test]
@@ -475,6 +475,11 @@ mod tests {
         let mut input = "  hello world \t";
         trim(&mut input);
         assert_eq!(input, "hello world");
+
+        // A non-breaking space can't make a name look like another one.
+        let mut input = "Bob\u{a0}";
+        trim(&mut input);
+        assert_eq!(input, "Bob");
     }
 
     #[test]

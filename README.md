@@ -97,7 +97,11 @@ The file `passwd` in the library directory has a line for each account:
 The password is encrypted with `makepw`.  An empty one means that none is
 needed.  Reserved names are separated by commas, and nobody else can use them;
 the first one is the default name of the user.  Administrators have privilege
-level 50 or more.  Lines which start with `#` are comments.
+level 50 or more.
+
+Lines which start with `#` are comments.  A line can also have further fields
+or a comment after the privilege level, for your own notes.  The server ignores
+them, and keeps them when a password is changed.
 
 Changes of this file are noticed within a few seconds.  It must end with a
 newline, or it is taken to be incomplete and isn't used.  Users can change

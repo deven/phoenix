@@ -12,7 +12,6 @@
 
 use phoenix_cmc::Config;
 use phoenix_cmc::server::Server;
-use phoenix_cmc::string::{from_latin1, latin1};
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
@@ -29,6 +28,11 @@ enum Step {
 }
 
 use Step::*;
+
+// Decode ISO Latin-1.
+fn latin1(bytes: &[u8]) -> String {
+    bytes.iter().map(|&byte| char::from(byte)).collect()
+}
 
 const fn assert_send_sync_static<T: std::marker::Send + Sync + 'static>() {}
 const _: () = {
@@ -494,7 +498,7 @@ fn transcript() {
                 stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
                 connections.insert(name, stream);
             }
-            Send(name, data) => connections.get_mut(name).unwrap().write_all(&latin1(data)).unwrap(),
+            Send(name, data) => connections.get_mut(name).unwrap().write_all(&data.chars().map(|c| c as u8).collect::<Vec<u8>>()).unwrap(),
             Expect(name, expected) => {
                 let mut buf = vec![0; expected.chars().count()];
                 let mut len = 0;
@@ -504,12 +508,12 @@ fn transcript() {
                         _ => break,
                     }
                 }
-                assert_eq!(mask(&from_latin1(&buf[..len])), mask(expected), "step {step} ({name})");
+                assert_eq!(mask(&latin1(&buf[..len])), mask(expected), "step {step} ({name})");
             }
             Eof(name) => {
                 let mut buf = [0; 1024];
                 let len = connections.get_mut(name).unwrap().read(&mut buf).unwrap();
-                assert_eq!(from_latin1(&buf[..len]), "", "step {step} ({name})");
+                assert_eq!(latin1(&buf[..len]), "", "step {step} ({name})");
             }
         }
     }

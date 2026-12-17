@@ -133,6 +133,13 @@ fn terminal_conversation() {
     let data = read(&mut alice);
     assert_eq!(text(&data), "/set width=100\r\nTerminal width is now set to 100.\r\n");
 
+    // It takes a number, and nothing else.
+    for value in ["80x", "x", "0", "-5", "99999999999", ""] {
+        alice.write_all(format!("/set width={value}\r\n").as_bytes()).unwrap();
+        let data = text(&read(&mut alice));
+        assert!(data.contains("Usage: /set"), "{data}");
+    }
+
     // A command which displays more than the terminal's settings is recorded.
     alice.write_all(b"/display width,version\r\n").unwrap();
     let data = read(&mut alice);

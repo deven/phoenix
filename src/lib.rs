@@ -56,7 +56,6 @@ pub mod phoenix;
 pub mod sendlist;
 pub mod server;
 pub mod session;
-pub mod string;
 pub mod telnet;
 pub mod terminal;
 pub mod text;

@@ -14,7 +14,6 @@ use crate::output::*;
 use crate::phoenix::match_;
 use crate::sendlist::parse_sendlist;
 use crate::session::Session;
-use crate::string::isspace;
 use crate::terminal::Terminal;
 use crate::text::{Text, fold_case};
 use crate::timestamp::Timestamp;
@@ -535,7 +534,7 @@ impl DiscussionObj {
             parse_sendlist(args, &mut names);
             let mut count = 0;
             for user in names.split(SEPARATOR) {
-                let mut user = user.trim_matches(isspace);
+                let mut user = user.trim();
                 if user.is_empty() {
                     continue; // Skip empty names.
                 }
@@ -609,7 +608,7 @@ impl DiscussionObj {
             parse_sendlist(args, &mut names);
             let mut count = 0;
             for user in names.split(SEPARATOR) {
-                let mut user = user.trim_matches(isspace);
+                let mut user = user.trim();
                 if user.is_empty() {
                     continue; // Skip empty names.
                 }
@@ -696,7 +695,7 @@ impl DiscussionObj {
             parse_sendlist(args, &mut names);
             let mut count = 0;
             for user in names.split(SEPARATOR) {
-                let user = user.trim_matches(isspace);
+                let user = user.trim();
                 if user.is_empty() {
                     continue; // Skip empty names.
                 }
@@ -739,7 +738,7 @@ impl DiscussionObj {
             parse_sendlist(args, &mut names);
             let mut count = 0;
             for user in names.split(SEPARATOR) {
-                let user = user.trim_matches(isspace);
+                let user = user.trim();
                 if user.is_empty() {
                     continue; // Skip empty names.
                 }

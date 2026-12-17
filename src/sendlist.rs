@@ -11,7 +11,6 @@ use crate::atomic::{AtomicText, AtomicVec};
 use crate::constants::*;
 use crate::discussion::Discussion;
 use crate::session::Session;
-use crate::string::isspace;
 use crate::text::Text;
 use std::collections::HashSet;
 use std::fmt::Write;
@@ -182,7 +181,7 @@ impl Sendlist {
         // Loop for each sendlist component.
         for start in typed.split(SEPARATOR) {
             // Ignore whitespace around names, and skip empty names.
-            let start = start.trim_matches(isspace);
+            let start = start.trim();
             if start.is_empty() {
                 continue;
             }

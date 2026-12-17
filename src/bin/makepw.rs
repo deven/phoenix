@@ -8,7 +8,6 @@
 //
 
 use phoenix_cmc::VERSION;
-use phoenix_cmc::string::from_latin1;
 use phoenix_cmc::user::hash_password;
 use std::ffi::OsString;
 use std::io::{self, Write};
@@ -76,7 +75,7 @@ fn main() {
     };
 
     // (The password is hashed as the server sees it: one ISO Latin-1 character for each byte.)
-    let Ok(hash) = hash_password(&from_latin1(&password)) else {
+    let Ok(hash) = hash_password(&password.iter().map(|&byte| char::from(byte)).collect::<String>()) else {
         eprintln!("Unable to encrypt password.");
         exit(1);
     };

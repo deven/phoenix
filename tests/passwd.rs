@@ -19,8 +19,8 @@ fn errors() -> Vec<String> {
 
 #[tokio::test]
 async fn unreadable_password_file() {
-    const MISSING: &str = "No such file or directory";
-    const DIRECTORY: &str = "Is a directory";
+    const MISSING: &str = "No such file or directory (os error 2)";
+    const DIRECTORY: &str = "Is a directory (os error 21)";
 
     let dir = std::env::temp_dir().join(format!("phoenix-passwd-test-{}", std::process::id()));
     fs::create_dir_all(dir.join("logs")).unwrap();
@@ -114,6 +114,16 @@ async fn unreadable_password_file() {
     manager.restore().await.unwrap();
     assert_eq!(fs::read("passwd").unwrap(), contents);
     assert_eq!(manager.get_user("ren\u{e9}").unwrap().priv_level(), -5);
+    let logged = errors();
+
+    // A privilege level which isn't a number is reported, without what is in the field, which could be part of the password.
+    // There can be a comment after it.
+    fs::write("passwd", "amy:x:Amy:50 # admin: yes\nben:x:Ben: 10 \ncal:x:Cal:# none\ndan:a:$argon2id$x:Dan:50\neve:x:Eve:50x\n").unwrap();
+    manager.update_all().await;
+    let level = |name| manager.get_user(name).unwrap().priv_level();
+    assert_eq!(["amy", "ben", "cal", "dan", "eve"].map(level), [50, 10, 0, 0, 0]);
+    let wrong = |name| format!("The privilege level of \"{name}\" isn't a number.  (using 0)");
+    assert_eq!(errors()[logged.len()..], [wrong("dan"), wrong("eve")]);
     let logged = errors();
 
     // All accounts can still be removed.

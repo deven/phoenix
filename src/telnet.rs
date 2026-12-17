@@ -16,7 +16,6 @@ use crate::constants::*;
 use crate::editor::{EchoControl, Editor, EditorMsg};
 use crate::login::Login;
 use crate::server::Server;
-use crate::string::strerror;
 use crate::terminal::{Terminal, TerminalType};
 use async_backtrace::frame;
 use crossbeam_utils::atomic::AtomicCell;
@@ -930,8 +929,7 @@ impl Telnet {
                     ErrorKind::WouldBlock | ErrorKind::Interrupted => {}
                     ErrorKind::ConnectionReset | ErrorKind::TimedOut => self.finish(),
                     _ => {
-                        let strerror = strerror(&e);
-                        warn!("Telnet::InputReady(): read(): {strerror}");
+                        warn!("Telnet::InputReady(): read(): {e}");
                         self.finish();
                     }
                 }
@@ -1337,8 +1335,7 @@ impl Telnet {
                     ErrorKind::WouldBlock | ErrorKind::Interrupted => {}
                     ErrorKind::ConnectionReset | ErrorKind::TimedOut => self.finish(),
                     _ => {
-                        let strerror = strerror(&e);
-                        warn!("Telnet::OutputReady(): write(): {strerror}");
+                        warn!("Telnet::OutputReady(): write(): {e}");
                         self.finish();
                     }
                 }

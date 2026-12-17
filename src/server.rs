@@ -17,7 +17,6 @@ use crate::logging::{close_log, set_filter};
 use crate::login::Login;
 use crate::phoenix::{SERVER_PATH, crash, duration, quit, system_uptime};
 use crate::session::{DEFAULTS, Session};
-use crate::string::strerror;
 use crate::telnet::Telnet;
 use crate::text::Text;
 use crate::timestamp::Timestamp;
@@ -103,8 +102,7 @@ impl fmt::Display for ServerError {
             Self::Signal(sig, err) => (format!("main(): signal({sig})"), err),
             Self::Restart(err) => (String::from(SERVER_PATH), err),
         };
-        let strerror = strerror(err);
-        write!(f, "{what}: {strerror}")
+        write!(f, "{what}: {err}")
     }
 }
 
@@ -266,8 +264,7 @@ impl Server {
         // Send output as it is written, without waiting to fill a packet: the connection is interactive, and each
         // character typed is echoed.
         if let Err(e) = stream.set_nodelay(true) {
-            let strerror = strerror(&e);
-            warn!("Server::open_telnet(): setsockopt(TCP_NODELAY): {strerror}");
+            warn!("Server::open_telnet(): setsockopt(TCP_NODELAY): {e}");
         }
 
         // Acknowledge input at once, too.  (This has to be repeated after
@@ -489,8 +486,7 @@ impl Server {
                     // are too many open files.  Wait a while first, and only report the error once.
                     Err(e) => {
                         if accept_error != Some(e.raw_os_error()) {
-                            let strerror = strerror(&e);
-                            warn!("Server::run(): accept(): {strerror}");
+                            warn!("Server::run(): accept(): {e}");
                             accept_error = Some(e.raw_os_error());
                         }
                         accept_at = Some(Instant::now() + ACCEPT_RETRY_TIME);

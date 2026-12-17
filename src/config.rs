@@ -12,7 +12,6 @@
 //
 
 use crate::phoenix::{LIBDIR, PORT};
-use crate::string::strerror;
 use clap::builder::BoolishValueParser;
 use clap::{Args, Parser, ValueEnum};
 use serde::Deserialize;
@@ -230,7 +229,7 @@ impl Error for ConfigError {
 impl fmt::Display for ConfigError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Read(path, err) => write!(f, "{}: {}", path.display(), strerror(err)),
+            Self::Read(path, err) => write!(f, "{}: {}", path.display(), err),
             Self::Parse(path, err) => write!(f, "{}: {}", path.display(), err.to_string().trim_end()),
             Self::Value(name, reason) => write!(f, "{name}: {reason}"),
             Self::Readonly(name) => write!(f, "{name} can't be changed while the server runs"),
@@ -568,7 +567,7 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
         assert!(load(&["--lib-dir", lib_dir]).is_ok());
         let error = load(&["--config-file", file.to_str().unwrap()]).unwrap_err().to_string();
-        assert_eq!(error, format!("{}: No such file or directory", file.display()));
+        assert_eq!(error, format!("{}: No such file or directory (os error 2)", file.display()));
     }
 
     #[test]

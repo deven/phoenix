@@ -14,7 +14,6 @@
 use crate::editor::Editor;
 use crate::login::Login;
 use crate::server::Server;
-use crate::string::strerror;
 use crate::telnet::Telnet;
 use std::fmt;
 use std::net::SocketAddr;
@@ -99,8 +98,7 @@ impl Connection {
                 Some(saddr)
             }
             Err(e) => {
-                let strerror = strerror(&e);
-                warn!(conn = id, "Connection::telnet(): getpeername(): {strerror}");
+                warn!(conn = id, "Connection::telnet(): getpeername(): {e}");
                 None
             }
         };
