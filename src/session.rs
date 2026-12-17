@@ -2855,7 +2855,7 @@ impl Session {
         parse_sendlist(args, &mut slist);
         let sendlist = Sendlist::new(self, &slist, false, true, true);
 
-        self.send_message(terminal, &sendlist, last_message.text());
+        self.send_message(terminal, &sendlist, last_message.text()).await;
     }
 
     // Do /oops command.
@@ -2899,8 +2899,8 @@ impl Session {
                 return;
             }
 
-            self.send_message(terminal, last_message.to(), &oops_text);
-            self.send_message(terminal, &sendlist, last_message.text());
+            self.send_message(terminal, last_message.to(), &oops_text).await;
+            self.send_message(terminal, &sendlist, last_message.text()).await;
             self.set_last_sendlist(Some(sendlist));
         }
     }
@@ -3406,11 +3406,12 @@ Type "/help <command>" for more information about a particular command.
             self.set_last_sendlist(Some(sendlist.clone()));
         }
 
-        self.send_message(terminal, &sendlist, line);
+        self.send_message(terminal, &sendlist, line).await;
     }
 
     // Send message to sendlist.
-    pub fn send_message(&self, terminal: &mut Terminal, sendlist: &Sendlist, msg: &str) {
+    #[framed]
+    pub async fn send_message(&self, terminal: &mut Terminal, sendlist: &Sendlist, msg: &str) {
         let mut recipients = OrderedSet::new();
         let now = Timestamp::now();
         let mut departed = String::new();
@@ -3531,12 +3532,12 @@ Type "/help <command>" for more information about a particular command.
         let out: Arc<Output> = last_message.into();
 
         // Send the message to the sessions first, and then to the members of each discussion.  (Each session displays a
-        // message once, however many ways it arrives.)
+        // message once, however many ways it arrives.)  It has arrived everywhere when this is done.
         for session in sendlist.sessions().iter() {
             session.enqueue(out.clone());
         }
         for discussion in sendlist.discussions().iter() {
-            discussion.deliver(out.clone(), Some(self.clone()));
+            discussion.deliver(out.clone(), self).await;
         }
     }
 }

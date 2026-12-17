@@ -35,15 +35,15 @@ pub struct Discussion(pub Arc<DiscussionInner>);
 // Messages to a discussion.
 #[derive(Debug)]
 pub enum DiscussionMsg {
-    Join(Request),                         // add a session to the members
-    Quit(Request),                         // remove a session from the members
-    Permit(Request),                       // /permit command
-    Depermit(Request),                     // /depermit command
-    Appoint(Request),                      // /appoint command
-    Unappoint(Request),                    // /unappoint command
-    Destroy(Request),                      // /destroy command
-    Leave(Session, oneshot::Sender<()>),   // remove a session which is closing, and reply when that is done
-    Deliver(Arc<Output>, Option<Session>), // deliver an output to the members, except the sender if given
+    Join(Request),                                      // add a session to the members
+    Quit(Request),                                      // remove a session from the members
+    Permit(Request),                                    // /permit command
+    Depermit(Request),                                  // /depermit command
+    Appoint(Request),                                   // /appoint command
+    Unappoint(Request),                                 // /unappoint command
+    Destroy(Request),                                   // /destroy command
+    Leave(Session, oneshot::Sender<()>),                // remove a session which is closing, and reply when that is done
+    Deliver(Arc<Output>, Session, oneshot::Sender<()>), // deliver a message to the members, except the sender, and reply when that is done
 }
 
 // Request from a session, made by an input line.
@@ -349,10 +349,16 @@ impl Discussion {
         }
     }
 
-    // Deliver an output to the members, excluding the sender if given.  (Everything sent to the members goes through the
-    // discussion's task, so they all get it in the same order.)
-    pub fn deliver(&self, out: Arc<Output>, sender: Option<Session>) {
-        let _ = self.0.tx.send(DiscussionMsg::Deliver(out, sender));
+    // Deliver a message to the members, except the sender.  (Everything sent to the members goes through the discussion's task, so
+    // they all get it in the same order.)
+    //
+    // When this is done, the message is in the mailbox of every member.  So whatever the sender does next comes after it, even if
+    // that goes straight to one of them.
+    #[framed]
+    pub async fn deliver(&self, out: Arc<Output>, sender: &Session) {
+        let (reply, delivered) = oneshot::channel();
+        let _ = self.0.tx.send(DiscussionMsg::Deliver(out, sender.clone(), reply));
+        let _ = delivered.await; // (An error means that the discussion has been destroyed.)
     }
 
     // Remove a session which is closing, without telling anyone.  (Whatever the session sent to the members before this
@@ -459,12 +465,9 @@ impl DiscussionObj {
                     self.discussion.remove_member(&session);
                     let _ = reply.send(());
                 }
-                DiscussionMsg::Deliver(out, sender) => {
-                    for member in self.discussion.members().iter() {
-                        if Some(member) != sender.as_ref() {
-                            member.enqueue(out.clone());
-                        }
-                    }
+                DiscussionMsg::Deliver(out, sender, reply) => {
+                    self.enqueue_others(out, &sender);
+                    let _ = reply.send(());
                 }
             }
         }
