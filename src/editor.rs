@@ -65,11 +65,14 @@ repr_u8_enum! {
 }
 
 // How far the server controls echoing of the user's input, which decides whether a password can be hidden.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum EchoControl {
-    Full,    // The server echoes input, and can stop.
-    Partial, // The server may not be the only one echoing input.
-    None,    // The client echoes input itself.
+repr_u8_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum EchoControl {
+        None = 0,    // The client echoes input itself.
+        Partial = 1, // The server may not be the only one echoing input.
+        Full = 2,    // The server echoes input, and can stop.
+    }
+    default = None
 }
 
 // Messages to an editor.  Everything outside the editor's own task tells it what to do with one of these; the editor
@@ -81,6 +84,8 @@ pub enum EditorMsg {
     EraseLine,                // from the connection: its protocol's command to erase the input line
     Interrupt,                // from the connection: its protocol's command to interrupt what is being done
     AbortOutput,              // from the connection: the client has aborted all output up to now
+    Echo(EchoControl),        // from the connection: who echoes input has been agreed with the client
+    SetEcho(bool),            // from the session: should the server echo input?
     Resized(i32, i32),        // from the connection: the width and height of the client's window
     Delivered(usize),         // from the connection: the client has acknowledged this many more entries of the session history
     Closed,                   // from the connection: it has closed
@@ -94,11 +99,12 @@ pub enum EditorMsg {
 // Input kept while the terminal is away.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Typed {
-    Char(char),  // a character of input
-    EraseChar,   // the connection's command to erase the last character
-    EraseLine,   // the connection's command to erase the input line
-    Interrupt,   // the connection's command to interrupt what is being done
-    AbortOutput, // the client's request to abort all output up to here
+    Char(char),        // a character of input
+    EraseChar,         // the connection's command to erase the last character
+    EraseLine,         // the connection's command to erase the input line
+    Interrupt,         // the connection's command to interrupt what is being done
+    AbortOutput,       // the client's request to abort all output up to here
+    Echo(EchoControl), // who echoes what comes after this
 }
 
 // What the editor of a connection is attached to: a login in progress, or a session.  (Input lines go to it.)
@@ -184,6 +190,7 @@ pub struct EditorInner {
     pub kill_ring: Mutex<VecDeque<String>>,                    // kill-ring
     pub state: AtomicU8,                                       // input state (data, or which sequence)
     pub undrawn: AtomicBool,                                   // input line undrawn for output?
+    pub echo: AtomicU8,                                        // does the server echo input? (EchoControl)
     pub do_echo: AtomicBool,                                   // should server be echoing?
 }
 
@@ -225,7 +232,8 @@ impl Editor {
             kill_ring: Mutex::new(VecDeque::new()),
             state: AtomicU8::new(EditorState::Data as u8), // input state = 0 (data)
             undrawn: AtomicBool::new(false),               // Input line not undrawn.
-            do_echo: AtomicBool::new(true),                // Do echoing, if ECHO option enabled.
+            echo: AtomicU8::new(EchoControl::None as u8),
+            do_echo: AtomicBool::new(true), // Do echoing, if ECHO option enabled.
         }))
     }
 
@@ -421,6 +429,8 @@ impl Editor {
             EditorMsg::EraseLine => self.typed(Typed::EraseLine),
             EditorMsg::Interrupt => self.typed(Typed::Interrupt),
             EditorMsg::AbortOutput => self.abort_output(),
+            EditorMsg::Echo(control) => self.typed(Typed::Echo(control)), // (This takes its place in the input.)
+            EditorMsg::SetEcho(flag) => self.change_echo(flag),
             EditorMsg::Resized(width, height) => {
                 if self.has_terminal() {
                     self.set_new_width(width);
@@ -488,7 +498,7 @@ impl Editor {
 
     // How far does the server control echoing of the user's input?
     pub fn echo_control(&self) -> EchoControl {
-        self.connection().map_or(EchoControl::None, |connection| connection.echo_control())
+        EchoControl::from(self.0.echo.load(Ordering::Relaxed))
     }
 
     // Prompt for a password, with echoing disabled.
@@ -506,13 +516,18 @@ impl Editor {
 
     // Is the server echoing the user's input?
     pub fn get_echo(&self) -> bool {
-        self.connection().is_some_and(|connection| connection.get_echo())
+        self.echo_control() == EchoControl::Full
     }
 
+    // Should the server echo the user's input?  (This is for the session.)
     pub fn set_echo(&self, flag: bool) {
-        if let Some(connection) = self.connection() {
-            connection.set_echo(flag);
-        }
+        self.send(EditorMsg::SetEcho(flag));
+    }
+
+    // Change whether the server echoes the user's input, whatever was agreed with the client.  (Only the editor's own task does this.)
+    fn change_echo(&self, flag: bool) {
+        let control = if flag { EchoControl::Full } else { EchoControl::None };
+        self.0.echo.store(control as u8, Ordering::Relaxed);
     }
 
     // Send the output so far to the connection, as an entry of the session history to be acknowledged.
@@ -626,7 +641,7 @@ impl Editor {
 
     // Should input be echoed right now?
     pub fn echoing(&self) -> bool {
-        self.connection().is_some_and(|connection| connection.get_echo()) && self.do_echo() && !self.undrawn()
+        self.get_echo() && self.do_echo() && !self.undrawn()
     }
 
     // echo output byte
@@ -1003,7 +1018,7 @@ impl Editor {
             return;
         }
         self.set_undrawn(true);
-        let lines = if self.connection().is_some_and(|connection| connection.get_echo()) && self.do_echo() {
+        let lines = if self.get_echo() && self.do_echo() {
             if self.start() == 0 && self.end() == 0 {
                 return;
             }
@@ -1040,6 +1055,11 @@ impl Editor {
         if !prompt.is_empty() {
             self.output(&prompt);
         }
+        self.draw_line();
+    }
+
+    // Draw the input line after the prompt.
+    fn draw_line(&self) {
         if self.end() != 0 {
             let data = self.data()[..self.free()].to_vec();
             self.echo_chars(&data);
@@ -1433,7 +1453,14 @@ impl Editor {
         while self.has_terminal() {
             let typed = self.0.typeahead.lock().pop_front();
             let Some(typed) = typed else { break };
+            let echo = self.get_echo();
             self.typed(typed);
+
+            // Until it was agreed that the server echoes input, the client did, so what was typed before that has been displayed
+            // already.  But a line which isn't finished belongs to the server now, so it is drawn at the prompt.
+            if matches!(typed, Typed::Echo(_)) && self.get_echo() && !echo {
+                self.draw_line();
+            }
         }
     }
 
@@ -1457,6 +1484,7 @@ impl Editor {
                 }
             }
             Typed::AbortOutput => self.output_aborted(),
+            Typed::Echo(control) => self.0.echo.store(control as u8, Ordering::Relaxed),
         }
     }
 
@@ -1907,9 +1935,7 @@ impl Editor {
                 match n {
                     CONTROL_E => {
                         // Toggle remote echo.
-                        if let Some(connection) = self.connection() {
-                            connection.set_echo(!connection.get_echo());
-                        }
+                        self.change_echo(!self.get_echo());
                     }
                     _ => self.output_char(BELL),
                 }

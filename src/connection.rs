@@ -11,7 +11,7 @@
 // SPDX-License-Identifier: MIT
 //
 
-use crate::editor::{EchoControl, Editor};
+use crate::editor::Editor;
 use crate::login::Login;
 use crate::server::Server;
 use crate::string::strerror;
@@ -159,26 +159,6 @@ impl Connection {
     pub fn fd(&self) -> RawFd {
         match &self.0.protocol {
             Protocol::Telnet(telnet) => telnet.fd(),
-        }
-    }
-
-    // How far does the server control echoing of the user's input?
-    pub fn echo_control(&self) -> EchoControl {
-        match &self.0.protocol {
-            Protocol::Telnet(telnet) => telnet.echo_control(),
-        }
-    }
-
-    // Is the server echoing the user's input?
-    pub fn get_echo(&self) -> bool {
-        match &self.0.protocol {
-            Protocol::Telnet(telnet) => telnet.get_echo(),
-        }
-    }
-
-    pub fn set_echo(&self, flag: bool) {
-        match &self.0.protocol {
-            Protocol::Telnet(telnet) => telnet.set_echo(flag),
         }
     }
 }

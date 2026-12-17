@@ -332,6 +332,7 @@ pub struct TelnetInner {
     pub tx: mpsc::UnboundedSender<ConnectionMsg>, // mailbox of this connection
     pub input: Mutex<Vec<u8>>,                    // input for the editor, collected while reading
     pub any_input: AtomicBool,                    // any input for the editor so far?
+    pub unechoed: AtomicBool,                     // did input which the server didn't echo leave the cursor within a line?
     pub skip_newline: AtomicBool,                 // skip the character after a carriage return which wasn't passed on?
     pub terminal: Mutex<Option<Terminal>>,        // terminal, until the connection is ready for a login
     pub fd: AtomicI32,                            // file descriptor
@@ -453,6 +454,7 @@ impl Telnet {
             self.0.lbin.store(TELNET_ENABLED, Ordering::Relaxed);
             self.0.rbin.store(TELNET_ENABLED, Ordering::Relaxed);
             self.0.echo.store(0, Ordering::Relaxed);
+            self.echo_changed();
             self.0.naws.store(0, Ordering::Relaxed);
             self.output(concat!(
                 "You don't appear to be running a telnet client.  Assuming raw ",
@@ -479,6 +481,12 @@ impl Telnet {
         self.0.lbin_callback.store(false, Ordering::Relaxed);
         self.0.rbin_callback.store(false, Ordering::Relaxed);
         self.0.echo_callback.store(false, Ordering::Relaxed);
+
+        // Until the server is to echo input, the client does, wherever the cursor is.  So if something has been typed by now, start on
+        // a new line.  (A raw TCP connection has sent a whole line.)
+        if !force && self.0.unechoed.load(Ordering::Relaxed) {
+            self.output("\n");
+        }
 
         // Announce guest account.
         if self.server().config().enable_guests {
@@ -530,12 +538,14 @@ impl Telnet {
     pub fn will_echo(&self) {
         self.negotiate(TelnetCommand::Will, TelnetOption::Echo);
         self.0.echo.store(self.echo_option() | TELNET_WILL_WONT, Ordering::Relaxed);
+        self.echo_changed();
     }
 
     // Send IAC WONT ECHO option sequence.
     pub fn wont_echo(&self) {
         self.negotiate(TelnetCommand::Wont, TelnetOption::Echo);
         self.0.echo.store(self.echo_option() & !TELNET_WILL_WONT, Ordering::Relaxed);
+        self.echo_changed();
     }
 
     // Send IAC WILL SUPPRESS-GO-AHEAD option sequence. (local)
@@ -752,6 +762,7 @@ impl Telnet {
             tx,
             input: Mutex::new(Vec::new()),
             any_input: AtomicBool::new(false),
+            unechoed: AtomicBool::new(false),
             skip_newline: AtomicBool::new(false),
             // Assume an ANSI terminal of the configured size.
             terminal: Mutex::new(Some(Terminal::new(Some(TerminalType::Ansi), server.config().terminal))),
@@ -822,12 +833,10 @@ impl Telnet {
         }
     }
 
-    pub fn get_echo(&self) -> bool {
-        self.echo_option() == TELNET_ENABLED
-    }
-
-    pub fn set_echo(&self, flag: bool) {
-        self.0.echo.store(if flag { TELNET_ENABLED } else { 0 }, Ordering::Relaxed);
+    // The state of the ECHO option has changed: tell the editor, after the input which came before that.
+    fn echo_changed(&self) {
+        self.flush_input();
+        self.editor().send(EditorMsg::Echo(self.echo_control()));
     }
 
     // Send a message to this connection.  (If the connection has gone, the message means nothing.)
@@ -1134,6 +1143,7 @@ impl Telnet {
                                     self.negotiate(TelnetCommand::Wont, TelnetOption::Echo);
                                 }
                             }
+                            self.echo_changed();
                             // Invoke this option's one-shot callback, if still armed.
                             if self.0.echo_callback.swap(false, Ordering::Relaxed) {
                                 self.check_options(false);
@@ -1272,6 +1282,9 @@ impl Telnet {
                     } else if !self.closing() {
                         // Anything else is input for the editor, which gets the whole of it in one piece.
                         self.0.any_input.store(true, Ordering::Relaxed);
+                        if self.echo_option() != TELNET_ENABLED {
+                            self.0.unechoed.store(n != RETURN && n != NEWLINE && n != NULL, Ordering::Relaxed);
+                        }
                         self.0.input.lock().push(n as u8);
                     }
                 }
