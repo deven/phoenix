@@ -1,6 +1,6 @@
 // -*- Rust -*-
 //
-// User class interface and implementation.
+// User accounts, and the password file.
 //
 // Copyright 1992-2026 Deven T. Corzine <deven@ties.org>
 //

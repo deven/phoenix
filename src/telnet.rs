@@ -1,6 +1,6 @@
 // -*- Rust -*-
 //
-// Telnet class interface and implementation.
+// The TELNET protocol: the connection to a client, with its options and commands.
 //
 // Copyright 1992-2026 Deven T. Corzine <deven@ties.org>
 //

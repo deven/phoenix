@@ -1,6 +1,6 @@
 // -*- Rust -*-
 //
-// Output and derived classes, interfaces and implementations.
+// Output which a session can receive: messages, notices of what others do, and responses to commands.
 //
 // Copyright 1992-2026 Deven T. Corzine <deven@ties.org>
 //

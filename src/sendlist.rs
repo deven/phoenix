@@ -1,6 +1,6 @@
 // -*- Rust -*-
 //
-// Sendlist class interface and implementation.
+// Sendlists: the users and discussions which a message is sent to.
 //
 // Copyright 1992-2026 Deven T. Corzine <deven@ties.org>
 //

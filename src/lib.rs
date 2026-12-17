@@ -9,10 +9,17 @@
 
 //! Phoenix CMC - Conferencing system server
 //!
-//! This is a port of the original C++ implementation of the Phoenix server.  The modules correspond to the original
-//! source files, except that the C++ utility classes (String, Pointer, List, Set, Hash) are replaced by types from the
-//! standard library, and the select()-based event loop is replaced by Tokio tasks.  That includes the queue of timed
-//! events (Event and EventQueue): a timed event is a task which sleeps until it is due.
+//! This began as a port of the C++ implementation of the Phoenix server, and still has most of its names.  But it isn't one
+//! loop which handles one event at a time.  Each of these has a task of its own, which acts on the messages it is sent:
+//!
+//! * the server as a whole ([`server`]), and the user accounts ([`user`])
+//! * each connection ([`connection`], with the protocol in [`telnet`]), and its line editor ([`editor`])
+//! * each login ([`login`]), until it is handed over to a session
+//! * each session ([`session`], with the commands in [`commands`]), as long as the user is signed on
+//! * each discussion ([`discussion`])
+//!
+//! Almost all data is only changed by the task it belongs to.  What others need to know is in shared objects, which they can
+//! read at any time.
 //!
 //! The server is configured with options on the command line, environment variables, and a file, `config.toml` in the
 //! library directory (see `config.example.toml`).  `phoenixd --help` lists them.  Some defaults can be set when it is built,

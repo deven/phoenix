@@ -1,6 +1,6 @@
 // -*- Rust -*-
 //
-// Session class interface and implementation.
+// Sessions: users who are signed on, whether attached to a connection or detached.
 //
 // Copyright 1992-2026 Deven T. Corzine <deven@ties.org>
 //

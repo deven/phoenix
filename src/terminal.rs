@@ -1,6 +1,6 @@
 // -*- Rust -*-
 //
-// Terminal class interface and implementation.
+// Terminal of a connection: it carries each input line to be processed, and the response back.
 //
 // Copyright 1992-2026 Deven T. Corzine <deven@ties.org>
 //

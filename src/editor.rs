@@ -1,6 +1,6 @@
 // -*- Rust -*-
 //
-// Editor class interface and implementation.
+// Line editor of a connection: the input line being typed, and the output displayed above it.
 //
 // Copyright 1992-2026 Deven T. Corzine <deven@ties.org>
 //

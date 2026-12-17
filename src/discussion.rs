@@ -1,6 +1,6 @@
 // -*- Rust -*-
 //
-// Discussion class interface and implementation.
+// Discussions: groups of users who get the messages sent to the discussion.
 //
 // Copyright 1992-2026 Deven T. Corzine <deven@ties.org>
 //

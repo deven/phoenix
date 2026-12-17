@@ -1,6 +1,6 @@
 // -*- Rust -*-
 //
-// Timestamp class interface and implementation.
+// Times, and how they are displayed.
 //
 // Copyright 1992-2026 Deven T. Corzine <deven@ties.org>
 //

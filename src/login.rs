@@ -1,6 +1,6 @@
 // -*- Rust -*-
 //
-// Login class interface and implementation.
+// Logins: the prompts which a new connection answers before it has a session.
 //
 // Copyright 1992-2026 Deven T. Corzine <deven@ties.org>
 //

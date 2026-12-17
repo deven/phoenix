@@ -1,6 +1,6 @@
 // -*- Rust -*-
 //
-// Name class interface.
+// Names of users, with their blurbs.
 //
 // Copyright 1992-2026 Deven T. Corzine <deven@ties.org>
 //
