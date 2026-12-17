@@ -7,12 +7,9 @@
 // SPDX-License-Identifier: MIT
 //
 
-use crate::atomic::{AtomicAbortHandleOption, AtomicEditorOption, AtomicLoginState, AtomicSessionOption, AtomicText, AtomicUserOption, AtomicVec};
+use crate::atomic::AtomicVec;
 use crate::constants::*;
 use crate::editor::Editor;
-use crate::outbuf::OutputBuffer;
-use crate::output::*;
-use crate::outstr::OutputStream;
 use crate::phoenix::{match_, trim};
 use crate::server::Server;
 use crate::session::{Session, SessionMsg};
@@ -20,48 +17,58 @@ use crate::terminal::Terminal;
 use crate::text::Text;
 use crate::timestamp::Timestamp;
 use crate::user::{USER_MANAGER, User};
-use async_backtrace::{frame, framed};
-use parking_lot::{Mutex, MutexGuard};
+use async_backtrace::framed;
 use std::fmt;
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, LazyLock};
-use tokio::time::sleep;
+use tokio::sync::mpsc::{self, error::SendError};
+use tokio::time::{Instant, timeout_at};
 use tracing::{Instrument, instrument};
 
 // Login states, which select the function to process an input line.
-repr_u8_enum! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-    pub enum LoginState {
-        AwaitingLogin = 0,
-        AwaitingPassword = 1,
-        AwaitingName = 2,
-        AwaitingBlurb = 3,
-        AwaitingTransferConfirmation = 4,
-    }
-    default = AwaitingLogin
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoginState {
+    AwaitingLogin,
+    AwaitingPassword,
+    AwaitingName,
+    AwaitingBlurb,
+    AwaitingTransferConfirmation,
+}
+
+// Messages to a login.
+#[derive(Debug)]
+pub enum LoginMsg {
+    InputLine(Terminal), // an input line, in the terminal it was typed on
+    Announce(String),    // an announcement to display
+    Detached,            // the connection has closed, or is closing
+}
+
+// How a login ends.
+#[derive(Debug)]
+pub enum LoginEnd {
+    Closed,          // The connection has closed, or is to be closed.
+    Attach(Session), // The connection goes to a session which is signed on already.
+    SignOn(Session), // The connection goes to a new session, which is to sign on.
+}
+
+// Can a name be used to sign on?
+#[derive(Debug)]
+pub enum NameCheck {
+    Available,
+    Unavailable,     // No.  (The reason has been given, and the next prompt set.)
+    Attach(Session), // It is the user's own session, which is to be attached to.
 }
 
 static LOGINS: LazyLock<AtomicVec<Login>> = LazyLock::new(AtomicVec::empty); // List of logins in progress.
 
 // Login handle.  (This is cheap to clone; all clones refer to the same login.)
-//
-// A login is the conversation with a new connection before it has a session: the login, password, name and blurb
-// prompts.  It ends by creating a session, by attaching the connection to an existing session, or by closing the
-// connection.  (This is not specific to the protocol of the connection.)
 #[derive(Clone)]
 pub struct Login(pub Arc<LoginInner>);
 
 // A login handle is formatted for debugging as a one-line summary, like the session and editor handles.
 impl fmt::Debug for Login {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let state = self.login_state();
-        match self.editor() {
-            Some(editor) => {
-                let fd = editor.fd();
-                write!(f, "Login({state:?}, fd {fd})")
-            }
-            None => write!(f, "Login({state:?}, closed)"),
-        }
+        let conn = self.0.conn;
+        write!(f, "Login(conn {conn})")
     }
 }
 
@@ -74,47 +81,58 @@ impl PartialEq for Login {
 
 impl Eq for Login {}
 
-// Data about a particular login.
+// What is known about a login outside its own task.
 #[derive(Debug)]
 pub struct LoginInner {
-    pub server: Server,                         // server this login belongs to
-    pub user: AtomicUserOption,                 // user for the login entered, if any
-    pub editor: AtomicEditorOption,             // editor of the connection for this login
-    pub login_state: AtomicLoginState,          // login state, for input processor
-    pub output_buffer: Mutex<OutputBuffer>,     // temporary output buffer
-    pub pending: OutputStream,                  // pending output stream
-    pub created: Timestamp,                     // time connected
-    pub login_timeout: AtomicAbortHandleOption, // login timeout task
-    pub attempts: AtomicU32,                    // login attempts
-    pub name: AtomicText,                       // name entered
-    pub attach_to: AtomicSessionOption,         // session which takes over the connection, once known
+    pub conn: usize,                         // number of the connection
+    pub tx: mpsc::UnboundedSender<LoginMsg>, // mailbox of this login
+}
+
+// Login actor: the conversation with a new connection before it has a session, with the login, password, name and blurb
+// prompts.  It ends by handing the connection and its terminal over to a session, either a new one or one which is
+// signed on already, or by closing the connection.  (This is not specific to the protocol of the connection.)
+#[derive(Debug)]
+pub struct LoginObj {
+    login: Login,                          // handle of this login
+    rx: mpsc::UnboundedReceiver<LoginMsg>, // mailbox of this login
+    server: Server,                        // server this login belongs to
+    editor: Editor,                        // editor of the connection for this login
+    user: Option<User>,                    // user for the login entered, if any
+    state: LoginState,                     // login state, for input processor
+    created: Timestamp,                    // time connected
+    timeout: Option<Instant>,              // when the login times out, unless it has
+    attempts: u32,                         // login attempts
+    name: Text,                            // name entered
 }
 
 impl Login {
-    // constructor
-    pub fn new(server: &Server, t: &Editor) -> Self {
-        let login = Login(Arc::new(LoginInner {
-            server: server.clone(),
-            user: AtomicUserOption::new(None),
-            editor: AtomicEditorOption::new(Some(t.clone())), // Save Editor handle.
-            login_state: AtomicLoginState::new(LoginState::AwaitingLogin),
-            output_buffer: Mutex::new(OutputBuffer::new()),
-            pending: OutputStream::new(),
-            created: Timestamp::now(),
-            login_timeout: AtomicAbortHandleOption::new(None),
-            attempts: AtomicU32::new(0), // No login attempts yet.
-            name: AtomicText::new(Text::default()),
-            attach_to: AtomicSessionOption::new(None),
-        }));
+    // Start the login of a connection, in a task of its own.
+    pub fn spawn(server: &Server, editor: &Editor) -> Self {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let login = Login(Arc::new(LoginInner { conn: editor.conn(), tx }));
 
         // Add login to list.
         LOGINS.push_back(login.clone());
 
+        let obj = LoginObj {
+            login: login.clone(),
+            rx,
+            server: server.clone(),
+            editor: editor.clone(), // Save Editor handle.
+            user: None,
+            state: LoginState::AwaitingLogin,
+            created: Timestamp::now(),
+            timeout: None,
+            attempts: 0, // No login attempts yet.
+            name: Text::default(),
+        };
+        let span = editor.span();
+        tokio::spawn(obj.run().instrument(span));
+
         login
     }
 
-    // Remove a finished login from the list.  (The server's task does this.  Logins are added by it too, when it accepts
-    // a connection.)
+    // Remove a finished login from the list.  (The server's task does this.)
     pub fn remove(login: &Login) {
         LOGINS.remove(login);
     }
@@ -124,197 +142,97 @@ impl Login {
         LOGINS.snapshot()
     }
 
-    // Get the server this login belongs to.
-    pub fn server(&self) -> Server {
-        self.0.server.clone()
+    // Send a message to this login.  (If it is finished, the message means nothing.)
+    pub fn send(&self, msg: LoginMsg) {
+        let _ = self.0.tx.send(msg);
     }
 
-    // Get the user for the login entered, if any.
-    pub fn user(&self) -> Option<User> {
-        self.0.user.snapshot()
-    }
-
-    pub fn set_user(&self, value: Option<User>) {
-        self.0.user.set(value);
-    }
-
-    // Get the editor of the connection for this login, if it still has one.
-    pub fn editor(&self) -> Option<Editor> {
-        self.0.editor.snapshot()
-    }
-
-    pub fn set_editor(&self, value: Option<Editor>) {
-        self.0.editor.set(value);
-    }
-
-    pub fn login_state(&self) -> LoginState {
-        self.0.login_state.get()
-    }
-
-    pub fn set_login_state(&self, value: LoginState) {
-        self.0.login_state.set(value);
-    }
-
-    // Get the temporary output buffer.
-    pub fn output_buffer(&self) -> MutexGuard<'_, OutputBuffer> {
-        self.0.output_buffer.lock()
-    }
-
-    // Get the time connected.
-    pub fn created(&self) -> Timestamp {
-        self.0.created
-    }
-
-    pub fn attempts(&self) -> u32 {
-        self.0.attempts.load(Ordering::Relaxed)
-    }
-
-    pub fn set_attempts(&self, value: u32) {
-        self.0.attempts.store(value, Ordering::Relaxed);
-    }
-
-    pub fn increment_attempts(&self) -> u32 {
-        self.0.attempts.fetch_add(1, Ordering::Relaxed) + 1
-    }
-
-    // Get the name entered.
-    pub fn name(&self) -> Text {
-        self.0.name.snapshot()
-    }
-
-    // Save the name entered.
-    pub fn set_name(&self, value: impl AsRef<str>) {
-        self.0.name.set(Text::new(value.as_ref()));
-    }
-
-    // Is the login timeout running?
-    pub fn has_login_timeout(&self) -> bool {
-        self.0.login_timeout.is_some()
-    }
-
-    // Reset login timeout.
-    pub fn reset_login_timeout(&self) {
-        // Cancel the existing login timeout, if any.
-        let login_timeout = self.0.login_timeout.swap(None);
-        if let Some(login_timeout) = login_timeout {
-            login_timeout.abort();
-        }
-
-        // The login reference is weak, since the login refers to its login timeout task; if the login is gone, there
-        // is nothing to do.
-        let login = Arc::downgrade(&self.0);
-        let server = self.server();
-        let handle = tokio::spawn(frame!(async move {
-            sleep(server.config().login_timeout).await;
-
-            let id = tokio::task::id();
-            if let Some(login) = login.upgrade().map(Login)
-                && login.0.login_timeout.borrow().as_ref().is_some_and(|handle| handle.id() == id)
-                && let Some(editor) = login.editor()
-            {
-                editor.display("\nLogin timed out!\n");
-                editor.close(true);
-            }
-            server.notify();
-        }));
-
-        self.0.login_timeout.set(Some(handle.abort_handle()));
-    }
-
-    // Login sequence is finished.
-    pub fn login_sequence_finished(&self) {
-        if let Some(editor) = self.editor() {
-            editor.set_close_on_eof(false);
-        }
-        let login_timeout = self.0.login_timeout.swap(None);
-        if let Some(login_timeout) = login_timeout {
-            login_timeout.abort();
-        }
-    }
-
-    // Close login.
-    //
-    // If this is done by an input line of the login itself, its terminal is given: the connection is then closed when
-    // the response to that line has been displayed, not at once.
-    #[instrument(level = "debug", skip_all, fields(drain = drain))]
-    pub fn close(&self, drain: bool, terminal: Option<&mut Terminal>) {
-        self.server().login_closed(self);
-
-        // Cancel login timeout, if any.
-        let login_timeout = self.0.login_timeout.swap(None);
-        if let Some(login_timeout) = login_timeout {
-            login_timeout.abort();
-        }
-
-        // Close connection if attached.
-        let editor = self.editor();
-        self.set_editor(None);
-        match (editor, terminal) {
-            (Some(_), Some(terminal)) => terminal.close(drain),
-            (Some(t), None) => t.close(drain),
-            (None, _) => {}
-        }
-
-        // Disassociate from user.
-        self.set_user(None);
-
-        // Release pending output.
-        self.0.pending.reset();
-    }
-
-    // The connection belongs to a session now, so this login is finished.
-    pub fn release(&self) {
-        if let Some(editor) = self.editor() {
-            editor.set_login(None);
-        }
-        self.set_editor(None);
-        self.close(true, None);
+    // Log in again, when a login has attached its connection to a session which was just closing.
+    pub fn again(server: &Server, editor: &Editor, mut terminal: Terminal) {
+        terminal.output("(That session is now gone.)\n");
+        editor.link_login(Self::spawn(server, editor));
+        Self::start(editor, terminal);
     }
 
     // Start the login sequence.  The connection holds its terminal until it is ready for a login, and then passes it on;
     // the terminal goes to the editor with the login prompt.
-    pub fn start(&self, mut terminal: Terminal) {
-        self.switch_login_state(&mut terminal, LoginState::AwaitingLogin, "login: ");
-        if let Some(editor) = self.editor() {
-            editor.send_terminal(terminal);
+    pub fn start(editor: &Editor, mut terminal: Terminal) {
+        terminal.set_prompt("login: ");
+        editor.send_terminal(terminal);
+    }
+}
+
+impl LoginObj {
+    // Act on the messages sent to this login, until it is finished.
+    #[framed]
+    async fn run(mut self) {
+        self.reset_timeout();
+        loop {
+            let msg = match self.timeout {
+                Some(deadline) => match timeout_at(deadline, self.rx.recv()).await {
+                    Ok(msg) => msg,
+                    Err(_) => {
+                        self.timeout = None;
+                        self.editor.display("\nLogin timed out!\n");
+                        self.editor.close(true); // (This login is detached when the connection closes.)
+                        continue;
+                    }
+                },
+                None => self.rx.recv().await,
+            };
+            match msg {
+                Some(LoginMsg::InputLine(mut terminal)) => {
+                    if self.timeout.is_some() {
+                        self.reset_timeout();
+                    }
+                    let end = self.handle_input(&mut terminal).await;
+                    let editor = self.editor.clone();
+                    match end {
+                        None => terminal.release(),
+                        Some(LoginEnd::Closed) => {
+                            terminal.release(); // (It tells the editor to close the connection.)
+                            break;
+                        }
+                        Some(LoginEnd::Attach(session)) => match session.0.tx.send(SessionMsg::Attach(terminal, editor)) {
+                            // The session has just closed, so there is nothing to attach to.
+                            Err(SendError(SessionMsg::Attach(mut terminal, _))) => {
+                                terminal.output("(That session is now gone.)\n");
+                                self.switch_login_state(&mut terminal, LoginState::AwaitingBlurb, "Enter blurb: ");
+                                terminal.release();
+                            }
+                            _ => break,
+                        },
+                        Some(LoginEnd::SignOn(session)) => {
+                            session.send(SessionMsg::SignOn(terminal, editor));
+                            break;
+                        }
+                    }
+                    self.server.notify();
+                }
+                Some(LoginMsg::Announce(text)) => self.editor.display(&text),
+                Some(LoginMsg::Detached) | None => break,
+            }
         }
+        self.server.login_closed(&self.login);
+        self.server.notify();
+    }
+
+    // Start the login timeout again.
+    fn reset_timeout(&mut self) {
+        self.timeout = Some(Instant::now() + self.server.config().login_timeout);
     }
 
     // Set login state and prompt.
-    pub fn switch_login_state(&self, terminal: &mut Terminal, state: LoginState, prompt: &str) {
-        self.set_login_state(state);
+    fn switch_login_state(&mut self, terminal: &mut Terminal, state: LoginState, prompt: &str) {
+        self.state = state;
         terminal.set_prompt(prompt);
     }
 
-    // Process an input line, as an event of its own.  The terminal then goes home with the response, unless the login
-    // is finished: the session which it created or attached its connection to takes the terminal.
-    pub fn input_line(&self, editor: &Editor, mut terminal: Terminal) {
-        let login = self.clone();
-        let span = editor.span();
-        let editor = editor.clone();
-        tokio::spawn(
-            frame!(async move {
-                login.handle_input(&mut terminal).await;
-                let session = login.0.attach_to.snapshot();
-                login.0.attach_to.set(None);
-                match session {
-                    Some(session) => session.send(SessionMsg::Attach(terminal, editor)),
-                    None => terminal.release(),
-                }
-                login.server().notify();
-            })
-            .instrument(span),
-        );
-    }
-
-    // Call the input line processor for the current login state.  (The response isn't recorded; a login has no
-    // history.)
+    // Call the input line processor for the current login state.  Returns how the login ends, if it does.
     #[framed]
-    pub async fn handle_input(&self, terminal: &mut Terminal) {
-        self.0.pending.dequeue(); // Dequeue all acknowledged output.
-
+    async fn handle_input(&mut self, terminal: &mut Terminal) -> Option<LoginEnd> {
         let line = terminal.take_line();
-        match self.login_state() {
+        match self.state {
             LoginState::AwaitingLogin => self.handle_login_input(terminal, &line).await,
             LoginState::AwaitingPassword => self.handle_password_input(terminal, &line).await,
             LoginState::AwaitingName => self.handle_name_input(terminal, &line).await,
@@ -323,37 +241,9 @@ impl Login {
         }
     }
 
-    // queue output byte
-    pub fn output_char(&self, byte: char) {
-        self.output_buffer().out(&[byte as u8]);
-    }
-
-    // queue output data
-    pub fn output(&self, buf: &str) {
-        let mut output = self.output_buffer();
-        for byte in buf.chars() {
-            output.out(&[byte as u8]);
-        }
-    }
-
-    // Enqueue output buffer.
-    pub fn enqueue_output(&self) {
-        let buf = self.output_buffer().get_data();
-        if let Some(buf) = buf {
-            self.0.pending.enqueue(self.editor().as_ref(), TextOutput::new(buf).into());
-        }
-    }
-
-    // Output acknowledgement.
-    pub fn acknowledge_output(&self, count: usize) {
-        for _ in 0..count {
-            self.0.pending.acknowledge();
-        }
-    }
-
     // Print user's reserved names.
-    pub fn print_reserved_names(&self, terminal: &mut Terminal) {
-        let (Some(user), Some(_editor)) = (self.user(), self.editor()) else { return };
+    fn print_reserved_names(&self, terminal: &mut Terminal) {
+        let Some(user) = &self.user else { return };
         let reserved = user.reserved();
 
         let mut reserved = reserved.iter();
@@ -383,99 +273,99 @@ impl Login {
     // Process login prompt response.
     #[instrument(level = "debug", skip_all)]
     #[framed]
-    pub async fn handle_login_input(&self, terminal: &mut Terminal, input: &str) {
-        let Some(editor) = self.editor() else { return };
+    async fn handle_login_input(&mut self, terminal: &mut Terminal, input: &str) -> Option<LoginEnd> {
         let mut line = input;
 
         if match_(&mut line, "/bye", 4) {
-            self.close(true, Some(terminal)); // Close login.
-            return;
+            terminal.close(true); // Close connection.
+            return Some(LoginEnd::Closed);
         }
 
         if !line.is_empty() {
             USER_MANAGER.update_all().await; // Update user accounts.
-            self.set_user(USER_MANAGER.get_user(line));
+            self.user = USER_MANAGER.get_user(line);
         } else {
             terminal.set_prompt("login: ");
-            return;
+            return None;
         }
 
-        if self.user().is_none_or(|user| user.password().is_some_and(|password| !password.is_empty())) {
-            editor.prompt_for_password(terminal, "Password: ");
+        if self.user.as_ref().is_none_or(|user| user.password().is_some_and(|password| !password.is_empty())) {
+            self.editor.prompt_for_password(terminal, "Password: ");
             self.switch_login_state(terminal, LoginState::AwaitingPassword, "Password: "); // Password prompt.
         } else {
             // No password required. (guest account)
             self.print_reserved_names(terminal);
             self.switch_login_state(terminal, LoginState::AwaitingName, "Enter name: "); // Name prompt.
         }
+        None
     }
 
     // Process password prompt response.
     #[instrument(level = "debug", skip_all)]
     #[framed]
-    pub async fn handle_password_input(&self, terminal: &mut Terminal, line: &str) {
-        let Some(_editor) = self.editor() else { return };
-
+    async fn handle_password_input(&mut self, terminal: &mut Terminal, line: &str) -> Option<LoginEnd> {
         terminal.output_char(NEWLINE); // Send newline.
         terminal.set_echo(true); // Enable echoing.
 
         // Start again if the password was aborted.  (That isn't an attempt to log in.)
         if terminal.line_aborted() {
             self.switch_login_state(terminal, LoginState::AwaitingLogin, "login: "); // Login prompt.
-            self.set_user(None);
-            return;
+            self.user = None;
+            return None;
         }
 
         USER_MANAGER.update_all().await; // Update user accounts.
 
         // Look up account again, in case it was changed or removed.
-        if let Some(user) = self.user() {
-            self.set_user(USER_MANAGER.get_user(&user.username()));
+        if let Some(user) = &self.user {
+            self.user = USER_MANAGER.get_user(&user.username());
         }
 
         // Check against encrypted password.
-        let correct = match self.user() {
+        let correct = match &self.user {
             Some(user) => USER_MANAGER.check_password(line, &user.password().unwrap_or_default()).await,
             None => false,
         };
         if !correct {
             terminal.output("Login incorrect.\n");
-            let attempts = self.increment_attempts();
-            if attempts >= self.server().config().login_attempts {
-                self.close(true, Some(terminal));
-                return;
+            self.attempts += 1;
+            if self.attempts >= self.server.config().login_attempts {
+                terminal.close(true); // Close connection.
+                return Some(LoginEnd::Closed);
             }
 
             self.switch_login_state(terminal, LoginState::AwaitingLogin, "login: "); // Login prompt.
-            self.set_user(None);
-            return;
+            self.user = None;
+            return None;
         }
 
         self.print_reserved_names(terminal);
         self.switch_login_state(terminal, LoginState::AwaitingName, "Enter name: "); // Name prompt.
+        None
     }
 
     // Check name availability.
     #[framed]
-    pub async fn check_name_availability(&self, terminal: &mut Terminal, name: &str, double_check: bool, transferring: bool) -> bool {
-        let Some(user) = self.user() else { return false };
+    async fn check_name_availability(&mut self, terminal: &mut Terminal, double_check: bool, transferring: bool) -> NameCheck {
+        let Some(user) = self.user.clone() else { return NameCheck::Unavailable };
+        let name = &*self.name.clone();
 
         if name.eq_ignore_ascii_case("me") {
             terminal.output("The keyword \"me\" is reserved.  Choose another name.\n");
             self.switch_login_state(terminal, LoginState::AwaitingName, "Enter name: "); // Name prompt.
-            return false;
+            return NameCheck::Unavailable;
         }
 
         if name.eq_ignore_ascii_case("default") {
             terminal.output("The keyword \"default\" is reserved.  Choose another name.\n");
             self.switch_login_state(terminal, LoginState::AwaitingName, "Enter name: "); // Name prompt.
-            return false;
+            return NameCheck::Unavailable;
         }
 
         if name.eq_ignore_ascii_case("A") {
             terminal.output("\"A\" is a reserved discussion name.  Choose another name.\n");
             self.switch_login_state(terminal, LoginState::AwaitingName, "Enter name: "); // Name prompt.
-            return false;
+            return NameCheck::Unavailable;
         }
 
         USER_MANAGER.update_all().await; // Update user accounts.
@@ -485,7 +375,7 @@ impl Login {
             let now = if double_check { " now" } else { "" };
             terminal.output(&format!("\"{reserved}\" is{now} a reserved name.  Choose another.\n"));
             self.switch_login_state(terminal, LoginState::AwaitingName, "Enter name: "); // Name prompt.
-            return false;
+            return NameCheck::Unavailable;
         }
 
         match Session::find_sendable_for(None, name, false, true, true, true) {
@@ -494,7 +384,7 @@ impl Login {
                     if session.editor().is_some() {
                         if transferring {
                             terminal.output("Transferring active session...\n");
-                            self.0.attach_to.set(Some(session));
+                            return NameCheck::Attach(session);
                         } else {
                             let now = if double_check { " now" } else { "" };
                             terminal.output(&format!("You are{now} attached elsewhere under that name.\n"));
@@ -502,7 +392,7 @@ impl Login {
                         }
                     } else {
                         terminal.output("Attaching to detached session...\n");
-                        self.0.attach_to.set(Some(session));
+                        return NameCheck::Attach(session);
                     }
                 } else {
                     let found_name = session.name_only();
@@ -511,7 +401,7 @@ impl Login {
                     self.switch_login_state(terminal, LoginState::AwaitingName, "Enter name: ");
                 }
 
-                false
+                NameCheck::Unavailable
             }
             (_, _, Some(discussion), _) => {
                 let already = if double_check { "now" } else { "already" };
@@ -519,17 +409,17 @@ impl Login {
                 terminal.output(&format!("There is {already} a discussion named \"{found_name}\".  Choose another name.\n"));
                 self.switch_login_state(terminal, LoginState::AwaitingName, "Enter name: ");
 
-                false
+                NameCheck::Unavailable
             }
-            _ => true,
+            _ => NameCheck::Available,
         }
     }
 
     // Process name prompt response.
     #[instrument(level = "debug", skip_all)]
     #[framed]
-    pub async fn handle_name_input(&self, terminal: &mut Terminal, line: &str) {
-        let (Some(user), Some(_editor)) = (self.user(), self.editor()) else { return };
+    async fn handle_name_input(&mut self, terminal: &mut Terminal, line: &str) -> Option<LoginEnd> {
+        let user = self.user.clone()?;
         let mut line = line;
 
         trim(&mut line);
@@ -537,44 +427,51 @@ impl Login {
             // blank line
             let reserved = user.reserved().first().cloned();
             if let Some(reserved) = reserved {
-                self.set_name(reserved);
+                self.name = reserved;
             } else {
                 terminal.set_prompt("Enter name: ");
-                return;
+                return None;
             }
         } else {
-            self.set_name(line); // Save user's name.
+            self.name = Text::new(line); // Save user's name.
         }
 
-        if self.check_name_availability(terminal, &self.name(), false, false).await {
-            self.switch_login_state(terminal, LoginState::AwaitingBlurb, "Enter blurb: ");
+        match self.check_name_availability(terminal, false, false).await {
+            NameCheck::Available => self.switch_login_state(terminal, LoginState::AwaitingBlurb, "Enter blurb: "),
+            NameCheck::Unavailable => {}
+            NameCheck::Attach(session) => return Some(LoginEnd::Attach(session)),
         }
+        None
     }
 
     // Process transfer prompt response.
     #[instrument(level = "debug", skip_all)]
     #[framed]
-    pub async fn handle_transfer_input(&self, terminal: &mut Terminal, input: &str) {
-        let Some(_editor) = self.editor() else { return };
+    async fn handle_transfer_input(&mut self, terminal: &mut Terminal, input: &str) -> Option<LoginEnd> {
         let mut line = input;
 
         if !match_(&mut line, "yes", 1) {
             terminal.output("Session not transferred.\n");
             self.switch_login_state(terminal, LoginState::AwaitingName, "Enter name: ");
-            return;
+            return None;
         }
 
-        if self.check_name_availability(terminal, &self.name(), true, true).await {
-            terminal.output("(That session is now gone.)\n");
-            self.switch_login_state(terminal, LoginState::AwaitingBlurb, "Enter blurb: ");
+        match self.check_name_availability(terminal, true, true).await {
+            NameCheck::Available => {
+                terminal.output("(That session is now gone.)\n");
+                self.switch_login_state(terminal, LoginState::AwaitingBlurb, "Enter blurb: ");
+            }
+            NameCheck::Unavailable => {}
+            NameCheck::Attach(session) => return Some(LoginEnd::Attach(session)),
         }
+        None
     }
 
     // Process blurb prompt response.
     #[instrument(level = "debug", skip_all)]
     #[framed]
-    pub async fn handle_blurb_input(&self, terminal: &mut Terminal, input: &str) {
-        let (Some(user), Some(editor)) = (self.user(), self.editor()) else { return };
+    async fn handle_blurb_input(&mut self, terminal: &mut Terminal, input: &str) -> Option<LoginEnd> {
+        let user = self.user.clone()?;
         let mut line = input.to_string();
 
         if line.is_empty()
@@ -584,33 +481,30 @@ impl Login {
             line = blurb.to_string();
         }
 
-        // Create the session, and sign it on.  If someone else gets the name first, check it again, to say who has it.
-        let session = loop {
-            if !self.check_name_availability(terminal, &self.name(), true, false).await {
-                return;
+        // Create the session.  If someone else gets the name first, check it again, to say who has it.
+        loop {
+            match self.check_name_availability(terminal, true, false).await {
+                NameCheck::Available => {}
+                NameCheck::Unavailable => return None,
+                NameCheck::Attach(session) => return Some(LoginEnd::Attach(session)),
             }
-            let session = Session::new(self, &user, &editor);
+            let session = Session::new(&self.server, &user, &self.name, &self.editor, self.created);
             session.do_blurb(terminal, &line, true).await;
-            if self.server().enter(&session).await {
-                break session;
+            if self.server.enter(&session).await {
+                return Some(LoginEnd::SignOn(session));
             }
             session.send(SessionMsg::Closed);
-        };
-
-        // The login sequence is finished: the session takes over the connection from this login.
-        self.login_sequence_finished();
-        self.release();
-        editor.link_session(&session);
-        self.0.attach_to.set(Some(session.clone()));
-
-        terminal.set_prompt(""); // The terminal goes on with the session, which has no prompt.
-        session.sign_on(terminal).await;
+        }
     }
 }
 
 const fn assert_send_sync_static<T: Send + Sync + 'static>() {}
 const _: () = {
     assert_send_sync_static::<LoginState>();
+    assert_send_sync_static::<LoginMsg>();
+    assert_send_sync_static::<LoginEnd>();
+    assert_send_sync_static::<NameCheck>();
     assert_send_sync_static::<Login>();
     assert_send_sync_static::<LoginInner>();
+    assert_send_sync_static::<LoginObj>();
 };

@@ -34,7 +34,7 @@
 
 use crate::discussion::{Discussion, DiscussionInner};
 use crate::editor::{Editor, EditorInner};
-use crate::login::{Login, LoginInner, LoginState};
+use crate::login::{Login, LoginInner};
 use crate::name::{Name, NameInner};
 use crate::output::{Message, MessageInner};
 use crate::sendlist::{Sendlist, SendlistInner};
@@ -721,7 +721,6 @@ impl AtomicBoolOption {
 // State enum atomics
 // ---------------------------------------------------------------------------
 
-atomic_enum!(AtomicLoginState, LoginState);
 atomic_enum!(AtomicAwayState, AwayState);
 
 // ---------------------------------------------------------------------------
@@ -839,7 +838,6 @@ const _: () = {
     assert_send_sync_static::<AtomicEditorOption>();
     assert_send_sync_static::<AtomicLogin>();
     assert_send_sync_static::<AtomicLoginOption>();
-    assert_send_sync_static::<AtomicLoginState>();
     assert_send_sync_static::<AtomicMessage>();
     assert_send_sync_static::<AtomicMessageOption>();
     assert_send_sync_static::<AtomicName>();
@@ -959,17 +957,9 @@ mod tests {
         away.set(AwayState::Gone);
         assert_eq!(away.get(), AwayState::Gone);
 
-        let login = AtomicLoginState::default();
-        assert_eq!(login.get(), LoginState::AwaitingLogin);
-        login.set(LoginState::AwaitingBlurb);
-        assert_eq!(login.get(), LoginState::AwaitingBlurb);
-
         // Every state survives the trip through its u8 form.
         for value in 0..=3 {
             assert_eq!(u8::from(AwayState::from(value)), value);
-        }
-        for value in 0..=4 {
-            assert_eq!(u8::from(LoginState::from(value)), value);
         }
     }
 
@@ -978,12 +968,6 @@ mod tests {
     #[should_panic(expected = "invalid AwayState discriminant: 200")]
     fn test_invalid_away_state() {
         let _ = AwayState::from(200);
-    }
-
-    #[test]
-    #[should_panic(expected = "invalid LoginState discriminant: 5")]
-    fn test_invalid_login_state() {
-        let _ = LoginState::from(5);
     }
 
     #[test]

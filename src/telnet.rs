@@ -14,6 +14,7 @@ use crate::atomic::AtomicAbortHandleOption;
 use crate::connection::{Connection, ConnectionMsg};
 use crate::constants::*;
 use crate::editor::{EchoControl, Editor, EditorMsg};
+use crate::login::Login;
 use crate::outbuf::OutputBuffer;
 use crate::server::Server;
 use crate::string::strerror;
@@ -417,8 +418,8 @@ impl Telnet {
         // typed before this is then processed.)
         self.flush_input();
         let terminal = self.0.terminal.lock().take();
-        if let (Some(login), Some(terminal)) = (self.editor().login(), terminal) {
-            login.start(terminal);
+        if let Some(terminal) = terminal {
+            Login::start(self.editor(), terminal);
         }
     }
 

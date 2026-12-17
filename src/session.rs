@@ -17,7 +17,7 @@ use crate::directory::{Directory, Named};
 use crate::discussion::Discussion;
 use crate::editor::Editor;
 use crate::format_text;
-use crate::login::Login;
+use crate::login::{Login, LoginMsg};
 use crate::name::Name;
 use crate::output::*;
 use crate::outstr::OutputStream;
@@ -76,7 +76,8 @@ pub enum SessionMsg {
     Enqueue(Arc<Output>),        // output for the session history
     Acknowledged(Editor, usize), // the editor's connection has acknowledged this many more entries of the history
     InputLine(Terminal),         // an input line, in the terminal it was typed on
-    Attach(Terminal, Editor),    // a login has created this session or attached to it, and is finished with the terminal
+    SignOn(Terminal, Editor),    // a login has created this session for its connection, and is finished with it
+    Attach(Terminal, Editor),    // a login attaches its connection to this session, and is finished with it
     Detached(Editor, bool),      // the editor's connection has closed, or is closing (and whether that was intended)
     Nuke(Nuke),                  // !nuke command
     UserRemoved,                 // the session's user has been removed from the password file
@@ -153,15 +154,14 @@ impl SessionObj {
                     self.respond(terminal, line);
                     self.session.server().notify();
                 }
-                SessionMsg::Attach(terminal, editor) => {
-                    if self.to.as_ref() == Some(&editor) {
-                        // The session was just created for this connection.  (The blurb was typed at the last prompt of
-                        // the login, so it isn't recorded as an input line.)
-                        self.respond(terminal, None);
-                    } else {
-                        self.attach(terminal, editor);
-                    }
+                SessionMsg::SignOn(mut terminal, editor) => {
+                    editor.logged_in(&self.session);
+                    terminal.set_prompt(""); // A session has no prompt.
+                    self.session.sign_on(&mut terminal).await;
+                    self.respond(terminal, None); // (The blurb was typed at the last prompt of the login, so it isn't recorded.)
+                    self.session.server().notify();
                 }
+                SessionMsg::Attach(terminal, editor) => self.attach(terminal, editor),
                 SessionMsg::Detached(editor, intentional) => {
                     self.detach(&editor, intentional).await;
                     self.session.server().notify();
@@ -179,7 +179,19 @@ impl SessionObj {
                     }
                     self.session.server().notify();
                 }
-                SessionMsg::Closed => return,
+                SessionMsg::Closed => {
+                    // A login could be attaching its connection to this session just now.
+                    self.rx.close();
+                    while let Ok(msg) = self.rx.try_recv() {
+                        batch.push_back(msg);
+                    }
+                    for msg in batch {
+                        if let SessionMsg::Attach(terminal, editor) = msg {
+                            Login::again(&self.session.server(), &editor, terminal);
+                        }
+                    }
+                    return;
+                }
             }
         }
     }
@@ -206,10 +218,6 @@ impl SessionObj {
     // attached to another connection, it is transferred from that one.
     #[instrument(level = "debug", skip_all)]
     fn attach(&mut self, mut terminal: Terminal, editor: Editor) {
-        if let Some(login) = editor.login() {
-            login.login_sequence_finished();
-            login.release();
-        }
         terminal.set_prompt(""); // A session has no prompt.
         *self.session.0.passwd.lock() = None; // (Not even if it had one for a password on another connection.)
 
@@ -229,13 +237,13 @@ impl SessionObj {
             info!("Attach: {who}.");
             self.session.enqueue_others(AttachNotify::new(self.session.name()));
         }
+        editor.logged_in(&self.session); // (Before the terminal goes home, and the next input line comes.)
         terminal.release();
 
         // Review detached output.
         self.history.enqueue(None, TextOutput::new("*** End of reviewed output. ***\n").into());
         self.history.attach(Some(&editor));
-        self.to = Some(editor.clone());
-        editor.link_session(&self.session);
+        self.to = Some(editor);
     }
 
     // Detach the session from a connection, or close the session if it can't be attached again.
@@ -376,14 +384,13 @@ impl std::hash::Hash for Session {
 }
 
 impl Session {
-    // constructor: a session is created when a login is completed, and takes over from it.
-    pub fn new(login: &Login, user: &User, t: &Editor) -> Self {
+    // constructor: a session is created when a login is completed.
+    pub fn new(server: &Server, user: &User, name: &Text, t: &Editor, created: Timestamp) -> Self {
         let id = SESSION_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let created = login.created();
         let (tx, rx) = mpsc::unbounded_channel();
         let session = Session(Arc::new(SessionInner {
             id,
-            server: login.server(),
+            server: server.clone(),
             user: AtomicUserOption::new(Some(user.clone())),
             editor: AtomicEditorOption::new(Some(t.clone())), // Save Editor handle.
             tx,
@@ -397,7 +404,7 @@ impl Session {
             signed_on: AtomicBool::new(true),            // Session is signed on.
             closing: AtomicBool::new(false),
             priv_level: AtomicI32::new(user.priv_level()), // Initialize privilege level from User.
-            name: AtomicName::new(Name::with_owner(Some(user.clone()), id, login.name(), None)), // Save user's name.
+            name: AtomicName::new(Name::with_owner(Some(user.clone()), id, name.clone(), None)), // Save user's name.
             last_message: AtomicMessageOption::new(None),
             default_sendlist: AtomicSendlistOption::new(None),
             last_sendlist: AtomicSendlistOption::new(None),
@@ -408,10 +415,8 @@ impl Session {
             passwd: Mutex::new(None),
         }));
 
-        // Start the task of this session.  Its history begins with the output of the login which hasn't been acknowledged.
-        let history = OutputStream::new();
-        history.take_over(&login.0.pending);
-        let obj = SessionObj { session: session.clone(), rx, history, to: Some(t.clone()), recent: VecDeque::new() };
+        // Start the task of this session.
+        let obj = SessionObj { session: session.clone(), rx, history: OutputStream::new(), to: Some(t.clone()), recent: VecDeque::new() };
         let span = info_span!(parent: None, "session", conn = t.conn(), session = session.id());
         tokio::spawn(obj.run().instrument(span));
 
@@ -755,8 +760,7 @@ impl Session {
         }
 
         for login in Login::logins().iter() {
-            login.output(msg);
-            login.enqueue_output();
+            login.send(LoginMsg::Announce(msg.to_string()));
         }
     }
 

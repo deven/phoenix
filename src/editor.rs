@@ -11,7 +11,7 @@ use crate::atomic::{AtomicLoginOption, AtomicNameOption, AtomicSessionOption, At
 use crate::config::TerminalConfig;
 use crate::connection::{Connection, ConnectionInner, ConnectionMsg};
 use crate::constants::*;
-use crate::login::Login;
+use crate::login::{Login, LoginMsg};
 use crate::name::Name;
 use crate::output::{MessageType, Output, TextOutput};
 use crate::sendlist::Sendlist;
@@ -111,15 +111,15 @@ impl Attached {
     // Entries of the output have been acknowledged.
     pub fn acknowledge_output(&self, editor: &Editor, count: usize) {
         match self {
-            Attached::Login(login) => login.acknowledge_output(count),
+            Attached::Login(_) => {} // (A login has no history.)
             Attached::Session(session) => session.send(SessionMsg::Acknowledged(editor.clone(), count)),
         }
     }
 
     // Process an input line, which is in the terminal.  The terminal goes home with the response.
-    pub fn input_line(&self, editor: &Editor, terminal: Terminal) {
+    pub fn input_line(&self, terminal: Terminal) {
         match self {
-            Attached::Login(login) => login.input_line(editor, terminal),
+            Attached::Login(login) => login.send(LoginMsg::InputLine(terminal)),
             Attached::Session(session) => session.send(SessionMsg::InputLine(terminal)),
         }
     }
@@ -127,7 +127,7 @@ impl Attached {
     // Detach from the editor of a connection, which has closed or is closing.
     pub fn detach(&self, editor: &Editor, intentional: bool) {
         match self {
-            Attached::Login(login) => login.close(true, None),
+            Attached::Login(login) => login.send(LoginMsg::Detached),
             Attached::Session(session) => session.send(SessionMsg::Detached(editor.clone(), intentional)),
         }
     }
@@ -526,6 +526,21 @@ impl Editor {
         if self.0.gone.load(Ordering::SeqCst) {
             session.send(SessionMsg::Detached(self.clone(), false));
         }
+    }
+
+    // Link this connection to a login.  If the connection closed in the meantime, the login is detached again.
+    pub fn link_login(&self, login: Login) {
+        self.set_login(Some(login.clone()));
+        if self.0.gone.load(Ordering::SeqCst) {
+            login.send(LoginMsg::Detached);
+        }
+    }
+
+    // The login of this connection is finished: it belongs to a session now.
+    pub fn logged_in(&self, session: &Session) {
+        self.set_close_on_eof(false);
+        self.link_session(session);
+        self.set_login(None);
     }
 
     // The connection has closed, or is closing: detach the login or session.
@@ -1264,12 +1279,6 @@ impl Editor {
     fn submit_input(&self, aborted: bool) {
         let Some(attached) = self.attached() else { return };
 
-        if let Some(login) = self.login()
-            && login.has_login_timeout()
-        {
-            login.reset_login_timeout();
-        }
-
         let free = self.free();
         self.data()[free] = NULL; // Make input line null-terminated.
 
@@ -1308,7 +1317,7 @@ impl Editor {
 
         // The line is processed while this editor carries on: it keeps whatever is typed, and whatever output arrives,
         // until the terminal comes home.
-        attached.input_line(self, terminal);
+        attached.input_line(terminal);
     }
 
     // The terminal comes home, from the connection (for the first prompt) or with the response to an input line.

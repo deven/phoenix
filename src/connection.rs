@@ -111,9 +111,8 @@ impl Connection {
             ConnectionInner { id, peer, editor, tx, close_on_eof: AtomicBool::new(true), protocol: Protocol::Telnet(telnet) }
         }));
 
-        let login = Login::new(server, connection.editor()); // Create a new Login for this connection.
-        connection.editor().set_login(Some(login.clone()));
-        login.reset_login_timeout(); // Reset login timeout.
+        let login = Login::spawn(server, connection.editor()); // Start a new login for this connection.
+        connection.editor().link_login(login);
 
         connection.editor().spawn(); // Start the editor's task.
         match &connection.0.protocol {

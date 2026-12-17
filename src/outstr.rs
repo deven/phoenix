@@ -50,13 +50,6 @@ impl OutputStream {
         *self.0.lock() = OutputQueue { objects: VecDeque::new(), acknowledged: 0, sent: 0 };
     }
 
-    // Take over the queue of another output stream, with its counts, leaving it empty.  (A session takes over the
-    // output of the login which created it.)
-    pub fn take_over(&self, other: &OutputStream) {
-        let queue = std::mem::replace(&mut *other.0.lock(), OutputQueue { objects: VecDeque::new(), acknowledged: 0, sent: 0 });
-        *self.0.lock() = queue;
-    }
-
     // Acknowledge a block of output.
     pub fn acknowledge(&self) {
         let mut queue = self.0.lock();
@@ -141,26 +134,6 @@ mod tests {
     fn counts(stream: &OutputStream) -> (usize, usize, usize) {
         let queue = stream.0.lock();
         (queue.objects.len(), queue.sent, queue.acknowledged)
-    }
-
-    // A session takes over the output of the login which created it: the queue and both counts move, and the login's
-    // stream is left empty.
-    #[test]
-    fn test_take_over() {
-        let login = OutputStream::new();
-        login.enqueue_sent(TextOutput::new("one").into());
-        login.enqueue_sent(TextOutput::new("two").into());
-        login.acknowledge();
-
-        let session = OutputStream::new();
-        session.take_over(&login);
-        assert_eq!(counts(&session), (2, 2, 1));
-        assert_eq!(counts(&login), (0, 0, 0));
-
-        // Acknowledged output is dequeued from the stream which took it over.
-        session.acknowledge();
-        session.dequeue();
-        assert_eq!(counts(&session), (0, 0, 0));
     }
 
     #[test]

@@ -12,7 +12,7 @@
 
 use phoenix_cmc::Config;
 use phoenix_cmc::connection::Protocol;
-use phoenix_cmc::login::{Login, LoginState};
+use phoenix_cmc::login::Login;
 use phoenix_cmc::server::Server;
 use phoenix_cmc::session::Session;
 use std::io::{Read, Write};
@@ -64,29 +64,8 @@ fn debug_formatting_terminates() {
     // A connection has a login until it signs on, and a session after that.
     let logins = Login::logins();
     assert_eq!(logins.len(), 1);
-    for login in logins.iter() {
-        assert_eq!(login.login_state(), LoginState::AwaitingName);
-        let editor = login.editor().unwrap();
-        assert!(editor.login().is_some_and(|l| l == *login));
-        assert!(editor.session().is_none());
-
-        let summary = format!("{login:?}");
-        assert!(summary.starts_with("Login(AwaitingName, fd "), "{summary}");
-
-        // The data of the login refers to the editor of its connection, which refers back to it.
-        let data = format!("{:?}", login.0);
-        assert!(data.contains("Editor(fd "), "{data}");
-        let data = format!("{:?}", editor.0);
-        assert!(data.contains("Login(AwaitingName, fd "), "{data}");
-
-        // The editor belongs to a connection, which refers to it.
-        let connection = editor.connection().unwrap();
-        let Protocol::Telnet(telnet) = &connection.0.protocol;
-        assert_eq!(format!("{editor:?}"), format!("Editor(fd {})", telnet.fd()));
-        assert!(*telnet.editor() == editor);
-        let data = format!("{:?}", telnet.0);
-        assert!(data.contains("Editor(fd "), "{data}");
-    }
+    let summary = format!("{logins:?}");
+    assert!(summary.starts_with("[Login(conn "), "{summary}");
 
     let sessions = Session::sessions();
     assert_eq!(sessions.len(), 2);
@@ -103,6 +82,14 @@ fn debug_formatting_terminates() {
         assert!(editor.login().is_none());
         let data = format!("{:?}", editor.0);
         assert!(data.contains(&format!("Session(#{id})")), "{data}");
+
+        // The editor belongs to a connection, which refers to it.
+        let connection = editor.connection().unwrap();
+        let Protocol::Telnet(telnet) = &connection.0.protocol;
+        assert_eq!(format!("{editor:?}"), format!("Editor(fd {})", telnet.fd()));
+        assert!(*telnet.editor() == editor);
+        let data = format!("{:?}", telnet.0);
+        assert!(data.contains("Editor(fd "), "{data}");
 
         let user = session.user().unwrap();
         let data = format!("{user:?}");
