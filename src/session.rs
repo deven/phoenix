@@ -23,7 +23,7 @@ use crate::output::*;
 use crate::phoenix::{getword, match_, system_uptime, trim};
 use crate::sendlist::{OrderedSet, Sendlist, parse_sendlist};
 use crate::server::{Server, task_list};
-use crate::string::{atoi, isalpha, isdigit, isspace, length};
+use crate::string::{isspace, scan_int};
 use crate::terminal::Terminal;
 use crate::text::{Text, fold_case};
 use crate::timestamp::Timestamp;
@@ -1168,7 +1168,7 @@ impl Session {
         // to 8 digits and answers "Time specification too large." instead.)
         let get_number = |pos: &mut usize| {
             let mut num = 0i64;
-            while *pos < args.len() && isdigit(args[*pos] as char) {
+            while *pos < args.len() && args[*pos].is_ascii_digit() {
                 num = num.saturating_mul(10).saturating_add(i64::from(args[*pos] - b'0'));
                 *pos += 1;
             }
@@ -1176,7 +1176,7 @@ impl Session {
         };
 
         skip_space(&mut pos);
-        if pos >= args.len() || !isdigit(args[pos] as char) {
+        if pos >= args.len() || !args[pos].is_ascii_digit() {
             terminal.output("Syntax error in time specification.  Format: <d>d<hh>:<mm>\n");
             return;
         }
@@ -1475,12 +1475,12 @@ impl Session {
                 terminal.output("Usage: /set echo=[on|off]\n");
             }
         } else if match_(&mut var, "height", 0) {
-            if atoi(args) <= 0 {
+            if scan_int(args).unwrap_or(0) <= 0 {
                 terminal.output("Usage: /set height=<number of rows>\n");
                 return;
             }
             terminal.skip_history(); // This is about the terminal itself.
-            let height = terminal.set_new_height(atoi(args));
+            let height = terminal.set_new_height(scan_int(args).unwrap_or(0));
             terminal.output(&format!("Terminal height is now set to {height}.\n"));
         } else if match_(&mut var, "idle", 0) {
             self.set_idle(terminal, args);
@@ -1499,12 +1499,12 @@ impl Session {
         } else if match_(&mut var, "uptime", 0) {
             terminal.output("Server uptime is a readonly variable.\n");
         } else if match_(&mut var, "width", 0) {
-            if atoi(args) <= 0 {
+            if scan_int(args).unwrap_or(0) <= 0 {
                 terminal.output("Usage: /set width=<number of columns>\n");
                 return;
             }
             terminal.skip_history(); // This is about the terminal itself.
-            let width = terminal.set_new_width(atoi(args));
+            let width = terminal.set_new_width(scan_int(args).unwrap_or(0));
             terminal.output(&format!("Terminal width is now set to {width}.\n"));
         } else {
             terminal.output(&format!("Unknown system variable: \"{var}\"\n"));
@@ -1969,7 +1969,7 @@ impl Session {
                 AwayState::Busy => terminal.output("Busy\n"),
                 AwayState::Gone => terminal.output("Gone\n"),
             }
-            if length(&tmp) > 33 && who.len() == 1 {
+            if tmp.chars().count() > 33 && who.len() == 1 {
                 let rest = tmp.chars().skip(32).collect::<String>();
                 terminal.output(&format!(">{rest}\n"));
             }
@@ -2210,7 +2210,7 @@ impl Session {
                 (members.len(), members.contains(self))
             };
             let disc = &discussion.name();
-            let plus = if length(disc) > 15 { '+' } else { ' ' };
+            let plus = if disc.chars().count() > 15 { '+' } else { ' ' };
             let star = if member { '*' } else { SPACE };
             terminal.output(&format!("{disc:<15.15}{plus}{members:3}{star} "));
             let idle = (now - discussion.idle_since()) / 60;
@@ -2234,7 +2234,7 @@ impl Session {
             }
             if discussion.is_permitted(self) {
                 let title = &discussion.title();
-                if length(title) > 49 {
+                if title.chars().count() > 49 {
                     terminal.output(&format!("{title:<48.48}+\n"));
                 } else {
                     terminal.output(&format!("{title}\n"));
@@ -3562,7 +3562,7 @@ pub fn message_start<'a>(line: &'a str, sendlist: &mut String, last_explicit_sen
     *is_explicit = false; // Assume implicit sendlist.
 
     // Attempt to detect smileys that shouldn't be sendlists...
-    if !line.starts_with(|c| isalpha(c) || isspace(c)) {
+    if !line.starts_with(|c: char| c.is_ascii_alphabetic() || isspace(c)) {
         // Only compare initial non-whitespace characters.
         let smiley = &line[..line.find(isspace).unwrap_or(line.len())];
 

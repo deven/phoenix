@@ -13,39 +13,13 @@
 // data.  The conversions are done at the edges: when reading from or writing
 // to a connection or a file.
 //
-// The functions here stand in for the C library functions used by the C++ code, which were always called in the "C"
-// locale. (ASCII only)
+// The other functions are for what the standard library does differently.
 
 use std::io;
 
+// Is this whitespace?  (Only in ASCII, and with the vertical tab, which char::is_ascii_whitespace() leaves out.)
 pub fn isspace(c: char) -> bool {
     matches!(c, ' ' | '\t' | '\n' | '\x0b' | '\x0c' | '\r')
-}
-
-pub fn isalpha(c: char) -> bool {
-    c.is_ascii_alphabetic()
-}
-
-pub fn isdigit(c: char) -> bool {
-    c.is_ascii_digit()
-}
-
-pub fn isupper(c: char) -> bool {
-    c.is_ascii_uppercase()
-}
-
-pub fn islower(c: char) -> bool {
-    c.is_ascii_lowercase()
-}
-
-// Length of a string in characters. (String::length())
-pub fn length(s: &str) -> usize {
-    s.chars().count()
-}
-
-// Parse a leading integer like atoi(), ignoring any trailing garbage.
-pub fn atoi(s: &str) -> i32 {
-    scan_int(s).unwrap_or(0)
 }
 
 // Parse a leading integer like sscanf("%d"), returning None if there isn't one.
@@ -64,7 +38,7 @@ pub fn scan_int(s: &str) -> Option<i32> {
     };
     let mut value: i64 = 0;
     let mut digits = 0;
-    for c in chars.take_while(|&c| isdigit(c)) {
+    for c in chars.take_while(char::is_ascii_digit) {
         value = value.saturating_mul(10).saturating_add(c as i64 - '0' as i64);
         digits += 1;
     }
@@ -98,13 +72,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_atoi() {
-        assert_eq!(atoi("42"), 42);
-        assert_eq!(atoi("  -17abc"), -17);
-        assert_eq!(atoi("+5"), 5);
-        assert_eq!(atoi("abc"), 0);
-        assert_eq!(atoi(""), 0);
-        assert_eq!(scan_int("x"), None);
+    fn test_scan_int() {
+        assert_eq!(scan_int("42"), Some(42));
+        assert_eq!(scan_int("  -17abc"), Some(-17));
+        assert_eq!(scan_int("+5"), Some(5));
+        assert_eq!(scan_int("abc"), None);
+        assert_eq!(scan_int(""), None);
         assert_eq!(scan_int(" 30 seconds"), Some(30));
     }
 
@@ -112,7 +85,6 @@ mod tests {
     fn test_latin1() {
         let s = from_latin1(&[b'a', 0xe9, 0xff, 0x80]);
         assert_eq!(s, "a\u{e9}\u{ff}\u{80}");
-        assert_eq!(length(&s), 4);
         assert_eq!(latin1(&s), vec![b'a', 0xe9, 0xff, 0x80]);
     }
 

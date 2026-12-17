@@ -9,7 +9,7 @@
 
 use crate::atomic::{AtomicBTreeSet, AtomicText, AtomicTextOption, AtomicVec};
 use crate::session::{Session, SessionMsg};
-use crate::string::{atoi, from_latin1, isspace, latin1, strerror};
+use crate::string::{from_latin1, isspace, latin1, scan_int, strerror};
 use crate::text::{Text, TextStr};
 use crate::timestamp::Timestamp;
 use arc_swap::ArcSwap;
@@ -619,7 +619,7 @@ impl UserManagerObj {
                 if !line.starts_with('#')
                     && let (Some(username), Some(password), Some(names), Some(privilege)) = (fields.next(), fields.next(), fields.next(), fields.next())
                 {
-                    self.update(&mut accounts, Some(i), username, Some(password), Some(names), None, atoi(privilege));
+                    self.update(&mut accounts, Some(i), username, Some(password), Some(names), None, scan_int(privilege).unwrap_or(0));
                 }
                 accounts.lines.push(line);
             }

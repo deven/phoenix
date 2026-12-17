@@ -16,7 +16,6 @@ use crate::name::Name;
 use crate::output::{MessageType, Output, TextOutput};
 use crate::sendlist::Sendlist;
 use crate::session::{Session, SessionMsg};
-use crate::string::{isalpha, islower, isupper, length};
 use crate::terminal::{Terminal, TerminalType};
 use crate::text::Text;
 use crate::timestamp::Timestamp;
@@ -948,7 +947,7 @@ impl Editor {
 
     // start (after prompt)
     pub fn start(&self) -> i32 {
-        length(&self.prompt()) as i32
+        self.prompt().chars().count() as i32
     }
 
     // start line
@@ -1662,12 +1661,12 @@ impl Editor {
 
     // Is point before the end of the input, at a character which is alphabetic (or not)?
     pub fn at_alpha(&self, alpha: bool) -> bool {
-        self.0.point.load(Ordering::Relaxed) < self.free() && isalpha(self.data_at(self.0.point.load(Ordering::Relaxed))) == alpha
+        self.0.point.load(Ordering::Relaxed) < self.free() && self.data_at(self.0.point.load(Ordering::Relaxed)).is_ascii_alphabetic() == alpha
     }
 
     // Is point after the start of the input, after a character which is alphabetic (or not)?
     pub fn after_alpha(&self, alpha: bool) -> bool {
-        self.0.point.load(Ordering::Relaxed) > 0 && isalpha(self.data_at(self.0.point.load(Ordering::Relaxed) - 1)) == alpha
+        self.0.point.load(Ordering::Relaxed) > 0 && self.data_at(self.0.point.load(Ordering::Relaxed) - 1).is_ascii_alphabetic() == alpha
     }
 
     // Move point forward one word.
@@ -1714,9 +1713,9 @@ impl Editor {
     pub fn change_case(&self, upper: bool) {
         let point = self.0.point.load(Ordering::Relaxed);
         let mut ch = self.data_at(point);
-        if upper && islower(ch) {
+        if upper && ch.is_ascii_lowercase() {
             ch = ch.to_ascii_uppercase();
-        } else if !upper && isupper(ch) {
+        } else if !upper && ch.is_ascii_uppercase() {
             ch = ch.to_ascii_lowercase();
         }
         self.data()[point] = ch;
