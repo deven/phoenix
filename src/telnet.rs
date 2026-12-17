@@ -183,6 +183,95 @@ impl Default for Select {
     }
 }
 
+// Output to a connection which hasn't been written yet.
+//
+// Commands are written before the data, except when part of a sequence of the data has been written, which is then finished
+// first.  (The system decides how much it takes at a time, so it can stop anywhere.)
+#[derive(Debug, Default)]
+pub struct TelnetOutput {
+    pub commands: VecDeque<u8>, // pending command output
+    pub data: VecDeque<u8>,     // pending data output
+    pub unfinished: usize,      // bytes at the start of the data which finish a sequence
+}
+
+impl TelnetOutput {
+    pub const KEEP_SIZE: usize = 4096; // size of an empty buffer to keep
+
+    const IAC: u8 = TelnetCommand::IAC as u8;
+
+    // Is there nothing to write?
+    pub fn is_empty(&self) -> bool {
+        self.commands.is_empty() && self.data.is_empty()
+    }
+
+    // Queue a character of data, as it is sent.
+    pub fn push(&mut self, byte: char) {
+        const IAC: char = TelnetCommand::IAC as u8 as char;
+        match byte {
+            IAC => self.data.extend([Self::IAC, Self::IAC]),            // command escape: double it
+            RETURN => self.data.extend([RETURN as u8, NULL as u8]),     // carriage return: send "\r\0"
+            NEWLINE => self.data.extend([RETURN as u8, NEWLINE as u8]), // newline: send "\r\n"
+            _ => self.data.push_back(byte as u8),                       // normal character: send it
+        }
+    }
+
+    // Queue a TIMING-MARK option, among the data.
+    pub fn timing_mark(&mut self) {
+        self.data.extend([Self::IAC, TelnetCommand::Do as u8, TelnetOption::TimingMark as u8]);
+    }
+
+    // Destroy all output.
+    pub fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    // Destroy the data, except for the rest of a sequence which has been started.
+    pub fn clear_data(&mut self) {
+        self.data.truncate(self.unfinished);
+    }
+
+    // Write what comes next, as much of it as is taken.  Returns None if there is nothing to write.
+    pub fn write(&mut self, write: impl FnOnce(&[IoSlice<'_>]) -> io::Result<usize>) -> Option<io::Result<usize>> {
+        let commands = self.unfinished == 0 && !self.commands.is_empty();
+        let output = if commands { &mut self.commands } else { &mut self.data };
+        let len = if self.unfinished > 0 { self.unfinished } else { output.len() };
+        if len == 0 {
+            return None;
+        }
+
+        let (front, back) = output.as_slices();
+        let front = &front[..len.min(front.len())];
+        let back = &back[..len - front.len()];
+        let result = write(&[IoSlice::new(front), IoSlice::new(back)]);
+        if let Ok(written) = result {
+            if self.unfinished > 0 {
+                self.unfinished -= written;
+            } else if !commands {
+                self.unfinished = Self::missing(output, written);
+            }
+            output.drain(..written);
+            if output.is_empty() {
+                output.shrink_to(Self::KEEP_SIZE); // (Don't keep the memory of a long output.)
+            }
+        }
+        Some(result)
+    }
+
+    // How many bytes are missing from the last sequence of the data, if this many have been written?
+    fn missing(data: &VecDeque<u8>, written: usize) -> usize {
+        let mut pos = 0;
+        while pos < written {
+            pos += match data[pos] {
+                Self::IAC if data[pos + 1] == Self::IAC => 2,
+                Self::IAC => 3, // (TIMING-MARK is the only option which is sent among the data.)
+                byte if byte == RETURN as u8 => 2,
+                _ => 1,
+            };
+        }
+        pos - written
+    }
+}
+
 // Telnet handle.  (This is cheap to clone; all clones refer to the same connection.)
 #[derive(Clone)]
 pub struct Telnet(pub Arc<TelnetInner>);
@@ -220,8 +309,7 @@ pub struct TelnetInner {
     pub stream: Mutex<Option<Arc<TcpStream>>>,    // TCP connection
     pub naws_width: AtomicI32,                    // NAWS negotiated screen width
     pub naws_height: AtomicI32,                   // NAWS negotiated screen height
-    pub output_buffer: Mutex<VecDeque<u8>>,       // pending data output
-    pub command_buffer: Mutex<VecDeque<u8>>,      // pending command output
+    pub output: Mutex<TelnetOutput>,              // pending output
     pub outstanding: AtomicI32,                   // outstanding acknowledgement count
     pub state: AtomicU8,                          // input state (0/\r/IAC/WILL/WONT/DO/DONT/SB)
     pub unwritten: AtomicUsize,                   // entries to acknowledge when the output has been written
@@ -251,22 +339,10 @@ pub struct TelnetInner {
 impl Telnet {
     pub const CLOSE_TIMEOUT_TIME: Duration = Duration::from_secs(10); // close timeout
     pub const BUF_SIZE: usize = 32768; // size of input buffer
-    pub const OUTPUT_SIZE: usize = 4096; // size of output buffer to keep
-
-    // Queue an output character in a buffer, as it is sent.
-    fn queue_char(output: &mut VecDeque<u8>, byte: char) {
-        const IAC: char = TelnetCommand::IAC as u8 as char;
-        match byte {
-            IAC => output.extend([IAC as u8, IAC as u8]),            // command escape: double it
-            RETURN => output.extend([RETURN as u8, NULL as u8]),     // carriage return: send "\r\0"
-            NEWLINE => output.extend([RETURN as u8, NEWLINE as u8]), // newline: send "\r\n"
-            _ => output.push_back(byte as u8),                       // normal character: send it
-        }
-    }
 
     // queue output byte
     pub fn output_char(&self, byte: char) {
-        Self::queue_char(&mut self.output_buffer(), byte);
+        self.pending().push(byte);
         self.write_select();
     }
 
@@ -276,9 +352,9 @@ impl Telnet {
             return; // return if no data
         }
         {
-            let mut output = self.output_buffer();
+            let mut output = self.pending();
             for byte in buf.chars() {
-                Self::queue_char(&mut output, byte);
+                output.push(byte);
             }
         }
         self.write_select();
@@ -290,9 +366,9 @@ impl Telnet {
             return; // return if no data
         }
         {
-            let mut output = self.output_buffer();
+            let mut output = self.pending();
             for &byte in buf {
-                Self::queue_char(&mut output, byte);
+                output.push(byte);
             }
         }
         self.write_select();
@@ -300,7 +376,7 @@ impl Telnet {
 
     // Queue command bytes.
     pub fn command(&self, bytes: &[u8]) {
-        self.command_buffer().extend(bytes);
+        self.pending().commands.extend(bytes);
         self.write_select(); // Always write for command output.
     }
 
@@ -315,7 +391,7 @@ impl Telnet {
         if buf.is_empty() {
             return; // return if no data
         }
-        self.command_buffer().extend(buf.chars().map(|c| c as u8));
+        self.pending().commands.extend(buf.chars().map(|c| c as u8));
         self.write_select(); // Always write for command output.
     }
 
@@ -323,7 +399,7 @@ impl Telnet {
     pub fn timing_mark(&self) {
         if self.acknowledge() {
             self.increment_outstanding();
-            self.output_buffer().extend([TelnetCommand::IAC as u8, TelnetCommand::Do as u8, TelnetOption::TimingMark as u8]);
+            self.pending().timing_mark();
             self.write_select();
         }
     }
@@ -544,14 +620,9 @@ impl Telnet {
         self.0.naws_height.store(value, Ordering::Relaxed);
     }
 
-    // Get the pending data output.
-    pub fn output_buffer(&self) -> MutexGuard<'_, VecDeque<u8>> {
-        self.0.output_buffer.lock()
-    }
-
-    // Get the pending command output.
-    pub fn command_buffer(&self) -> MutexGuard<'_, VecDeque<u8>> {
-        self.0.command_buffer.lock()
+    // Get the output which hasn't been written yet.
+    pub fn pending(&self) -> MutexGuard<'_, TelnetOutput> {
+        self.0.output.lock()
     }
 
     pub fn outstanding(&self) -> i32 {
@@ -658,8 +729,7 @@ impl Telnet {
             stream: Mutex::new(Some(Arc::new(stream))),
             naws_width: AtomicI32::new(0),  // No NAWS subnegotiation yet.
             naws_height: AtomicI32::new(0), // No NAWS subnegotiation yet.
-            output_buffer: Mutex::new(VecDeque::new()),
-            command_buffer: Mutex::new(VecDeque::new()),
+            output: Mutex::new(TelnetOutput::default()),
             outstanding: AtomicI32::new(0),
             state: AtomicU8::new(TelnetState::Data as u8), // telnet input state = 0 (data)
             unwritten: AtomicUsize::new(0),
@@ -759,7 +829,7 @@ impl Telnet {
 
         // A client which acknowledges output is always asked to acknowledge the last of it, even if it has all been
         // written by now, since whether it has is only a matter of timing.
-        if drain && (self.acknowledge() || !self.output_buffer().is_empty()) {
+        if drain && (self.acknowledge() || !self.pending().data.is_empty()) {
             if self.acknowledge() {
                 self.timing_mark(); // Send final acknowledgement.
             }
@@ -794,8 +864,7 @@ impl Telnet {
         drop(stream);
         self.no_read_select(); // Don't select closed connections!
         self.no_write_select();
-        self.command_buffer().clear(); // Destroy command output buffer.
-        self.output_buffer().clear(); // Destroy data output buffer.
+        self.pending().clear(); // Destroy pending output.
         self.0.fd.store(-1, Ordering::Relaxed); // Connection is closed.
         self.server().closed(self.editor().conn()); // Remove from the server's connections.
     }
@@ -844,7 +913,7 @@ impl Telnet {
                 TelnetState::IAC => match TelnetCommand::try_from(byte) {
                     Ok(TelnetCommand::AbortOutput) => {
                         // Abort all output data.
-                        self.output_buffer().clear();
+                        self.pending().clear_data();
                         self.set_state(TelnetState::Data);
                     }
                     Ok(TelnetCommand::AreYouThere) => {
@@ -1169,7 +1238,7 @@ impl Telnet {
             }
         }
         self.flush_input();
-        if self.closing() && self.outstanding() == 0 && self.command_buffer().is_empty() && self.output_buffer().is_empty() {
+        if self.closing() && self.outstanding() == 0 && self.pending().is_empty() {
             self.finish();
         }
     }
@@ -1181,29 +1250,17 @@ impl Telnet {
         self.editor().input(input);
     }
 
-    // Write as much of an output buffer to the connection as it takes, if there is anything in the buffer.
-    pub fn write_buffer(stream: &TcpStream, buffer: &Mutex<VecDeque<u8>>) -> Option<io::Result<usize>> {
-        let mut buffer = buffer.lock();
-        if buffer.is_empty() {
-            return None;
-        }
-        let (front, back) = buffer.as_slices();
-        let result = stream.try_write_vectored(&[IoSlice::new(front), IoSlice::new(back)]);
-        if let Ok(n) = result {
-            buffer.drain(..n);
-            if buffer.is_empty() {
-                buffer.shrink_to(Self::OUTPUT_SIZE); // (Don't keep the memory of a long output.)
-            }
-        }
-        Some(result)
+    // Write some of the output to the connection, if there is any.
+    fn write_pending(&self, stream: &TcpStream) -> Option<io::Result<usize>> {
+        self.pending().write(|output| stream.try_write_vectored(output))
     }
 
     // Telnet stream can output data.
     pub fn output_ready(&self) {
         let Some(stream) = self.0.stream.lock().clone() else { return };
 
-        // Send command data, if any.
-        while let Some(result) = Self::write_buffer(&stream, &self.0.command_buffer) {
+        // Send command data and user data, if any.
+        while let Some(result) = self.write_pending(&stream) {
             if let Err(e) = result {
                 match e.kind() {
                     ErrorKind::WouldBlock | ErrorKind::Interrupted => {}
@@ -1218,31 +1275,14 @@ impl Telnet {
             }
         }
 
-        // Send user data, if any.
-        while !self.output_buffer().is_empty() {
-            while let Some(result) = Self::write_buffer(&stream, &self.0.output_buffer) {
-                if let Err(e) = result {
-                    match e.kind() {
-                        ErrorKind::WouldBlock | ErrorKind::Interrupted => {}
-                        _ => {
-                            let strerror = strerror(&e);
-                            warn!("Telnet::OutputReady(): write(): {strerror}");
-                            self.finish();
-                        }
-                    }
-                    return;
-                }
-            }
-
-            // If the telnet TIMING-MARK option doesn't get a response from the remote end, then generate a fake
-            // acknowledge locally when the output is fully buffered by the kernel.  Some output might well get lost,
-            // but at least the data has passed from the output buffers into the kernel.  That will have to do when
-            // end-to-end synchronization can't be done.  Any telnet implementation which follows the telnet
-            // specifications is supposed to reject any and all unknown option requests that come in, so the only reason
-            // for the TIMING-MARK option to be disabled is if the remote end is really straight TCP or a very broken
-            // telnet implementation.  All output is dumped to the Telnet buffers as it is queued, so everything which
-            // was waiting for this is acknowledged at once.
-        }
+        // If the telnet TIMING-MARK option doesn't get a response from the remote end, then generate a fake
+        // acknowledge locally when the output is fully buffered by the kernel.  Some output might well get lost,
+        // but at least the data has passed from the output buffers into the kernel.  That will have to do when
+        // end-to-end synchronization can't be done.  Any telnet implementation which follows the telnet
+        // specifications is supposed to reject any and all unknown option requests that come in, so the only reason
+        // for the TIMING-MARK option to be disabled is if the remote end is really straight TCP or a very broken
+        // telnet implementation.  All output is dumped to the Telnet buffers as it is queued, so everything which
+        // was waiting for this is acknowledged at once.
         let written = self.0.unwritten.swap(0, Ordering::Relaxed);
         if written != 0 {
             self.editor().send(EditorMsg::Delivered(written));
@@ -1388,12 +1428,87 @@ const _: () = {
     assert_send_sync_static::<TelnetSubnegotiationState>();
     assert_send_sync_static::<Select>();
     assert_send_sync_static::<Telnet>();
+    assert_send_sync_static::<TelnetOutput>();
     assert_send_sync_static::<TelnetInner>();
 };
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Write output in pieces of these sizes.  Returns what was written.
+    fn write_pieces(output: &mut TelnetOutput, sizes: impl IntoIterator<Item = usize>) -> Vec<u8> {
+        let mut written = Vec::new();
+        for size in sizes {
+            let result = output.write(|slices| {
+                let bytes: Vec<u8> = slices.iter().flat_map(|slice| slice.iter().copied()).take(size).collect();
+                written.extend(&bytes);
+                Ok(bytes.len())
+            });
+            if result.is_none() {
+                break;
+            }
+        }
+        written
+    }
+
+    // Commands are written as soon as possible, but never in the middle of a sequence of the data, wherever it was cut.
+    #[test]
+    fn test_commands_among_data() {
+        const COMMAND: &[u8] = &[255, 251, 1];
+        let fill = |output: &mut TelnetOutput| {
+            "a\u{ff}b\nc\rd".chars().for_each(|c| output.push(c));
+            output.timing_mark();
+            output.push('e');
+        };
+        let sequences: [&[u8]; 9] = [b"a", &[255, 255], b"b", b"\r\n", b"c", b"\r\0", b"d", &[255, 253, 6], b"e"];
+        let data = sequences.concat();
+
+        for start in 0..8 {
+            for cut in 1..=data.len() {
+                for size in 1..4 {
+                    // (The start of the buffer is moved, so that its contents wrap around at different places.)
+                    let mut output = TelnetOutput { data: VecDeque::with_capacity(16), ..TelnetOutput::default() };
+                    output.data.extend(vec![b'x'; start]);
+                    write_pieces(&mut output, [start]);
+
+                    fill(&mut output);
+                    let mut written = write_pieces(&mut output, [cut]);
+                    output.commands.extend(COMMAND);
+                    written.extend(write_pieces(&mut output, std::iter::repeat_n(size, 100)));
+                    assert!(output.is_empty());
+
+                    // The command comes after the sequence which was cut.
+                    let mut expected = Vec::new();
+                    let mut pos = 0;
+                    for sequence in sequences {
+                        if pos < cut && pos + sequence.len() >= cut {
+                            expected.extend(sequence);
+                            expected.extend(COMMAND);
+                        } else {
+                            expected.extend(sequence);
+                        }
+                        pos += sequence.len();
+                    }
+                    assert_eq!(written, expected, "start {start}, cut {cut}, size {size}");
+                }
+            }
+        }
+    }
+
+    // Without the data, the rest of a sequence which was cut is still written.
+    #[test]
+    fn test_clear_data() {
+        for (text, cut, expected) in [("a\nb", 1, &b"a"[..]), ("a\nb", 2, b"a\r\n"), ("a\nb", 3, b"a\r\n"), ("\u{ff}b", 1, &[255, 255])] {
+            let mut output = TelnetOutput::default();
+            text.chars().for_each(|c| output.push(c));
+            let mut written = write_pieces(&mut output, [cut]);
+            output.clear_data();
+            written.extend(write_pieces(&mut output, [100, 100]));
+            assert_eq!(written, expected);
+            assert!(output.is_empty());
+        }
+    }
 
     // The codes are those of the protocol (RFC 854, 856, 857, 858, 860 and 1073).  All others are left as bytes.
     #[test]
