@@ -307,7 +307,7 @@ impl Session {
                     info!("Restart cancelled by {who}.");
                     Self::announce(&format!("*** {name} has cancelled the server restart. ***\n"));
                 }
-                None => terminal.output("The server was not about to shut down.\n"),
+                None => terminal.output("The server was not about to shut down or restart.\n"),
             }
         } else {
             let Some(seconds) = Self::parse_seconds(args) else {
@@ -340,7 +340,7 @@ impl Session {
                     info!("Restart cancelled by {who}.");
                     Self::announce(&format!("*** {name} has cancelled the server restart. ***\n"));
                 }
-                None => terminal.output("The server was not about to shut down.\n"),
+                None => terminal.output("The server was not about to shut down or restart.\n"),
             }
         } else {
             let Some(seconds) = Self::parse_seconds(args) else {

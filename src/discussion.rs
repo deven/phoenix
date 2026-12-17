@@ -746,7 +746,9 @@ impl DiscussionObj {
                 let (found_session, matches) = session.find_session(user);
                 if let Some(s) = found_session {
                     let name = s.name_only();
-                    if self.discussion.is_moderator(&s) {
+                    if self.discussion.is_creator(&s) {
+                        terminal.output(&format!("{name} is the creator of discussion {disc} and may not be unappointed.\n"));
+                    } else if self.discussion.is_moderator(&s) {
                         self.discussion.remove_moderator(&s);
                         let out: Arc<Output> = UnappointNotify::new(&self.discussion, session, &s).into();
                         self.enqueue_others(out.clone(), session);
