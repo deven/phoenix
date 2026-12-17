@@ -8,7 +8,7 @@
 //
 
 use crate::atomic::{AtomicBTreeSet, AtomicText, AtomicTextOption, AtomicVec};
-use crate::session::{Session, SessionMsg};
+use crate::session::Session;
 use crate::text::{Text, TextStr};
 use crate::timestamp::Timestamp;
 use arc_swap::ArcSwap;
@@ -656,10 +656,9 @@ impl UserManagerObj {
         for u in before.users.iter().filter(|u| !accounts.logins.contains_key(&u.username())) {
             self.removed.insert(u.username(), u.clone());
 
-            // Close any detached sessions, which could never be reattached.  (Not immediately, since sessions may be in
-            // use by the caller.)
-            for s in u.sessions().iter().filter(|s| s.editor().is_none()) {
-                s.send(SessionMsg::UserRemoved);
+            // Close any detached sessions, which could never be reattached.  Others go on as guests.
+            for s in u.sessions().iter() {
+                s.remove_user();
             }
         }
     }

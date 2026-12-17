@@ -651,9 +651,7 @@ impl Session {
     #[framed]
     pub async fn do_detach(&self, terminal: &mut Terminal, _args: &str) {
         USER_MANAGER.update_all().await; // Update user accounts.
-        if self.priv_level() > 0 && self.user().is_some_and(|user| user.removed()) {
-            terminal.output("Your account has been removed, so you cannot detach.  Use /bye to sign off.\n");
-        } else if self.priv_level() > 0 {
+        if self.priv_level() > 0 {
             self.reset_idle(terminal, REPORT_IDLE_DEFAULT);
             terminal.output("You have been detached.\n");
             terminal.close(true); // Drain connection, then close.

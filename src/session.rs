@@ -162,11 +162,7 @@ impl SessionObj {
                 }
                 SessionMsg::UserRemoved => {
                     USER_MANAGER.update_all().await; // Update user accounts.  (The user may be back.)
-                    if self.session.editor().is_none() && self.session.user().is_some_and(|user| user.removed()) {
-                        let who = self.session.name_user();
-                        info!("Closing detached session {who}; account removed.");
-                        self.session.close(true, None).await;
-                    }
+                    self.user_removed().await;
                     self.session.server().notify();
                 }
                 SessionMsg::Closed => {
@@ -244,7 +240,7 @@ impl SessionObj {
             return; // (The session has already left this connection.)
         }
         USER_MANAGER.update_all().await; // Update user accounts.
-        if self.session.priv_level() > 0 && !self.session.user().is_some_and(|user| user.removed()) {
+        if self.session.priv_level() > 0 {
             let who = self.session.name_user();
             if intentional {
                 info!("Detach: {who}. (intentional)");
@@ -257,6 +253,26 @@ impl SessionObj {
             Span::current().record("conn", ""); // (No connection.)
         } else {
             self.session.close(true, None).await;
+        }
+    }
+
+    // The session's user has been removed from the password file.  If the session is attached, it goes on as that of a guest, who
+    // can't detach.  Otherwise, nobody could ever attach to it again, so it is closed.
+    #[instrument(level = "debug", skip_all)]
+    #[framed]
+    async fn user_removed(&mut self) {
+        let Some(user) = self.session.user() else { return };
+        if !user.removed() {
+            self.session.set_priv_level(user.priv_level()); // (The user is back already.)
+            return;
+        }
+        let who = self.session.name_user();
+        if self.session.editor().is_none() {
+            info!("Closing detached session {who}; account removed.");
+            self.session.close(true, None).await;
+        } else {
+            info!("Account of {who} removed; now a guest.");
+            self.session.enqueue(TextOutput::new("\x07>>> Your account has been removed; you are now connected as a guest. <<<\n\x07"));
         }
     }
 
@@ -668,6 +684,9 @@ impl Session {
         let (Some(user), Some(editor)) = (self.user(), self.editor()) else { return };
 
         user.add_session(self.clone()); // Add session to user list.
+        if user.removed() {
+            self.remove_user(); // (The account was removed while signing on.)
+        }
 
         self.notify_entry(); // Notify other users of entry.
 
@@ -684,6 +703,12 @@ impl Session {
         self.do_howmany(terminal, "").await;
 
         editor.clear_history(); // Reset input history.
+    }
+
+    // The session's user has been removed from the password file, and with it any privileges.  (Its own task does the rest.)
+    pub fn remove_user(&self) {
+        self.set_priv_level(self.priv_level().min(0));
+        self.send(SessionMsg::UserRemoved);
     }
 
     // Close session.
