@@ -32,7 +32,6 @@
 
 #[macro_use]
 pub mod atomic;
-pub mod block;
 pub mod config;
 pub mod connection;
 pub mod constants;
@@ -45,7 +44,6 @@ pub mod logging;
 pub mod login;
 pub mod makepw;
 pub mod name;
-pub mod outbuf;
 pub mod output;
 pub mod phoenix;
 pub mod sendlist;

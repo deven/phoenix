@@ -15,15 +15,15 @@ use crate::connection::{Connection, ConnectionMsg};
 use crate::constants::*;
 use crate::editor::{EchoControl, Editor, EditorMsg};
 use crate::login::Login;
-use crate::outbuf::OutputBuffer;
 use crate::server::Server;
 use crate::string::strerror;
 use crate::terminal::{Terminal, TerminalType};
 use async_backtrace::frame;
 use crossbeam_utils::atomic::AtomicCell;
 use parking_lot::{Mutex, MutexGuard};
+use std::collections::VecDeque;
 use std::fmt;
-use std::io::{self, ErrorKind};
+use std::io::{self, ErrorKind, IoSlice};
 use std::os::fd::{AsRawFd, RawFd};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicUsize, Ordering};
@@ -220,8 +220,8 @@ pub struct TelnetInner {
     pub stream: Mutex<Option<Arc<TcpStream>>>,    // TCP connection
     pub naws_width: AtomicI32,                    // NAWS negotiated screen width
     pub naws_height: AtomicI32,                   // NAWS negotiated screen height
-    pub output_buffer: Mutex<OutputBuffer>,       // pending data output
-    pub command_buffer: Mutex<OutputBuffer>,      // pending command output
+    pub output_buffer: Mutex<VecDeque<u8>>,       // pending data output
+    pub command_buffer: Mutex<VecDeque<u8>>,      // pending command output
     pub outstanding: AtomicI32,                   // outstanding acknowledgement count
     pub state: AtomicU8,                          // input state (0/\r/IAC/WILL/WONT/DO/DONT/SB)
     pub unwritten: AtomicUsize,                   // entries to acknowledge when the output has been written
@@ -251,16 +251,17 @@ pub struct TelnetInner {
 impl Telnet {
     pub const CLOSE_TIMEOUT_TIME: Duration = Duration::from_secs(10); // close timeout
     pub const BUF_SIZE: usize = 32768; // size of input buffer
+    pub const OUTPUT_SIZE: usize = 4096; // size of output buffer to keep
 
     // Queue an output character in a buffer, as it is sent.
-    fn queue_char(output: &mut OutputBuffer, byte: char) {
+    fn queue_char(output: &mut VecDeque<u8>, byte: char) {
         const IAC: char = TelnetCommand::IAC as u8 as char;
         match byte {
-            IAC => output.out(&[IAC as u8, IAC as u8]),            // command escape: double it
-            RETURN => output.out(&[RETURN as u8, NULL as u8]),     // carriage return: send "\r\0"
-            NEWLINE => output.out(&[RETURN as u8, NEWLINE as u8]), // newline: send "\r\n"
-            _ => output.out(&[byte as u8]),                        // normal character: send it
-        };
+            IAC => output.extend([IAC as u8, IAC as u8]),            // command escape: double it
+            RETURN => output.extend([RETURN as u8, NULL as u8]),     // carriage return: send "\r\0"
+            NEWLINE => output.extend([RETURN as u8, NEWLINE as u8]), // newline: send "\r\n"
+            _ => output.push_back(byte as u8),                       // normal character: send it
+        }
     }
 
     // queue output byte
@@ -297,9 +298,9 @@ impl Telnet {
         self.write_select();
     }
 
-    // Queue command bytes. (together in one block)
+    // Queue command bytes.
     pub fn command(&self, bytes: &[u8]) {
-        self.command_buffer().out(bytes); // Queue command bytes.
+        self.command_buffer().extend(bytes);
         self.write_select(); // Always write for command output.
     }
 
@@ -314,12 +315,7 @@ impl Telnet {
         if buf.is_empty() {
             return; // return if no data
         }
-        {
-            let mut command = self.command_buffer();
-            for byte in buf.chars() {
-                command.out(&[byte as u8]);
-            }
-        }
+        self.command_buffer().extend(buf.chars().map(|c| c as u8));
         self.write_select(); // Always write for command output.
     }
 
@@ -327,7 +323,7 @@ impl Telnet {
     pub fn timing_mark(&self) {
         if self.acknowledge() {
             self.increment_outstanding();
-            self.output_buffer().out(&[TelnetCommand::IAC as u8, TelnetCommand::Do as u8, TelnetOption::TimingMark as u8]);
+            self.output_buffer().extend([TelnetCommand::IAC as u8, TelnetCommand::Do as u8, TelnetOption::TimingMark as u8]);
             self.write_select();
         }
     }
@@ -549,12 +545,12 @@ impl Telnet {
     }
 
     // Get the pending data output.
-    pub fn output_buffer(&self) -> MutexGuard<'_, OutputBuffer> {
+    pub fn output_buffer(&self) -> MutexGuard<'_, VecDeque<u8>> {
         self.0.output_buffer.lock()
     }
 
     // Get the pending command output.
-    pub fn command_buffer(&self) -> MutexGuard<'_, OutputBuffer> {
+    pub fn command_buffer(&self) -> MutexGuard<'_, VecDeque<u8>> {
         self.0.command_buffer.lock()
     }
 
@@ -662,8 +658,8 @@ impl Telnet {
             stream: Mutex::new(Some(Arc::new(stream))),
             naws_width: AtomicI32::new(0),  // No NAWS subnegotiation yet.
             naws_height: AtomicI32::new(0), // No NAWS subnegotiation yet.
-            output_buffer: Mutex::new(OutputBuffer::new()),
-            command_buffer: Mutex::new(OutputBuffer::new()),
+            output_buffer: Mutex::new(VecDeque::new()),
+            command_buffer: Mutex::new(VecDeque::new()),
             outstanding: AtomicI32::new(0),
             state: AtomicU8::new(TelnetState::Data as u8), // telnet input state = 0 (data)
             unwritten: AtomicUsize::new(0),
@@ -798,8 +794,8 @@ impl Telnet {
         drop(stream);
         self.no_read_select(); // Don't select closed connections!
         self.no_write_select();
-        self.command_buffer().reset(); // Destroy command output buffer.
-        self.output_buffer().reset(); // Destroy data output buffer.
+        self.command_buffer().clear(); // Destroy command output buffer.
+        self.output_buffer().clear(); // Destroy data output buffer.
         self.0.fd.store(-1, Ordering::Relaxed); // Connection is closed.
         self.server().closed(self.editor().conn()); // Remove from the server's connections.
     }
@@ -848,7 +844,7 @@ impl Telnet {
                 TelnetState::IAC => match TelnetCommand::try_from(byte) {
                     Ok(TelnetCommand::AbortOutput) => {
                         // Abort all output data.
-                        self.output_buffer().reset();
+                        self.output_buffer().clear();
                         self.set_state(TelnetState::Data);
                     }
                     Ok(TelnetCommand::AreYouThere) => {
@@ -1185,15 +1181,18 @@ impl Telnet {
         self.editor().input(input);
     }
 
-    // Write the first block of an output buffer to the connection, if any.
-    pub fn write_block(stream: &TcpStream, buffer: &Mutex<OutputBuffer>) -> Option<io::Result<usize>> {
+    // Write as much of an output buffer to the connection as it takes, if there is anything in the buffer.
+    pub fn write_buffer(stream: &TcpStream, buffer: &Mutex<VecDeque<u8>>) -> Option<io::Result<usize>> {
         let mut buffer = buffer.lock();
-        let block = buffer.head()?;
-        let result = stream.try_write(block.data());
+        if buffer.is_empty() {
+            return None;
+        }
+        let (front, back) = buffer.as_slices();
+        let result = stream.try_write_vectored(&[IoSlice::new(front), IoSlice::new(back)]);
         if let Ok(n) = result {
-            block.data += n;
-            if block.data >= block.free {
-                buffer.remove_head();
+            buffer.drain(..n);
+            if buffer.is_empty() {
+                buffer.shrink_to(Self::OUTPUT_SIZE); // (Don't keep the memory of a long output.)
             }
         }
         Some(result)
@@ -1204,7 +1203,7 @@ impl Telnet {
         let Some(stream) = self.0.stream.lock().clone() else { return };
 
         // Send command data, if any.
-        while let Some(result) = Self::write_block(&stream, &self.0.command_buffer) {
+        while let Some(result) = Self::write_buffer(&stream, &self.0.command_buffer) {
             if let Err(e) = result {
                 match e.kind() {
                     ErrorKind::WouldBlock | ErrorKind::Interrupted => {}
@@ -1221,7 +1220,7 @@ impl Telnet {
 
         // Send user data, if any.
         while !self.output_buffer().is_empty() {
-            while let Some(result) = Self::write_block(&stream, &self.0.output_buffer) {
+            while let Some(result) = Self::write_buffer(&stream, &self.0.output_buffer) {
                 if let Err(e) = result {
                     match e.kind() {
                         ErrorKind::WouldBlock | ErrorKind::Interrupted => {}
