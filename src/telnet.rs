@@ -24,6 +24,7 @@ use socket2::SockRef;
 use std::collections::VecDeque;
 use std::fmt;
 use std::io::{self, ErrorKind, IoSlice};
+use std::net::Shutdown;
 use std::os::fd::{AsRawFd, RawFd};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicUsize, Ordering};
@@ -344,7 +345,10 @@ pub struct TelnetInner {
     pub outstanding: AtomicI32,                   // outstanding acknowledgement count
     pub state: AtomicU8,                          // input state (0/\r/IAC/WILL/WONT/DO/DONT/SB)
     pub unwritten: AtomicUsize,                   // entries to acknowledge when the output has been written
+    pub input_ended: AtomicBool,                  // has the client hung up?  (It could still be reading.)
+    pub broken: AtomicBool,                       // can nothing more be written?
     pub closing: AtomicBool,                      // connection closing?
+    pub intentional: AtomicBool,                  // was the connection closed by the server, or by a command?
     pub detaching: AtomicBool,                    // login or session to be detached?
     pub finished: AtomicBool,                     // connection finished with, and to be closed now?
     pub close_timeout: AtomicAbortHandleOption,   // close timeout task
@@ -443,18 +447,23 @@ impl Telnet {
         }
     }
 
+    // Stop waiting for the initial option negotiations, and set the options as they are assumed to be.
+    fn assume_options(&self) {
+        self.0.lsga.store(TELNET_ENABLED, Ordering::Relaxed);
+        self.0.rsga.store(TELNET_ENABLED, Ordering::Relaxed);
+        self.0.lbin.store(TELNET_ENABLED, Ordering::Relaxed);
+        self.0.rbin.store(TELNET_ENABLED, Ordering::Relaxed);
+        self.0.echo.store(0, Ordering::Relaxed);
+        self.echo_changed();
+        self.0.naws.store(0, Ordering::Relaxed);
+    }
+
     // Check the initial option negotiations and send the login prompt.  (This is the C++ Welcome() function; with
     // "force", the options are first set as they are assumed to be for a raw TCP connection.)
     pub fn check_options(&self, force: bool) {
         if force {
             // Assume this is a raw TCP connection.
-            self.0.lsga.store(TELNET_ENABLED, Ordering::Relaxed);
-            self.0.rsga.store(TELNET_ENABLED, Ordering::Relaxed);
-            self.0.lbin.store(TELNET_ENABLED, Ordering::Relaxed);
-            self.0.rbin.store(TELNET_ENABLED, Ordering::Relaxed);
-            self.0.echo.store(0, Ordering::Relaxed);
-            self.echo_changed();
-            self.0.naws.store(0, Ordering::Relaxed);
+            self.assume_options();
             self.output(concat!(
                 "You don't appear to be running a telnet client.  Assuming raw ",
                 "TCP connection.\n(Use C-x C-e to toggle remote echo if you ",
@@ -775,7 +784,10 @@ impl Telnet {
             outstanding: AtomicI32::new(0),
             state: AtomicU8::new(TelnetState::Data as u8), // telnet input state = 0 (data)
             unwritten: AtomicUsize::new(0),
+            input_ended: AtomicBool::new(false),
+            broken: AtomicBool::new(false),
             closing: AtomicBool::new(false), // connection not closing
+            intentional: AtomicBool::new(false),
             detaching: AtomicBool::new(false),
             finished: AtomicBool::new(false),
             close_timeout: AtomicAbortHandleOption::new(None),              // no close timeout
@@ -846,6 +858,7 @@ impl Telnet {
     // Act on a message.
     pub fn handle(&self, msg: ConnectionMsg) {
         match msg {
+            ConnectionMsg::Output { .. } if self.0.broken.load(Ordering::Relaxed) => {} // (It isn't acknowledged.)
             ConnectionMsg::Output { acknowledge, .. } if self.0.aborting.load(Ordering::Relaxed) > 0 => {
                 // (There is nothing for the client to acknowledge.)
                 if acknowledge {
@@ -867,6 +880,7 @@ impl Telnet {
                     }
                 }
             }
+            ConnectionMsg::InputDone => self.input_done(),
             ConnectionMsg::Close { drain } => self.start_closing(drain),
             ConnectionMsg::TimedOut => self.finish(),
         }
@@ -875,17 +889,69 @@ impl Telnet {
     // Start closing the connection, after draining the output if there is any to drain.  (No more input is passed on.)
     pub fn start_closing(&self, drain: bool) {
         self.set_closing(true); // Closing intentionally.
+        self.0.intentional.store(true, Ordering::Relaxed);
+
+        // A client which has hung up doesn't acknowledge anything.
+        let acknowledge = self.acknowledge() && !self.input_ended();
 
         // A client which acknowledges output is always asked to acknowledge the last of it, even if it has all been
         // written by now, since whether it has is only a matter of timing.
-        if drain && (self.acknowledge() || !self.pending().data.is_empty()) {
-            if self.acknowledge() {
+        if drain && (acknowledge || !self.pending().is_empty()) {
+            if acknowledge {
                 self.timing_mark(); // Send final acknowledgement.
             }
             self.write_select();
             self.0.detaching.store(true, Ordering::Relaxed);
         } else {
             self.finish(); // No output pending (or none wanted), close immediately.
+        }
+    }
+
+    // Has the client hung up?
+    pub fn input_ended(&self) -> bool {
+        self.0.input_ended.load(Ordering::Relaxed)
+    }
+
+    // The client has hung up.  The connection isn't closed before everything which was typed has been processed, and the output
+    // has been sent: the client may only have closed its side, and still be reading.
+    fn end_input(&self) {
+        self.0.input_ended.store(true, Ordering::Relaxed);
+        self.no_read_select();
+        self.flush_input();
+        if self.closing() {
+            if self.pending().is_empty() {
+                self.finish(); // (The rest of the acknowledgements won't come.)
+            }
+        } else {
+            // If the client has hung up in the middle of the initial option negotiations, there are no more replies to wait for.
+            if self.0.terminal.lock().is_some() && !self.line_entered() {
+                self.assume_options();
+                self.check_options(false);
+            }
+            self.editor().send(EditorMsg::EndOfInput);
+        }
+    }
+
+    // The client has hung up, and everything which was typed has been processed.
+    fn input_done(&self) {
+        self.set_closing(true); // (But not intentionally.)
+        if self.pending().is_empty() {
+            self.finish();
+        } else {
+            self.write_select();
+            self.0.detaching.store(true, Ordering::Relaxed);
+        }
+    }
+
+    // Nothing more can be written.  Drop the output, but process what the client has sent before that.
+    fn write_failed(&self, stream: &TcpStream) {
+        self.0.broken.store(true, Ordering::Relaxed);
+        self.pending().clear();
+        self.no_write_select();
+        if self.closing() {
+            self.finish();
+        } else if !self.input_ended() {
+            let _ = SockRef::from(stream).shutdown(Shutdown::Both); // (The input ends after what has arrived already.)
         }
     }
 
@@ -901,7 +967,7 @@ impl Telnet {
             handle.abort();
         }
 
-        self.editor().detach(self.closing()); // Detach associated login or session.
+        self.editor().detach(self.0.intentional.load(Ordering::Relaxed)); // Detach associated login or session.
 
         if self.fd() == -1 {
             return; // Skip the rest if there's no connection.
@@ -927,16 +993,20 @@ impl Telnet {
             Err(e) => {
                 match e.kind() {
                     ErrorKind::WouldBlock | ErrorKind::Interrupted => {}
-                    ErrorKind::ConnectionReset | ErrorKind::TimedOut => self.finish(),
+                    ErrorKind::ConnectionReset | ErrorKind::TimedOut => {
+                        self.write_failed(&stream);
+                        self.end_input();
+                    }
                     _ => {
                         warn!("Can't read from the connection: {e}");
-                        self.finish();
+                        self.write_failed(&stream);
+                        self.end_input();
                     }
                 }
                 return;
             }
             Ok(0) => {
-                self.finish();
+                self.end_input();
                 return;
             }
             Ok(n) => {
@@ -1333,10 +1403,10 @@ impl Telnet {
             if let Err(e) = result {
                 match e.kind() {
                     ErrorKind::WouldBlock | ErrorKind::Interrupted => {}
-                    ErrorKind::ConnectionReset | ErrorKind::TimedOut => self.finish(),
+                    ErrorKind::ConnectionReset | ErrorKind::BrokenPipe | ErrorKind::TimedOut => self.write_failed(&stream),
                     _ => {
                         warn!("Can't write to the connection: {e}");
-                        self.finish();
+                        self.write_failed(&stream);
                     }
                 }
                 return;
@@ -1360,7 +1430,7 @@ impl Telnet {
         self.no_write_select();
 
         // Close connection if ready to.
-        if self.closing() && self.outstanding() == 0 {
+        if self.closing() && (self.outstanding() == 0 || self.input_ended()) {
             self.finish();
             return;
         }
@@ -1448,11 +1518,10 @@ impl Telnet {
                 let mut msgs = Vec::new();
 
                 // Handle messages and I/O until the connection is closed.
-                while telnet.fd() != -1
-                    && let Some(interest) = telnet.0.select.interest()
-                {
+                while telnet.fd() != -1 {
+                    let interest = telnet.0.select.interest(); // (None while only waiting for the last input to be processed.)
                     tokio::select! {
-                        ready = stream.ready(interest) => match ready {
+                        ready = stream.ready(interest.unwrap_or(Interest::READABLE)), if interest.is_some() => match ready {
                             Ok(ready) => {
                                 if ready.is_readable() && telnet.0.select.reading() {
                                     telnet.input_ready();
@@ -1477,7 +1546,7 @@ impl Telnet {
                         if finished {
                             telnet.closed();
                         } else {
-                            telnet.editor().detach(telnet.closing());
+                            telnet.editor().detach(telnet.0.intentional.load(Ordering::Relaxed));
                         }
                         telnet.server().notify();
                     }

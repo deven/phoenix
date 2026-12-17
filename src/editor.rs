@@ -87,6 +87,7 @@ pub enum EditorMsg {
     SetEcho(bool),            // from the session: should the server echo input?
     Resized(i32, i32),        // from the connection: the width and height of the client's window
     Delivered(usize),         // from the connection: the client has acknowledged this many more entries of the session history
+    EndOfInput,               // from the connection: the client has hung up, so there won't be any more input
     Closed,                   // from the connection: it has closed
     Output(Vec<Arc<Output>>), // entries of the session history to display, and to have acknowledged
     Text(String),             // text to display which isn't in a session history
@@ -104,6 +105,7 @@ pub enum Typed {
     Interrupt,         // the connection's command to interrupt what is being done
     AbortOutput,       // the client's request to abort all output up to here
     Echo(EchoControl), // who echoes what comes after this
+    End,               // the end of the input
 }
 
 // What the editor of a connection is attached to: a login in progress, or a session.  (Input lines go to it.)
@@ -429,6 +431,7 @@ impl Editor {
             EditorMsg::Interrupt => self.typed(Typed::Interrupt),
             EditorMsg::AbortOutput => self.abort_output(),
             EditorMsg::Echo(control) => self.typed(Typed::Echo(control)), // (This takes its place in the input.)
+            EditorMsg::EndOfInput => self.typed(Typed::End),              // (This takes its place in the input too, after the last line.)
             EditorMsg::SetEcho(flag) => self.change_echo(flag),
             EditorMsg::Resized(width, height) => {
                 if self.has_terminal() {
@@ -485,6 +488,16 @@ impl Editor {
         self.0.closing.store(true, Ordering::Relaxed);
         if let Some(connection) = self.connection() {
             connection.send(ConnectionMsg::Close { drain });
+        }
+    }
+
+    // The client has hung up, and everything it sent before that has been processed.  The connection closes when it has sent the
+    // output, since the client could still be reading.
+    fn input_done(&self) {
+        self.flush_output(false);
+        self.0.closing.store(true, Ordering::Relaxed);
+        if let Some(connection) = self.connection() {
+            connection.send(ConnectionMsg::InputDone);
         }
     }
 
@@ -1484,6 +1497,7 @@ impl Editor {
             }
             Typed::AbortOutput => self.output_aborted(),
             Typed::Echo(control) => self.0.echo.store(control as u8, Ordering::Relaxed),
+            Typed::End => self.input_done(),
         }
     }
 
