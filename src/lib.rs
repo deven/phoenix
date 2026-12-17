@@ -32,6 +32,7 @@
 
 #[macro_use]
 pub mod atomic;
+pub mod commands;
 pub mod config;
 pub mod connection;
 pub mod constants;
