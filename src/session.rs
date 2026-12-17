@@ -15,7 +15,7 @@ use crate::directory::{Directory, Named};
 use crate::discussion::Discussion;
 use crate::editor::{Editor, EditorMsg};
 use crate::format_text;
-use crate::login::{Login, LoginMsg};
+use crate::login::Login;
 use crate::name::Name;
 use crate::output::*;
 use crate::sendlist::{OrderedSet, Sendlist};
@@ -149,6 +149,10 @@ impl SessionObj {
                 SessionMsg::SignOn(mut terminal, editor) => {
                     editor.logged_in(&self.session);
                     terminal.set_prompt(""); // A session has no prompt.
+
+                    // Display what has arrived since the session was added to the list, after everything from the login.
+                    editor.deliver(self.history.iter().cloned().collect());
+                    self.to = Some(editor);
                     self.session.sign_on(&mut terminal).await;
                     self.respond(terminal, None); // (The blurb was typed at the last prompt of the login, so it isn't recorded.)
                     self.session.server().notify();
@@ -463,8 +467,7 @@ impl Session {
         }));
 
         // Start the task of this session.
-        let obj =
-            SessionObj { session: session.clone(), rx, history: VecDeque::new(), to: Some(t.clone()), recent: VecDeque::new(), attaching: VecDeque::new() };
+        let obj = SessionObj { session: session.clone(), rx, history: VecDeque::new(), to: None, recent: VecDeque::new(), attaching: VecDeque::new() };
         let span = info_span!(parent: None, "session", conn = t.conn(), session = session.id());
         tokio::spawn(obj.run().instrument(span));
 
@@ -752,19 +755,14 @@ impl Session {
     #[instrument(level = "debug", skip_all, fields(drain = drain))]
     #[framed]
     pub async fn close(&self, drain: bool, terminal: Option<&mut Terminal>) {
-        self.server().exit(self).await;
-
-        // Quit all discussions. (silently)  This is done first, so that anything this session sent to them has been
-        // delivered before anyone is told that it has gone.
+        // Quit all discussions. (silently)
         for d in Self::discussions().iter() {
             if d.is_member(self) {
                 d.leave(self).await;
             }
         }
 
-        if self.signed_on() {
-            self.notify_exit(); // Notify and log exit if signed on.
-        }
+        self.server().exit(self).await; // (This notifies others, and logs the exit.)
         self.set_signed_on(false);
 
         // Close connection if attached.
@@ -799,17 +797,6 @@ impl Session {
             if Directory::add_discussion(&discussion) {
                 discussion.spawn();
             }
-        }
-    }
-
-    // Print to all sessions.
-    pub fn announce(msg: &str) {
-        for session in Self::sessions().iter() {
-            session.enqueue(TextOutput::new(msg));
-        }
-
-        for login in Login::logins().iter() {
-            login.send(LoginMsg::Announce(msg.to_string()));
         }
     }
 

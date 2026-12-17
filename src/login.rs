@@ -490,7 +490,13 @@ impl LoginObj {
             }
             let session = Session::new(&self.server, &user, &self.name, &self.editor, self.created);
             session.do_blurb(terminal, &line, true).await;
-            if self.server.enter(&session).await {
+            if self.server.enter(&session, &self.login).await {
+                // Announcements go to the session from now on.  Display those which have come here meanwhile.
+                while let Ok(msg) = self.rx.try_recv() {
+                    if let LoginMsg::Announce(text) = msg {
+                        self.editor.display(&text);
+                    }
+                }
                 return Some(LoginEnd::SignOn(session));
             }
             session.send(SessionMsg::Closed);

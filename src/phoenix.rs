@@ -10,7 +10,6 @@
 use crate::VERSION;
 use crate::config::{Config, Options};
 use crate::error::PhoenixError;
-use crate::format_text;
 use crate::inherit::Inherited;
 use crate::logging::{close_log, open_log, report, start_logging};
 use crate::server::{Server, is_port_busy};
@@ -48,9 +47,6 @@ pub const SERVER_PATH: &str = match option_env!("PHOENIX_SERVER_PATH") {
     Some(server_path) => server_path,
     None => "/usr/local/sbin/phoenixd",
 };
-
-// Seconds until the server shuts down after a signal.
-pub const SIGNAL_SHUTDOWN_TIME: u64 = 5;
 
 // Parse the port number configured at build time.
 const fn parse_port(port: &str) -> u16 {
@@ -209,19 +205,6 @@ pub fn duration(seconds: u64) -> String {
             let rest = rest.join(", ");
             format!("{rest} and {last}")
         }
-    }
-}
-
-// received SIGQUIT or SIGTERM
-//
-// This replaces a shutdown which is scheduled for later, so the server never takes longer to shut down than it would have
-// otherwise.  It also replaces any restart, since the server would still be running after that.
-pub fn quit(server: &Server, sig: i32) {
-    if server.shutdown_due_within(SIGNAL_SHUTDOWN_TIME) {
-        info!("Additional shutdown signal {sig} received.");
-    } else {
-        let signal = format_text!("signal {sig}");
-        server.schedule_shutdown(signal, Some(SIGNAL_SHUTDOWN_TIME.cast_signed()));
     }
 }
 

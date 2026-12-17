@@ -7,15 +7,17 @@
 // SPDX-License-Identifier: MIT
 //
 
-use crate::atomic::{AtomicAbortHandleOption, AtomicInstantOption};
 use crate::config::{Config, ConfigError};
 use crate::connection::{Connection, ConnectionMsg};
 use crate::directory::Directory;
 use crate::discussion::Discussion;
+use crate::format_text;
 use crate::inherit::pass_on;
 use crate::logging::{close_log, set_filter};
-use crate::login::Login;
-use crate::phoenix::{SERVER_PATH, crash, duration, quit, system_uptime};
+use crate::login::{Login, LoginMsg};
+use crate::name::Name;
+use crate::output::{CreateNotify, RenameNotify, TextOutput};
+use crate::phoenix::{SERVER_PATH, crash, duration, system_uptime};
 use crate::session::{DEFAULTS, Session};
 use crate::telnet::Telnet;
 use crate::text::Text;
@@ -25,7 +27,7 @@ use arc_swap::ArcSwap;
 use async_backtrace::{frame, framed};
 use parking_lot::Mutex;
 use socket2::{Domain, Socket, Type};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::error::Error;
 use std::fmt;
 use std::fs::File;
@@ -39,7 +41,6 @@ use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio::sync::{Notify, mpsc, oneshot};
-use tokio::task::AbortHandle;
 use tokio::time::{Instant, sleep, sleep_until};
 use tracing::{info, instrument, warn};
 
@@ -49,17 +50,22 @@ pub struct Server(pub Arc<ServerInner>);
 
 // Messages to the server, which is the only one to change the lists of logins, of sessions and of discussions, and so to
 // decide who gets a name.  (Sessions and discussions share their names: a name can only be used for one of either.)
+//
+// It also tells everyone about such a change, and announces a shutdown or restart.  So everyone hears of these things in the order
+// they happen, e.g. that someone has left before someone else enters with the same name.
 #[derive(Debug)]
 pub enum ServerMsg {
     LoginClosed(Login),                                                     // a login is finished
-    Enter(Session, oneshot::Sender<bool>),                                  // add a session, unless its name is in use
+    Enter(Session, Login, oneshot::Sender<bool>),                           // add a session, which replaces a login, unless its name is in use
     Exit(Session, oneshot::Sender<()>),                                     // remove a session
     Rename(Session, Text, oneshot::Sender<bool>),                           // change the name of a session, unless it is in use
     CreateDiscussion(Creation, oneshot::Sender<Option<Discussion>>),        // add a discussion, unless its name is in use
     DestroyDiscussion(Discussion, oneshot::Sender<()>),                     // remove a discussion
     EnsureDiscussionA(oneshot::Sender<()>),                                 // make sure discussion A exists
     Set(String, String, oneshot::Sender<Result<Arc<Config>, ConfigError>>), // change a setting, and reply with the settings before
-    Failed(ServerError),                                                    // the server can't go on
+    Schedule(Schedule, oneshot::Sender<()>),                                // schedule a shutdown or restart
+    Cancel(Name, Text, oneshot::Sender<bool>), // cancel a shutdown or restart, if there is one to cancel (the names are for others and for the log)
+    Failed(ServerError),                       // the server can't go on
 }
 
 // Error which stops the server.
@@ -115,6 +121,30 @@ pub struct Creation {
     pub public: bool,     // public discussion?
 }
 
+// Request to shut down or restart the server.
+#[derive(Debug)]
+pub struct Schedule {
+    by: Option<Name>,     // who is doing this, unless it is a signal
+    who: Text,            // the same, for the log
+    seconds: Option<i64>, // when to do it, or None for immediately
+    restart: bool,        // restart?
+}
+
+// Shutdown or restart which is scheduled.
+#[derive(Clone, Copy, Debug)]
+pub struct Shutdown {
+    pub restart: bool, // restart?
+    pub time: Instant, // when it is due
+}
+
+// Step of the countdown to a shutdown or restart.
+#[derive(Clone, Copy, Debug)]
+pub enum Countdown {
+    Warning(u64), // warn of it, with the number of seconds remaining
+    Final,        // give the final warning
+    Stop,         // shut down or restart
+}
+
 // Data about the server.
 #[derive(Debug)]
 pub struct ServerInner {
@@ -126,15 +156,17 @@ pub struct ServerInner {
     pub ready: Notify,                                         // Notified after an event is handled.
     pub tx: mpsc::UnboundedSender<ServerMsg>,                  // mailbox of the server
     pub rx: Mutex<Option<mpsc::UnboundedReceiver<ServerMsg>>>, // receiver for the mailbox, until the server runs
-    pub shutdown_handle: AtomicAbortHandleOption,              // Handle of shutdown or restart task, if any.
-    pub shutdown_time: AtomicInstantOption,                    // When is the shutdown or restart due?
-    pub restarting: AtomicBool,                                // Is the server restarting, not shutting down?
+    pub shutdown: Mutex<Option<Shutdown>>,                     // shutdown or restart scheduled, if any
+    pub countdown: Mutex<VecDeque<(Instant, Countdown)>>,      // what is left to do for it, and when (for the server's own task)
     pub server_start_time: i64,                                // time server started
     pub server_start_uptime: i64,                              // system uptime when server started
 }
 
 // Time to wait before accepting connections again, after an error.
 const ACCEPT_RETRY_TIME: Duration = Duration::from_secs(1);
+
+// Seconds until the server shuts down after a signal.
+const SIGNAL_SHUTDOWN_TIME: u64 = 5;
 
 // Time between the final warning and the shutdown or restart.
 const FINAL_WARNING_TIME: Duration = Duration::from_secs(2);
@@ -209,9 +241,8 @@ impl Server {
             ready: Notify::new(),
             tx,
             rx: Mutex::new(Some(rx)),
-            shutdown_handle: AtomicAbortHandleOption::new(None),
-            shutdown_time: AtomicInstantOption::new(None),
-            restarting: AtomicBool::new(false),
+            shutdown: Mutex::new(None),
+            countdown: Mutex::new(VecDeque::new()),
             server_start_time,
             server_start_uptime,
         }))
@@ -221,32 +252,9 @@ impl Server {
         self.0.config.load_full()
     }
 
-    pub fn shutdown_handle(&self) -> Option<AbortHandle> {
-        self.0.shutdown_handle.snapshot()
-    }
-
-    pub fn set_shutdown_handle(&self, value: Option<AbortHandle>) {
-        self.0.shutdown_handle.set(value);
-    }
-
-    pub fn take_shutdown_handle(&self) -> Option<AbortHandle> {
-        self.0.shutdown_handle.swap(None)
-    }
-
-    pub fn shutdown_time(&self) -> Option<Instant> {
-        self.0.shutdown_time.snapshot()
-    }
-
-    pub fn set_shutdown_time(&self, value: Option<Instant>) {
-        self.0.shutdown_time.set(value);
-    }
-
-    pub fn restarting(&self) -> bool {
-        self.0.restarting.load(Ordering::Relaxed)
-    }
-
-    pub fn set_restarting(&self, value: bool) {
-        self.0.restarting.store(value, Ordering::Relaxed);
+    // Get the shutdown or restart which is scheduled, if any.
+    pub fn shutdown(&self) -> Option<Shutdown> {
+        *self.0.shutdown.lock()
     }
 
     // Get the server start time.
@@ -322,14 +330,14 @@ impl Server {
         let _ = self.0.tx.send(ServerMsg::LoginClosed(login.clone()));
     }
 
-    // Add a session to the list of signed-on sessions, unless its name is already in use.
+    // Add a session to the list of signed-on sessions, unless its name is already in use.  It takes the place of a login.
     #[instrument(level = "debug", skip_all)]
     #[framed]
-    pub async fn enter(&self, session: &Session) -> bool {
-        self.request(|reply| ServerMsg::Enter(session.clone(), reply)).await.unwrap_or(false)
+    pub async fn enter(&self, session: &Session, login: &Login) -> bool {
+        self.request(|reply| ServerMsg::Enter(session.clone(), login.clone(), reply)).await.unwrap_or(false)
     }
 
-    // Remove a session from the list of signed-on sessions, which gives up its name.
+    // Remove a session from the list of signed-on sessions, which gives up its name, and notify others.
     #[instrument(level = "debug", skip_all)]
     #[framed]
     pub async fn exit(&self, session: &Session) {
@@ -371,6 +379,20 @@ impl Server {
         self.request(|reply| ServerMsg::Set(name.to_string(), value.to_string(), reply)).await
     }
 
+    // Schedule a shutdown or restart of the server, immediately if no time is given.  This replaces any which is scheduled already.
+    #[instrument(level = "debug", skip_all, fields(seconds = seconds, restart = restart))]
+    #[framed]
+    pub async fn schedule(&self, by: Option<Name>, who: Text, seconds: Option<i64>, restart: bool) {
+        let _ = self.request(|reply| ServerMsg::Schedule(Schedule { by, who, seconds, restart }, reply)).await;
+    }
+
+    // Cancel a shutdown or restart.  Returns false if there is none.
+    #[instrument(level = "debug", skip_all)]
+    #[framed]
+    pub async fn cancel_shutdown(&self, by: Name, who: Text) -> bool {
+        self.request(|reply| ServerMsg::Cancel(by, who, reply)).await.unwrap_or(false)
+    }
+
     // Send a request to the server's task, and wait for the reply.
     #[framed]
     async fn request<T>(&self, msg: impl FnOnce(oneshot::Sender<T>) -> ServerMsg) -> Option<T> {
@@ -384,17 +406,26 @@ impl Server {
     fn handle(&self, msg: ServerMsg) -> Result<(), ServerError> {
         match msg {
             ServerMsg::LoginClosed(login) => Login::remove(&login),
-            ServerMsg::Enter(session, reply) => {
-                let _ = reply.send(Directory::add_session(&session));
+            ServerMsg::Enter(session, login, reply) => {
+                let free = Directory::add_session(&session);
+                if free {
+                    Login::remove(&login); // (Announcements go to one of the two, never both or none.)
+                }
+                let _ = reply.send(free);
             }
             ServerMsg::Exit(session, reply) => {
                 Directory::remove_session(&session);
+                if session.signed_on() {
+                    session.notify_exit(); // Notify and log exit if signed on.
+                }
                 let _ = reply.send(());
             }
             ServerMsg::Rename(session, name, reply) => {
+                let old_name = session.name_only();
                 let free = Directory::rename_session(&session, &name);
                 if free {
                     session.set_name_and_blurb(&name, session.blurb());
+                    session.enqueue_others(RenameNotify::new(&old_name, &name));
                 }
                 let _ = reply.send(free);
             }
@@ -404,6 +435,7 @@ impl Server {
                 let discussion = Directory::add_discussion(&discussion).then_some(discussion);
                 if let Some(discussion) = &discussion {
                     discussion.spawn();
+                    creator.enqueue_others(CreateNotify::new(discussion.clone()));
                 }
                 let _ = reply.send(discussion);
             }
@@ -417,6 +449,20 @@ impl Server {
             }
             ServerMsg::Set(name, value, reply) => {
                 let _ = reply.send(self.change_setting(&name, &value));
+            }
+            ServerMsg::Schedule(request, reply) => {
+                self.start_countdown(request);
+                let _ = reply.send(());
+            }
+            ServerMsg::Cancel(by, who, reply) => {
+                let shutdown = self.0.shutdown.lock().take();
+                if let Some(Shutdown { restart, .. }) = shutdown {
+                    self.0.countdown.lock().clear();
+                    let (log, what) = if restart { ("Restart", "restart") } else { ("Shutdown", "shutdown") };
+                    info!("{log} cancelled by {who}.");
+                    Self::announce(&format!("*** {by} has cancelled the server {what}. ***\n"));
+                }
+                let _ = reply.send(shutdown.is_some());
             }
             ServerMsg::Failed(err) => return Err(err),
         }
@@ -471,6 +517,7 @@ impl Server {
         // Main loop.
         loop {
             self.check_shutdown().await?;
+            let step_at = self.0.countdown.lock().front().map(|(when, _)| *when);
             tokio::select! {
                 result = listener.accept(), if accept_at.is_none() && !self.0.stopping.load(Ordering::Relaxed) => match result {
                     // Accept pending telnet connection.
@@ -493,21 +540,28 @@ impl Server {
                     }
                 },
                 () = sleep_until(accept_at.unwrap_or_else(Instant::now)), if accept_at.is_some() => accept_at = None,
+                () = sleep_until(step_at.unwrap_or_else(Instant::now)), if step_at.is_some() => self.count_down(),
                 Some(msg) = rx.recv() => self.handle(msg)?,
                 () = self.0.ready.notified() => {}
-                _ = sigint.recv() => self.signal(SignalKind::interrupt()),
-                _ = sigquit.recv() => self.signal(SignalKind::quit()),
-                _ = sigterm.recv() => self.signal(SignalKind::terminate()),
+                _ = sigint.recv() => self.quit(SignalKind::interrupt().as_raw_value()),
+                _ = sigquit.recv() => self.quit(SignalKind::quit().as_raw_value()),
+                _ = sigterm.recv() => self.quit(SignalKind::terminate().as_raw_value()),
             }
         }
     }
 
-    // Handle a signal to shut down, as an event of its own.
-    fn signal(&self, kind: SignalKind) {
-        let server = self.clone();
-        tokio::spawn(async move {
-            quit(&server, kind.as_raw_value());
-        });
+    // received SIGINT, SIGQUIT or SIGTERM
+    //
+    // This replaces a shutdown which is scheduled for later, so the server never takes longer to shut down than it would have
+    // otherwise.  It also replaces any restart, since the server would still be running after that.
+    fn quit(&self, sig: i32) {
+        let limit = Instant::now() + Duration::from_secs(SIGNAL_SHUTDOWN_TIME);
+        if self.shutdown().is_some_and(|shutdown| !shutdown.restart && shutdown.time <= limit) {
+            info!("Additional shutdown signal {sig} received.");
+        } else {
+            let who = format_text!("signal {sig}");
+            self.start_countdown(Schedule { by: None, who, seconds: Some(SIGNAL_SHUTDOWN_TIME.cast_signed()), restart: false });
+        }
     }
 
     // Exit if shutting down and no users are left.
@@ -517,8 +571,8 @@ impl Server {
             return Ok(());
         }
 
-        if self.shutdown_handle().is_some() {
-            if self.restarting() {
+        if let Some(shutdown) = self.shutdown() {
+            if shutdown.restart {
                 info!("All connections closed, restarting.");
                 return Err(self.restart_server().await);
             } else {
@@ -529,46 +583,17 @@ impl Server {
         Ok(())
     }
 
-    // Schedule a server restart, immediately if no time is given.
-    pub fn schedule_restart(&self, who: Text, seconds: Option<i64>) {
-        self.schedule_shutdown_or_restart(who, seconds, true);
-    }
+    // Start the countdown to a shutdown or restart, in place of any which is scheduled already.
+    fn start_countdown(&self, request: Schedule) {
+        let Schedule { by, who, seconds, restart } = request;
+        if let Some(by) = by {
+            let done = if restart { "restarted" } else { "shut down" };
+            Self::announce(&format!("*** {by} has {done} Phoenix! ***\n"));
+        }
 
-    // Schedule a server shutdown, immediately if no time is given.
-    pub fn schedule_shutdown(&self, who: Text, seconds: Option<i64>) {
-        self.schedule_shutdown_or_restart(who, seconds, false);
-    }
-
-    // Is a shutdown already scheduled which is due in the given number of seconds, or earlier?  (A restart isn't a shutdown.)
-    pub fn shutdown_due_within(&self, seconds: u64) -> bool {
-        !self.restarting() && self.shutdown_time().is_some_and(|time| time <= Instant::now() + Duration::from_secs(seconds))
-    }
-
-    // Cancel a server shutdown or restart, return true if it was a restart.
-    #[instrument(level = "debug", skip_all)]
-    pub fn cancel_shutdown(&self) -> Option<bool> {
-        let restarting = self.restarting();
-        self.set_restarting(false);
-        self.set_shutdown_time(None);
-
-        let handle = self.take_shutdown_handle()?;
-        handle.abort();
-        Some(restarting)
-    }
-
-    // Schedule a server shutdown or restart, immediately if no time is given.
-    #[instrument(level = "debug", skip_all, fields(seconds = seconds, restart = restart))]
-    pub fn schedule_shutdown_or_restart(&self, who: Text, seconds: Option<i64>, restart: bool) {
-        // Cancel any existing shutdown.
-        self.cancel_shutdown();
-
-        self.set_restarting(restart);
-
-        // Always announce the shutdown or restart when it is requested.
-        let seconds = seconds.map(|seconds| u64::try_from(seconds).unwrap_or(0));
-        let deadline = Instant::now() + Duration::from_secs(seconds.unwrap_or(0));
-        self.set_shutdown_time(Some(deadline));
-        match seconds {
+        let now = Instant::now();
+        let mut countdown = VecDeque::new();
+        let time = match seconds.map(|seconds| u64::try_from(seconds).unwrap_or(0)) {
             Some(seconds) => {
                 let when = duration(seconds);
                 if restart {
@@ -577,6 +602,13 @@ impl Server {
                     info!("Shutdown requested by {who} in {when}.");
                 }
                 shutdown_warning(seconds, restart);
+
+                // (The time of the request was just announced, so it isn't announced again if it is also a countdown mark.)
+                let time = now + Duration::from_secs(seconds);
+                let marks = COUNTDOWN.into_iter().filter(|remaining| *remaining < seconds);
+                countdown.extend(marks.map(|remaining| (time - Duration::from_secs(remaining), Countdown::Warning(remaining))));
+                countdown.push_back((time, Countdown::Final));
+                time
             }
             None => {
                 if restart {
@@ -585,48 +617,39 @@ impl Server {
                     info!("Immediate shutdown requested by {who}.");
                 }
                 final_warning(restart);
+                now
             }
-        }
-
-        let server = self.clone();
-        let handle = tokio::spawn(frame!(async move {
-            if let Some(seconds) = seconds {
-                // Count down.  (The time of the request was just announced, so it isn't announced again if it is also a
-                // countdown mark.)
-                for remaining in COUNTDOWN {
-                    if remaining < seconds {
-                        sleep_until(deadline - Duration::from_secs(remaining)).await;
-
-                        if !server.shutdown_scheduled() {
-                            return;
-                        }
-                        shutdown_warning(remaining, restart);
-                    }
-                }
-
-                sleep_until(deadline).await;
-
-                if !server.shutdown_scheduled() {
-                    return;
-                }
-                final_warning(restart);
-            }
-
-            sleep(FINAL_WARNING_TIME).await;
-
-            if !server.shutdown_scheduled() {
-                return;
-            }
-            server.perform_shutdown_or_restart(restart).await;
-        }));
-
-        self.set_shutdown_handle(Some(handle.abort_handle()));
+        };
+        countdown.push_back((time + FINAL_WARNING_TIME, Countdown::Stop));
+        *self.0.shutdown.lock() = Some(Shutdown { restart, time });
+        *self.0.countdown.lock() = countdown;
     }
 
-    // Is the current task still the scheduled shutdown or restart task?
-    pub fn shutdown_scheduled(&self) -> bool {
-        let id = tokio::task::id();
-        self.shutdown_handle().is_some_and(|handle| handle.id() == id)
+    // Take the next step of the countdown, which is due.
+    fn count_down(&self) {
+        let step = self.0.countdown.lock().pop_front();
+        let (Some(Shutdown { restart, .. }), Some((_, step))) = (self.shutdown(), step) else { return };
+        match step {
+            Countdown::Warning(remaining) => shutdown_warning(remaining, restart),
+            Countdown::Final => final_warning(restart),
+            Countdown::Stop => {
+                // (This is done by another task, since sessions which close need the server for it.)
+                *self.0.shutdown.lock() = None; // It can't be cancelled any more.
+                let server = self.clone();
+                tokio::spawn(frame!(async move { server.perform_shutdown_or_restart(restart).await }));
+            }
+        }
+    }
+
+    // Print to all sessions, and to everyone who is logging in.  (Only the server's own task does this.)
+    fn announce(msg: &str) {
+        for session in Session::sessions().iter() {
+            session.enqueue(TextOutput::new(msg));
+        }
+
+        for login in Login::logins().iter() {
+            login.send(LoginMsg::Announce(msg.to_string()));
+        }
     }
 
     // Perform a server shutdown or restart.  (This only returns if there is an error, which the server is told about.)
@@ -665,9 +688,9 @@ pub fn handle_signal(kind: SignalKind) -> Result<Signal, ServerError> {
 pub fn shutdown_warning(remaining: u64, restart: bool) {
     let when = duration(remaining);
     if restart {
-        Session::announce(&format!("\x07>>> This server will restart in {when}... <<<\n\x07"));
+        Server::announce(&format!("\x07>>> This server will restart in {when}... <<<\n\x07"));
     } else {
-        Session::announce(&format!("\x07>>> This server will shutdown in {when}... <<<\n\x07"));
+        Server::announce(&format!("\x07>>> This server will shutdown in {when}... <<<\n\x07"));
     }
 }
 
@@ -675,10 +698,10 @@ pub fn shutdown_warning(remaining: u64, restart: bool) {
 pub fn final_warning(restart: bool) {
     if restart {
         info!("Final restart warning.");
-        Session::announce("\x07>>> Server restarting NOW!  Goodbye. <<<\n\x07");
+        Server::announce("\x07>>> Server restarting NOW!  Goodbye. <<<\n\x07");
     } else {
         info!("Final shutdown warning.");
-        Session::announce("\x07>>> Server shutting down NOW!  Goodbye. <<<\n\x07");
+        Server::announce("\x07>>> Server shutting down NOW!  Goodbye. <<<\n\x07");
     }
 }
 
@@ -728,7 +751,10 @@ fn format_tasks(dump: &str) -> String {
 
 const fn assert_send_sync_static<T: Send + Sync + 'static>() {}
 const _: () = {
+    assert_send_sync_static::<Countdown>();
     assert_send_sync_static::<Creation>();
+    assert_send_sync_static::<Schedule>();
+    assert_send_sync_static::<Shutdown>();
     assert_send_sync_static::<ServerError>();
     assert_send_sync_static::<ServerMsg>();
     assert_send_sync_static::<Server>();

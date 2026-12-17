@@ -524,8 +524,8 @@ impl Telnet {
         }
 
         // Warn if about to shut down or restart!
-        if self.server().shutdown_handle().is_some() {
-            if self.server().restarting() {
+        if let Some(shutdown) = self.server().shutdown() {
+            if shutdown.restart {
                 self.output("*** This server is about to restart! ***\n\n");
             } else {
                 self.output("*** This server is about to shut down! ***\n\n");

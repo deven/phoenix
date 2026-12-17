@@ -295,27 +295,17 @@ impl Session {
         let name = self.name();
 
         if args == "!" {
-            Self::announce(&format!("*** {name} has restarted Phoenix! ***\n"));
-            self.server().schedule_restart(who, None);
+            self.server().schedule(Some(name), who, None, true).await;
         } else if match_(&mut args, "cancel", 0) {
-            match self.server().cancel_shutdown() {
-                Some(false) => {
-                    info!("Shutdown cancelled by {who}.");
-                    Self::announce(&format!("*** {name} has cancelled the server shutdown. ***\n"));
-                }
-                Some(true) => {
-                    info!("Restart cancelled by {who}.");
-                    Self::announce(&format!("*** {name} has cancelled the server restart. ***\n"));
-                }
-                None => terminal.output("The server was not about to shut down or restart.\n"),
+            if !self.server().cancel_shutdown(name, who).await {
+                terminal.output("The server was not about to shut down or restart.\n");
             }
         } else {
             let Some(seconds) = Self::parse_seconds(args) else {
                 terminal.output("Usage: !restart [<seconds>|!|cancel]\n");
                 return;
             };
-            Self::announce(&format!("*** {name} has restarted Phoenix! ***\n"));
-            self.server().schedule_restart(who, Some(seconds));
+            self.server().schedule(Some(name), who, Some(seconds), true).await;
         }
     }
 
@@ -328,27 +318,17 @@ impl Session {
         let name = self.name();
 
         if args == "!" {
-            Self::announce(&format!("*** {name} has shut down Phoenix! ***\n"));
-            self.server().schedule_shutdown(who, None);
+            self.server().schedule(Some(name), who, None, false).await;
         } else if match_(&mut args, "cancel", 0) {
-            match self.server().cancel_shutdown() {
-                Some(false) => {
-                    info!("Shutdown cancelled by {who}.");
-                    Self::announce(&format!("*** {name} has cancelled the server shutdown. ***\n"));
-                }
-                Some(true) => {
-                    info!("Restart cancelled by {who}.");
-                    Self::announce(&format!("*** {name} has cancelled the server restart. ***\n"));
-                }
-                None => terminal.output("The server was not about to shut down or restart.\n"),
+            if !self.server().cancel_shutdown(name, who).await {
+                terminal.output("The server was not about to shut down or restart.\n");
             }
         } else {
             let Some(seconds) = Self::parse_seconds(args) else {
                 terminal.output("Usage: !down [<seconds>|!|cancel]\n");
                 return;
             };
-            Self::announce(&format!("*** {name} has shut down Phoenix! ***\n"));
-            self.server().schedule_shutdown(who, Some(seconds));
+            self.server().schedule(Some(name), who, Some(seconds), false).await;
         }
     }
 
@@ -1550,7 +1530,6 @@ impl Session {
                 break discussion;
             }
         };
-        self.enqueue_others(CreateNotify::new(discussion.clone()));
         let disc = &discussion.name();
         let title = &discussion.title();
         terminal.output(&format!("You have created discussion {disc}, \"{title}\".\n"));
@@ -1836,7 +1815,6 @@ impl Session {
             return;
         }
         // If someone else gets the name first, check it again, to say who has it.
-        let old_name = self.name_only();
         loop {
             match self.find_sendable(args, false, true, true, true) {
                 (Some(session), _, _, _) => {
@@ -1857,7 +1835,6 @@ impl Session {
                 break;
             }
         }
-        self.enqueue_others(RenameNotify::new(&old_name, args));
         terminal.output(&format!("You have changed your name to \"{args}\".\n"));
     }
 
