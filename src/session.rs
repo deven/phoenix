@@ -20,7 +20,6 @@ use crate::format_text;
 use crate::login::{Login, LoginMsg};
 use crate::name::Name;
 use crate::output::*;
-use crate::outstr::OutputStream;
 use crate::phoenix::{getword, match_, system_uptime, trim};
 use crate::sendlist::{Sendlist, parse_sendlist};
 use crate::server::Server;
@@ -73,15 +72,14 @@ const RECENT_MAX: usize = 8; // Recent messages to remember, in case they arrive
 // Messages to a session.
 #[derive(Debug)]
 pub enum SessionMsg {
-    Enqueue(Arc<Output>),        // output for the session history
-    Acknowledged(Editor, usize), // the editor's connection has acknowledged this many more entries of the history
-    InputLine(Terminal),         // an input line, in the terminal it was typed on
-    SignOn(Terminal, Editor),    // a login has created this session for its connection, and is finished with it
-    Attach(Terminal, Editor),    // a login attaches its connection to this session, and is finished with it
-    Detached(Editor, bool),      // the editor's connection has closed, or is closing (and whether that was intended)
-    Nuke(Nuke),                  // !nuke command
-    UserRemoved,                 // the session's user has been removed from the password file
-    Closed,                      // the session has closed
+    Enqueue(Arc<Output>),       // output for the session history
+    InputLine(Terminal, usize), // an input line, in its terminal (and how many more entries of the history are finished with)
+    SignOn(Terminal, Editor),   // a login has created this session for its connection, and is finished with it
+    Attach(Terminal, Editor),   // a login attaches its connection to this session, and is finished with it
+    Detached(Editor, bool),     // the editor's connection has closed, or is closing (and whether that was intended)
+    Nuke(Nuke),                 // !nuke command
+    UserRemoved,                // the session's user has been removed from the password file
+    Closed,                     // the session has closed
 }
 
 // Request to nuke a session.
@@ -94,11 +92,14 @@ pub struct Nuke {
 
 // Session actor: the state of a session which only its own task uses.  The task lasts for as long as the session is
 // signed on, attached to a connection or not.
+//
+// The session history is the output to review when the session is attached to another connection: all of it since the last
+// input line, and what the client hadn't acknowledged before that.
 #[derive(Debug)]
 pub struct SessionObj {
     session: Session,                        // handle of this session
     rx: mpsc::UnboundedReceiver<SessionMsg>, // mailbox of this session
-    history: OutputStream,                   // session history: output which hasn't been acknowledged
+    history: VecDeque<Arc<Output>>,          // session history
     to: Option<Editor>,                      // editor which the history is sent to, while attached
     recent: VecDeque<Arc<Output>>,           // recent messages which could arrive again
 }
@@ -118,6 +119,7 @@ impl SessionObj {
             };
             match msg {
                 SessionMsg::Enqueue(out) => {
+                    let start = self.history.len();
                     self.receive(out);
 
                     // Take whatever other output is waiting, so that the editor gets all of it together.
@@ -129,18 +131,12 @@ impl SessionObj {
                     {
                         self.receive(out);
                     }
-                    self.history.send(self.to.as_ref());
-                }
-                SessionMsg::Acknowledged(editor, count) => {
-                    // (An acknowledgement from a connection which the session has left means nothing now.)
-                    if self.to.as_ref() == Some(&editor) {
-                        for _ in 0..count {
-                            self.history.acknowledge();
-                        }
+                    if let Some(editor) = &self.to {
+                        editor.deliver(self.history.range(start..).cloned().collect());
                     }
                 }
-                SessionMsg::InputLine(mut terminal) => {
-                    self.history.dequeue(); // Dequeue all acknowledged output.
+                SessionMsg::InputLine(mut terminal, finished) => {
+                    self.history.drain(..finished.min(self.history.len()));
 
                     let line = terminal.take_line();
                     if self.session.signed_on() {
@@ -211,7 +207,7 @@ impl SessionObj {
             }
             self.recent.push_back(out.clone());
         }
-        self.history.enqueue(None, out);
+        self.history.push_back(out);
     }
 
     // Attach the session to the connection of a login, which gives up the connection and its terminal.  If the session is
@@ -241,8 +237,8 @@ impl SessionObj {
         terminal.release();
 
         // Review detached output.
-        self.history.enqueue(None, TextOutput::new("*** End of reviewed output. ***\n").into());
-        self.history.attach(Some(&editor));
+        self.history.push_back(TextOutput::new("*** End of reviewed output. ***\n").into());
+        editor.deliver(self.history.iter().cloned().collect());
         self.to = Some(editor);
     }
 
@@ -292,12 +288,12 @@ impl SessionObj {
 
     // Send the terminal home with the response to an input line, after recording the line and its response in the
     // session history, if they are to be recorded.
-    fn respond(&self, mut terminal: Terminal, line: Option<String>) {
+    fn respond(&mut self, mut terminal: Terminal, line: Option<String>) {
         if terminal.recorded() && self.session.signed_on() && self.session.editor().is_some() {
             let response = terminal.take_response();
             if line.as_ref().is_some_and(|line| !line.is_empty()) || !response.is_empty() {
                 let entry: Arc<Output> = Interaction::new(terminal.id(), line.map(Text::from), response).into();
-                self.history.enqueue_sent(entry.clone());
+                self.history.push_back(entry.clone());
                 terminal.set_entry(entry);
             }
         }
@@ -416,7 +412,7 @@ impl Session {
         }));
 
         // Start the task of this session.
-        let obj = SessionObj { session: session.clone(), rx, history: OutputStream::new(), to: Some(t.clone()), recent: VecDeque::new() };
+        let obj = SessionObj { session: session.clone(), rx, history: VecDeque::new(), to: Some(t.clone()), recent: VecDeque::new() };
         let span = info_span!(parent: None, "session", conn = t.conn(), session = session.id());
         tokio::spawn(obj.run().instrument(span));
 

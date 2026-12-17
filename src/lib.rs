@@ -47,7 +47,6 @@ pub mod makepw;
 pub mod name;
 pub mod outbuf;
 pub mod output;
-pub mod outstr;
 pub mod phoenix;
 pub mod sendlist;
 pub mod server;

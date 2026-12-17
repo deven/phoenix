@@ -81,7 +81,7 @@ pub enum EditorMsg {
     EraseLine,                // from the connection: its protocol's command to erase the input line
     Interrupt,                // from the connection: its protocol's command to interrupt what is being done
     Resized(i32, i32),        // from the connection: the width and height of the client's window
-    Delivered(usize),         // from the connection: this many more entries of the session history have been acknowledged
+    Delivered(usize),         // from the connection: the client has acknowledged this many more entries of the session history
     Closed,                   // from the connection: it has closed
     Output(Vec<Arc<Output>>), // entries of the session history to display, and to have acknowledged
     Text(String),             // text to display which isn't in a session history
@@ -99,8 +99,7 @@ pub enum Typed {
     Interrupt,  // the connection's command to interrupt what is being done
 }
 
-// What the editor of a connection is attached to: a login in progress, or a session.  (Input lines go to it, and it is told when its
-// output has been acknowledged.)
+// What the editor of a connection is attached to: a login in progress, or a session.  (Input lines go to it.)
 #[derive(Debug, Clone)]
 pub enum Attached {
     Login(Login),
@@ -108,19 +107,12 @@ pub enum Attached {
 }
 
 impl Attached {
-    // Entries of the output have been acknowledged.
-    pub fn acknowledge_output(&self, editor: &Editor, count: usize) {
-        match self {
-            Attached::Login(_) => {} // (A login has no history.)
-            Attached::Session(session) => session.send(SessionMsg::Acknowledged(editor.clone(), count)),
-        }
-    }
-
-    // Process an input line, which is in the terminal.  The terminal goes home with the response.
-    pub fn input_line(&self, terminal: Terminal) {
+    // Process an input line, which is in the terminal.  The terminal goes home with the response.  A session is told how many more
+    // entries of its history it is finished with.  (A login has no history.)
+    pub fn input_line(&self, terminal: Terminal, acknowledged: usize) {
         match self {
             Attached::Login(login) => login.send(LoginMsg::InputLine(terminal)),
-            Attached::Session(session) => session.send(SessionMsg::InputLine(terminal)),
+            Attached::Session(session) => session.send(SessionMsg::InputLine(terminal, acknowledged)),
         }
     }
 
@@ -171,6 +163,7 @@ pub struct EditorInner {
     pub reply_to: AtomicNameOption,                            // sender of last private message
     pub terminal: Mutex<Option<Terminal>>,                     // terminal, while it is home (not with an input line being processed)
     pub typeahead: Mutex<VecDeque<Typed>>,                     // input received while the terminal is away
+    pub acknowledged: AtomicUsize,                             // entries of the session history acknowledged since the last input line
     pub queued: Mutex<Vec<(Arc<Output>, bool)>>,               // output received while the terminal is away (and whether to acknowledge it)
     pub new_size: Mutex<Option<(i32, i32)>>,                   // window size received while the terminal is away
     pub out: Mutex<String>,                                    // output for the connection which hasn't been sent to it yet
@@ -210,6 +203,7 @@ impl Editor {
             reply_to: AtomicNameOption::new(None), // No last sender.
             terminal: Mutex::new(None),            // The connection holds the terminal until it is ready for a login.
             typeahead: Mutex::new(VecDeque::new()),
+            acknowledged: AtomicUsize::new(0),
             queued: Mutex::new(Vec::new()),
             new_size: Mutex::new(None),
             out: Mutex::new(String::new()),
@@ -385,11 +379,9 @@ impl Editor {
         }
     }
 
-    // Entries of the session history have been acknowledged.
+    // Entries of the session history have been acknowledged.  (The session hears about them with the next input line.)
     pub fn delivered(&self, count: usize) {
-        if let Some(attached) = self.attached() {
-            attached.acknowledge_output(self, count);
-        }
+        self.0.acknowledged.fetch_add(count, Ordering::Relaxed);
     }
 
     // Display output now, or keep it until the terminal comes home.
@@ -1317,7 +1309,7 @@ impl Editor {
 
         // The line is processed while this editor carries on: it keeps whatever is typed, and whatever output arrives,
         // until the terminal comes home.
-        attached.input_line(terminal);
+        attached.input_line(terminal, self.0.acknowledged.swap(0, Ordering::Relaxed));
     }
 
     // The terminal comes home, from the connection (for the first prompt) or with the response to an input line.
