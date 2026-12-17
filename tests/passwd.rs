@@ -14,13 +14,15 @@ use std::fs;
 // Errors reported in the log so far.
 fn errors() -> Vec<String> {
     let log = fs::read_to_string("log").unwrap();
-    log.lines().filter_map(|line| line.split_once("UserManager::update_all(): passwd: ")).map(|(_, error)| error.to_string()).collect()
+    // (Each one starts with one of these words, after the time and the level.)
+    let start = |line: &str| ["Can't ", "The "].iter().filter_map(|word| line.find(word)).min();
+    log.lines().filter(|line| line.contains("password file")).filter_map(|line| start(line).map(|i| line[i..].to_string())).collect()
 }
 
 #[tokio::test]
 async fn unreadable_password_file() {
-    const MISSING: &str = "No such file or directory (os error 2)";
-    const DIRECTORY: &str = "Is a directory (os error 21)";
+    const MISSING: &str = "Can't read the password file: No such file or directory (os error 2)";
+    const DIRECTORY: &str = "Can't read the password file: Is a directory (os error 21)";
 
     let dir = std::env::temp_dir().join(format!("phoenix-passwd-test-{}", std::process::id()));
     fs::create_dir_all(dir.join("logs")).unwrap();
@@ -68,7 +70,7 @@ async fn unreadable_password_file() {
     assert_eq!(errors(), [MISSING, MISSING, MISSING, DIRECTORY]);
 
     // An empty file is reported, and the accounts are kept.
-    const EMPTY: &str = "File is empty.  (accounts not changed)";
+    const EMPTY: &str = "The password file is empty.  (accounts not changed)";
     fs::remove_dir("passwd").unwrap();
     fs::write("passwd", "").unwrap();
     manager.update_all().await;
@@ -77,7 +79,7 @@ async fn unreadable_password_file() {
     assert_eq!(errors(), [MISSING, MISSING, MISSING, DIRECTORY, EMPTY]);
 
     // The same if the last line is incomplete.
-    const INCOMPLETE: &str = "Newline missing at end of file.  (accounts not changed)";
+    const INCOMPLETE: &str = "The password file doesn't end with a newline.  (accounts not changed)";
     fs::write("passwd", "bob:x:Bob:0\ncarol:x:Carol:5").unwrap();
     manager.update_all().await;
     manager.update_all().await;
@@ -122,7 +124,7 @@ async fn unreadable_password_file() {
     manager.update_all().await;
     let level = |name| manager.get_user(name).unwrap().priv_level();
     assert_eq!(["amy", "ben", "cal", "dan", "eve"].map(level), [50, 10, 0, 0, 0]);
-    let wrong = |name| format!("The privilege level of \"{name}\" isn't a number.  (using 0)");
+    let wrong = |name| format!("The privilege level of \"{name}\" in the password file isn't a number.  (using 0)");
     assert_eq!(errors()[logged.len()..], [wrong("dan"), wrong("eve")]);
     let logged = errors();
 

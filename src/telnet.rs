@@ -929,7 +929,7 @@ impl Telnet {
                     ErrorKind::WouldBlock | ErrorKind::Interrupted => {}
                     ErrorKind::ConnectionReset | ErrorKind::TimedOut => self.finish(),
                     _ => {
-                        warn!("Telnet::InputReady(): read(): {e}");
+                        warn!("Can't read from the connection: {e}");
                         self.finish();
                     }
                 }
@@ -1335,7 +1335,7 @@ impl Telnet {
                     ErrorKind::WouldBlock | ErrorKind::Interrupted => {}
                     ErrorKind::ConnectionReset | ErrorKind::TimedOut => self.finish(),
                     _ => {
-                        warn!("Telnet::OutputReady(): write(): {e}");
+                        warn!("Can't write to the connection: {e}");
                         self.finish();
                     }
                 }

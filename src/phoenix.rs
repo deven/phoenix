@@ -100,17 +100,17 @@ impl Error for StartupError {
 impl fmt::Display for StartupError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let (what, err) = match self {
-            Self::OpenLog(filename, err) => (format!("OpenLog(): {filename}"), err),
-            Self::LinkLog(filename, err) => (format!("OpenLog(): log -> {filename}"), err),
-            Self::CreateDirectory(path, err) => (format!("mkdir(\"{}\", 0700)", path.display()), err),
-            Self::ChangeDirectory(path, err) => (format!("chdir(\"{}\")", path.display()), err),
-            Self::Lock(filename, err) => (format!("lock(\"{filename}\")"), err),
+            Self::OpenLog(filename, err) => (format!("Can't open the log file {filename}"), err),
+            Self::LinkLog(filename, err) => (format!("Can't link \"log\" to {filename}"), err),
+            Self::CreateDirectory(path, err) => (format!("Can't create the library directory {}", path.display()), err),
+            Self::ChangeDirectory(path, err) => (format!("Can't use the library directory {}", path.display()), err),
+            Self::Lock(filename, err) => (format!("Can't lock {filename}"), err),
             Self::Root => return write!(f, "The server shouldn't run as root.  Set \"user\" to the user to run as, e.g. with \"--user\"."),
             Self::UnknownUser(user) => return write!(f, "user: There is no user \"{user}\"."),
             Self::OtherUser(user) => return write!(f, "user: Only root can start the server as user \"{user}\"."),
-            Self::ChangeUser(user, err) => (format!("user \"{user}\""), err),
-            Self::Fork(err) => (String::from("main(): fork()"), err),
-            Self::Runtime(err) => (String::from("main(): tokio runtime"), err),
+            Self::ChangeUser(user, err) => (format!("Can't run as user \"{user}\""), err),
+            Self::Fork(err) => (String::from("Can't run in the background"), err),
+            Self::Runtime(err) => (String::from("Can't start the Tokio runtime"), err),
         };
         write!(f, "{what}: {err}")
     }
@@ -453,7 +453,7 @@ mod tests {
         fs::remove_file(&path).unwrap();
 
         let err = lock_server("/nonexistent/lock", false).unwrap_err();
-        assert_eq!(err.to_string(), "lock(\"/nonexistent/lock\"): No such file or directory (os error 2)");
+        assert_eq!(err.to_string(), "Can't lock /nonexistent/lock: No such file or directory (os error 2)");
     }
 
     #[test]

@@ -578,7 +578,7 @@ impl UserManagerObj {
         if let Err(e) = &file
             && error != self.error
         {
-            warn!("UserManager::update_all(): passwd: {e}");
+            warn!("Can't read the password file: {e}");
         }
         self.error = error;
 
@@ -591,9 +591,9 @@ impl UserManagerObj {
             let complete = pw.ends_with(b"\n");
             let used = complete || (!self.used && !pw.is_empty());
             if !complete {
-                let problem = if pw.is_empty() { "File is empty." } else { "Newline missing at end of file." };
+                let problem = if pw.is_empty() { "is empty" } else { "doesn't end with a newline" };
                 let result = if used { "accounts may be missing" } else { "accounts not changed" };
-                warn!("UserManager::update_all(): passwd: {problem}  ({result})");
+                warn!("The password file {problem}.  ({result})");
                 self.loaded = Some(*stamp);
                 self.complete = false;
             }
@@ -622,7 +622,7 @@ impl UserManagerObj {
                     let privilege = privilege.split([':', '#']).next().unwrap_or_default().trim();
                     let level = privilege.parse().unwrap_or_else(|_| {
                         if !privilege.is_empty() {
-                            warn!("UserManager::update_all(): passwd: The privilege level of \"{username}\" isn't a number.  (using 0)");
+                            warn!("The privilege level of \"{username}\" in the password file isn't a number.  (using 0)");
                         }
                         0
                     });

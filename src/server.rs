@@ -93,14 +93,14 @@ impl Error for ServerError {
 impl fmt::Display for ServerError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let (what, err) = match self {
-            Self::Socket(err) => (String::from("Listen::Listen(): socket()"), err),
-            Self::ReuseAddress(err) => (String::from("Listen::Listen(): setsockopt()"), err),
-            Self::Bind(addr, err) => (format!("Listen::Listen(): bind({addr})"), err),
-            Self::OnlyV6(err) => (String::from("Listen::Listen(): setsockopt(IPV6_V6ONLY)"), err),
-            Self::Listen(err) => (String::from("Listen::Listen(): listen()"), err),
-            Self::Nonblocking(err) => (String::from("Listen::Listen(): fcntl()"), err),
-            Self::Signal(sig, err) => (format!("main(): signal({sig})"), err),
-            Self::Restart(err) => (String::from(SERVER_PATH), err),
+            Self::Socket(err) => (String::from("Can't create a socket to listen on"), err),
+            Self::ReuseAddress(err) => (String::from("Can't set SO_REUSEADDR"), err),
+            Self::Bind(addr, err) => (format!("Can't listen on {addr}"), err),
+            Self::OnlyV6(err) => (String::from("Can't listen for IPv4 and IPv6 together"), err),
+            Self::Listen(err) => (String::from("Can't listen for connections"), err),
+            Self::Nonblocking(err) => (String::from("Can't set up the listening socket"), err),
+            Self::Signal(sig, err) => (format!("Can't handle signal {sig}"), err),
+            Self::Restart(err) => (format!("Can't run {SERVER_PATH}"), err),
         };
         write!(f, "{what}: {err}")
     }
@@ -264,7 +264,7 @@ impl Server {
         // Send output as it is written, without waiting to fill a packet: the connection is interactive, and each
         // character typed is echoed.
         if let Err(e) = stream.set_nodelay(true) {
-            warn!("Server::open_telnet(): setsockopt(TCP_NODELAY): {e}");
+            warn!("Can't set TCP_NODELAY: {e}");
         }
 
         // Acknowledge input at once, too.  (This has to be repeated after
@@ -451,7 +451,7 @@ impl Server {
             discussion.spawn(); // Start the task of discussion A, which already exists.
         }
 
-        let Some(mut rx) = self.0.rx.lock().take() else { crash(format_args!("Server::run(): already running")) };
+        let Some(mut rx) = self.0.rx.lock().take() else { crash(format_args!("The server is running already.")) };
 
         // (The socket stays open in the server too, to be passed on if it is restarted.)
         let listener = self.0.listener.try_clone().map_err(ServerError::Nonblocking)?;
@@ -486,7 +486,7 @@ impl Server {
                     // are too many open files.  Wait a while first, and only report the error once.
                     Err(e) => {
                         if accept_error != Some(e.raw_os_error()) {
-                            warn!("Server::run(): accept(): {e}");
+                            warn!("Can't accept a connection: {e}");
                             accept_error = Some(e.raw_os_error());
                         }
                         accept_at = Some(Instant::now() + ACCEPT_RETRY_TIME);

@@ -87,23 +87,26 @@ mod tests {
     fn test_startup_errors() {
         let denied = || io::Error::from_raw_os_error(13);
         for (err, message) in [
-            (StartupError::OpenLog(String::from("logs/x"), denied()).into(), String::from("OpenLog(): logs/x: Permission denied (os error 13)")),
-            (StartupError::LinkLog(String::from("logs/x"), denied()).into(), String::from("OpenLog(): log -> logs/x: Permission denied (os error 13)")),
-            (StartupError::CreateDirectory(PathBuf::from("/x"), denied()).into(), String::from("mkdir(\"/x\", 0700): Permission denied (os error 13)")),
-            (StartupError::ChangeDirectory(PathBuf::from("/x"), denied()).into(), String::from("chdir(\"/x\"): Permission denied (os error 13)")),
-            (StartupError::Fork(denied()).into(), String::from("main(): fork(): Permission denied (os error 13)")),
-            (StartupError::Runtime(denied()).into(), String::from("main(): tokio runtime: Permission denied (os error 13)")),
-            (ServerError::Socket(denied()).into(), String::from("Listen::Listen(): socket(): Permission denied (os error 13)")),
-            (ServerError::ReuseAddress(denied()).into(), String::from("Listen::Listen(): setsockopt(): Permission denied (os error 13)")),
+            (StartupError::OpenLog(String::from("logs/x"), denied()).into(), String::from("Can't open the log file logs/x: Permission denied (os error 13)")),
+            (StartupError::LinkLog(String::from("logs/x"), denied()).into(), String::from("Can't link \"log\" to logs/x: Permission denied (os error 13)")),
             (
-                ServerError::Bind(([0, 0, 0, 0], 23).into(), denied()).into(),
-                String::from("Listen::Listen(): bind(0.0.0.0:23): Permission denied (os error 13)"),
+                StartupError::CreateDirectory(PathBuf::from("/x"), denied()).into(),
+                String::from("Can't create the library directory /x: Permission denied (os error 13)"),
             ),
-            (ServerError::OnlyV6(denied()).into(), String::from("Listen::Listen(): setsockopt(IPV6_V6ONLY): Permission denied (os error 13)")),
-            (ServerError::Listen(denied()).into(), String::from("Listen::Listen(): listen(): Permission denied (os error 13)")),
-            (ServerError::Nonblocking(denied()).into(), String::from("Listen::Listen(): fcntl(): Permission denied (os error 13)")),
-            (ServerError::Signal(15, denied()).into(), String::from("main(): signal(15): Permission denied (os error 13)")),
-            (ServerError::Restart(denied()).into(), format!("{SERVER_PATH}: Permission denied (os error 13)")),
+            (
+                StartupError::ChangeDirectory(PathBuf::from("/x"), denied()).into(),
+                String::from("Can't use the library directory /x: Permission denied (os error 13)"),
+            ),
+            (StartupError::Fork(denied()).into(), String::from("Can't run in the background: Permission denied (os error 13)")),
+            (StartupError::Runtime(denied()).into(), String::from("Can't start the Tokio runtime: Permission denied (os error 13)")),
+            (ServerError::Socket(denied()).into(), String::from("Can't create a socket to listen on: Permission denied (os error 13)")),
+            (ServerError::ReuseAddress(denied()).into(), String::from("Can't set SO_REUSEADDR: Permission denied (os error 13)")),
+            (ServerError::Bind(([0, 0, 0, 0], 23).into(), denied()).into(), String::from("Can't listen on 0.0.0.0:23: Permission denied (os error 13)")),
+            (ServerError::OnlyV6(denied()).into(), String::from("Can't listen for IPv4 and IPv6 together: Permission denied (os error 13)")),
+            (ServerError::Listen(denied()).into(), String::from("Can't listen for connections: Permission denied (os error 13)")),
+            (ServerError::Nonblocking(denied()).into(), String::from("Can't set up the listening socket: Permission denied (os error 13)")),
+            (ServerError::Signal(15, denied()).into(), String::from("Can't handle signal 15: Permission denied (os error 13)")),
+            (ServerError::Restart(denied()).into(), format!("Can't run {SERVER_PATH}: Permission denied (os error 13)")),
         ] {
             let err: PhoenixError = err;
             assert_eq!(err.to_string(), message);

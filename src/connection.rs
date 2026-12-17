@@ -98,7 +98,7 @@ impl Connection {
                 Some(saddr)
             }
             Err(e) => {
-                warn!(conn = id, "Connection::telnet(): getpeername(): {e}");
+                warn!(conn = id, "Can't get the address of the client: {e}");
                 None
             }
         };
