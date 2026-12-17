@@ -761,6 +761,7 @@ const _: () = {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nix::errno::Errno;
 
     // A password is checked on a thread of its own, so that other tasks carry on meanwhile, even with a single thread
     // to run them.
@@ -792,7 +793,13 @@ mod tests {
 
         let path = std::env::temp_dir().join(format!("phoenix-read-test-{}", std::process::id()));
         let new = path.with_extension("new");
-        let read = |loaded, wait| read_if_changed(&path, loaded, 0, wait).unwrap();
+        let read = |loaded, wait| loop {
+            // (On a Windows drive, there is a moment without the file, or without its data, when it is replaced.)
+            match read_if_changed(&path, loaded, 0, wait) {
+                Err(e) if e.kind() == ErrorKind::NotFound || e.raw_os_error() == Some(Errno::ENODATA as i32) => {}
+                result => break result.unwrap(),
+            }
+        };
 
         // One thread writes a line now and then, and at last replaces the file by another.
         fs::write(&path, "0\n").unwrap();
