@@ -93,6 +93,7 @@ pub enum EditorMsg {
     Text(String),             // text to display which isn't in a session history
     Terminal(Terminal),       // the terminal coming home, with the response to an input line or with the first prompt
     ResetHistory,             // forget the input history
+    HandOver,                 // from the session: take no more input, and say when the input so far has been processed
     Close(bool),              // close the connection (draining it first, or not)
 }
 
@@ -106,6 +107,7 @@ pub enum Typed {
     AbortOutput,       // the client's request to abort all output up to here
     Echo(EchoControl), // who echoes what comes after this
     End,               // the end of the input
+    HandOver,          // the end of the input for the session, which is being transferred
 }
 
 // What the editor of a connection is attached to: a login in progress, or a session.  (Input lines go to it.)
@@ -177,6 +179,7 @@ pub struct EditorInner {
     pub new_size: Mutex<Option<(i32, i32)>>,                   // window size received while the terminal is away
     pub out: Mutex<String>,                                    // output for the connection which hasn't been sent to it yet
     pub closing: AtomicBool,                                   // connection being closed?
+    pub handed_over: AtomicBool,                               // session being transferred, so that it gets no more input?
     pub gone: AtomicBool,                                      // connection closed, or closing, and no longer to be attached to anything?
     pub aborting: AtomicUsize,                                 // how many times output has been aborted, and is still to be dropped
     pub submitted: AtomicBool,                                 // input line submitted, and still displayed?
@@ -219,6 +222,7 @@ impl Editor {
             new_size: Mutex::new(None),
             out: Mutex::new(String::new()),
             closing: AtomicBool::new(false),
+            handed_over: AtomicBool::new(false),
             gone: AtomicBool::new(false),
             aborting: AtomicUsize::new(0),
             submitted: AtomicBool::new(false),
@@ -421,6 +425,7 @@ impl Editor {
             EditorMsg::Closed => return true,
             EditorMsg::Delivered(count) => self.delivered(count),
             _ if self.0.closing.load(Ordering::Relaxed) => {} // (The connection is being closed.)
+            EditorMsg::Input(_) if self.0.handed_over.load(Ordering::Relaxed) => {}
             EditorMsg::Input(input) => {
                 for byte in input {
                     self.input_char(char::from(byte));
@@ -447,6 +452,7 @@ impl Editor {
                 }
             }
             EditorMsg::ResetHistory => self.reset_history(),
+            EditorMsg::HandOver => self.typed(Typed::HandOver),
             EditorMsg::Close(drain) => self.close_connection(drain),
             EditorMsg::Output(_) | EditorMsg::Text(_) => {}
         }
@@ -498,6 +504,14 @@ impl Editor {
         self.0.closing.store(true, Ordering::Relaxed);
         if let Some(connection) = self.connection() {
             connection.send(ConnectionMsg::InputDone);
+        }
+    }
+
+    // Everything which was typed before the session is transferred has been processed.
+    fn hand_over(&self) {
+        self.0.handed_over.store(true, Ordering::Relaxed);
+        if let Some(session) = self.session() {
+            session.send(SessionMsg::HandedOver(self.clone()));
         }
     }
 
@@ -1487,6 +1501,10 @@ impl Editor {
             return;
         }
         match typed {
+            Typed::End => self.input_done(),
+            Typed::AbortOutput => self.output_aborted(),
+            _ if self.0.handed_over.load(Ordering::Relaxed) => {} // (There is nobody to type to.)
+            Typed::HandOver => self.hand_over(),
             Typed::Char(n) => self.input_char(n),
             Typed::EraseChar => self.erase_char(),
             Typed::EraseLine => self.erase_line(),
@@ -1495,9 +1513,7 @@ impl Editor {
                     self.abort_input();
                 }
             }
-            Typed::AbortOutput => self.output_aborted(),
             Typed::Echo(control) => self.0.echo.store(control as u8, Ordering::Relaxed),
-            Typed::End => self.input_done(),
         }
     }
 

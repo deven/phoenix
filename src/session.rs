@@ -13,7 +13,7 @@ use crate::atomic::{
 use crate::constants::*;
 use crate::directory::{Directory, Named};
 use crate::discussion::Discussion;
-use crate::editor::Editor;
+use crate::editor::{Editor, EditorMsg};
 use crate::format_text;
 use crate::login::{Login, LoginMsg};
 use crate::name::Name;
@@ -70,6 +70,7 @@ pub enum SessionMsg {
     InputLine(Terminal, usize), // an input line, in its terminal (and how many more entries of the history are finished with)
     SignOn(Terminal, Editor),   // a login has created this session for its connection, and is finished with it
     Attach(Terminal, Editor),   // a login attaches its connection to this session, and is finished with it
+    HandedOver(Editor),         // the editor has sent the last input line before the session is transferred
     Detached(Editor, bool),     // the editor's connection has closed, or is closing (and whether that was intended)
     Nuke(Nuke),                 // !nuke command
     UserRemoved,                // the session's user has been removed from the password file
@@ -96,6 +97,7 @@ pub struct SessionObj {
     history: VecDeque<Arc<Output>>,          // session history
     to: Option<Editor>,                      // editor which the history is sent to, while attached
     recent: VecDeque<Arc<Output>>,           // recent messages which could arrive again
+    attaching: VecDeque<(Terminal, Editor)>, // connections to be attached to this session, when the one it has is finished with
 }
 
 impl SessionObj {
@@ -151,13 +153,28 @@ impl SessionObj {
                     self.respond(terminal, None); // (The blurb was typed at the last prompt of the login, so it isn't recorded.)
                     self.session.server().notify();
                 }
-                SessionMsg::Attach(terminal, editor) => self.attach(terminal, editor),
+                SessionMsg::Attach(terminal, editor) => {
+                    self.attaching.push_back((terminal, editor));
+                    if self.attaching.len() == 1 {
+                        self.attach_next();
+                    }
+                }
+                SessionMsg::HandedOver(editor) => {
+                    if self.session.editor().as_ref() == Some(&editor)
+                        && let Some((terminal, editor)) = self.attaching.pop_front()
+                    {
+                        self.attach(terminal, editor);
+                        self.attach_next();
+                    }
+                }
                 SessionMsg::Detached(editor, intentional) => {
                     self.detach(&editor, intentional).await;
+                    self.attach_detached();
                     self.session.server().notify();
                 }
                 SessionMsg::Nuke(nuke) => {
                     self.nuke(nuke).await;
+                    self.attach_detached();
                     self.session.server().notify();
                 }
                 SessionMsg::UserRemoved => {
@@ -173,8 +190,11 @@ impl SessionObj {
                     }
                     for msg in batch {
                         if let SessionMsg::Attach(terminal, editor) = msg {
-                            Login::again(&self.session.server(), &editor, terminal);
+                            self.attaching.push_back((terminal, editor));
                         }
+                    }
+                    for (terminal, editor) in self.attaching {
+                        Login::again(&self.session.server(), &editor, terminal);
                     }
                     return;
                 }
@@ -198,6 +218,29 @@ impl SessionObj {
             self.recent.push_back(out.clone());
         }
         self.history.push_back(out);
+    }
+
+    // Attach the next connection which is waiting for that, if any.
+    //
+    // If the session is attached to another one, everything which has been typed there is processed first.  (It could be meant for a
+    // prompt, such as the passwords for /passwd, so it can't be processed on the new connection.)
+    fn attach_next(&mut self) {
+        if self.attaching.is_empty() || !self.session.signed_on() {
+            return; // (If the session has closed, they have to log in again.)
+        }
+        if let Some(editor) = self.session.editor() {
+            editor.send(EditorMsg::HandOver); // (It answers, or its connection closes, which detaches the session.)
+        } else if let Some((terminal, editor)) = self.attaching.pop_front() {
+            self.attach(terminal, editor);
+            self.attach_next();
+        }
+    }
+
+    // If the session has left its connection, attach the next one which is waiting for that.
+    fn attach_detached(&mut self) {
+        if self.session.editor().is_none() {
+            self.attach_next();
+        }
     }
 
     // Attach the session to the connection of a login, which gives up the connection and its terminal.  If the session is
@@ -341,7 +384,6 @@ pub struct SessionInner {
     pub signal_public: AtomicBool,                // Signal for public messages?
     pub signal_private: AtomicBool,               // Signal for private messages?
     pub signed_on: AtomicBool,                    // Session signed on?
-    pub closing: AtomicBool,                      // Session closing?
     pub priv_level: AtomicI32,                    // current privilege level
     pub name: AtomicName,                         // current user name (pseudo) and blurb
     pub last_message: AtomicMessageOption,        // last message sent
@@ -404,12 +446,11 @@ impl Session {
             sys_vars: AtomicHashMap::empty(),
             login_time: AtomicTimestamp::new(created),
             idle_since: AtomicTimestamp::new(created),
-            away: AtomicAwayState::new(AwayState::Here), // Default to "here".
-            signal_public: AtomicBool::new(true),        // Default public signal on. (for now)
-            signal_private: AtomicBool::new(true),       // Default private signal on.
-            signed_on: AtomicBool::new(true),            // Session is signed on.
-            closing: AtomicBool::new(false),
-            priv_level: AtomicI32::new(user.priv_level()), // Initialize privilege level from User.
+            away: AtomicAwayState::new(AwayState::Here),                                         // Default to "here".
+            signal_public: AtomicBool::new(true),                                                // Default public signal on. (for now)
+            signal_private: AtomicBool::new(true),                                               // Default private signal on.
+            signed_on: AtomicBool::new(true),                                                    // Session is signed on.
+            priv_level: AtomicI32::new(user.priv_level()),                                       // Initialize privilege level from User.
             name: AtomicName::new(Name::with_owner(Some(user.clone()), id, name.clone(), None)), // Save user's name.
             last_message: AtomicMessageOption::new(None),
             default_sendlist: AtomicSendlistOption::new(None),
@@ -422,7 +463,8 @@ impl Session {
         }));
 
         // Start the task of this session.
-        let obj = SessionObj { session: session.clone(), rx, history: VecDeque::new(), to: Some(t.clone()), recent: VecDeque::new() };
+        let obj =
+            SessionObj { session: session.clone(), rx, history: VecDeque::new(), to: Some(t.clone()), recent: VecDeque::new(), attaching: VecDeque::new() };
         let span = info_span!(parent: None, "session", conn = t.conn(), session = session.id());
         tokio::spawn(obj.run().instrument(span));
 
@@ -550,14 +592,6 @@ impl Session {
 
     pub fn set_signed_on(&self, value: bool) {
         self.0.signed_on.store(value, Ordering::Relaxed);
-    }
-
-    pub fn closing(&self) -> bool {
-        self.0.closing.load(Ordering::Relaxed)
-    }
-
-    pub fn set_closing(&self, value: bool) {
-        self.0.closing.store(value, Ordering::Relaxed);
     }
 
     pub fn priv_level(&self) -> i32 {
