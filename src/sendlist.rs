@@ -11,11 +11,60 @@ use crate::atomic::{AtomicText, AtomicVec};
 use crate::constants::*;
 use crate::discussion::Discussion;
 use crate::session::Session;
-use crate::set::{OrderedSet, Set};
 use crate::string::isspace;
 use crate::text::Text;
+use std::collections::HashSet;
 use std::fmt::Write;
+use std::hash::Hash;
+use std::ops::Deref;
 use std::sync::Arc;
+
+// Set which keeps the order in which objects were added, for sets which can be large.  (Adding an object to a Vec compares it
+// with all the others, so building a large set that way takes time with the square of its size.)
+#[derive(Clone, Debug)]
+pub struct OrderedSet<T> {
+    items: Vec<T>,     // objects, in order
+    index: HashSet<T>, // the same objects, to find them
+}
+
+impl<T> Default for OrderedSet<T> {
+    fn default() -> Self {
+        OrderedSet { items: Vec::new(), index: HashSet::new() }
+    }
+}
+
+impl<T> OrderedSet<T> {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    // Get the objects, in order.
+    pub fn into_vec(self) -> Vec<T> {
+        self.items
+    }
+
+    pub fn clear(&mut self) {
+        self.items.clear();
+        self.index.clear();
+    }
+}
+
+impl<T: Clone + Eq + Hash> OrderedSet<T> {
+    // Add an object to the set, unless it is already a member.
+    pub fn add(&mut self, item: T) {
+        if self.index.insert(item.clone()) {
+            self.items.push(item);
+        }
+    }
+}
+
+impl<T> Deref for OrderedSet<T> {
+    type Target = [T];
+
+    fn deref(&self) -> &[T] {
+        &self.items
+    }
+}
 
 // Sendlist handle.  (This is cheap to clone; all clones refer to the same sendlist.)
 #[derive(Debug, Clone, PartialEq)]
@@ -198,8 +247,9 @@ impl Sendlist {
                     }
                 }
 
-                if sessions == 0 && discussions == 0 {
-                    nonmatches.add(Text::from(tmp));
+                let tmp = Text::from(tmp);
+                if sessions == 0 && discussions == 0 && !nonmatches.contains(&tmp) {
+                    nonmatches.push(tmp);
                 }
             }
         }
@@ -303,6 +353,7 @@ impl Sendlist {
 
 const fn assert_send_sync_static<T: Send + Sync + 'static>() {}
 const _: () = {
+    assert_send_sync_static::<OrderedSet<Session>>();
     assert_send_sync_static::<Sendlist>();
     assert_send_sync_static::<SendlistInner>();
 };
@@ -310,6 +361,20 @@ const _: () = {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_ordered_set() {
+        let mut set = OrderedSet::new();
+        for item in ["b", "a", "b", "c", "a"] {
+            set.add(item);
+        }
+        assert_eq!(*set, ["b", "a", "c"]);
+        set.clear();
+        assert!(set.is_empty());
+        set.add("a");
+        assert_eq!(*set, ["a"]);
+        assert_eq!(set.into_vec(), ["a"]);
+    }
 
     fn parse(args: &str) -> String {
         let mut slist = String::new();
