@@ -80,6 +80,7 @@ pub enum EditorMsg {
     EraseChar,                // from the connection: its protocol's command to erase the last character
     EraseLine,                // from the connection: its protocol's command to erase the input line
     Interrupt,                // from the connection: its protocol's command to interrupt what is being done
+    AbortOutput,              // from the connection: the client has aborted all output up to now
     Resized(i32, i32),        // from the connection: the width and height of the client's window
     Delivered(usize),         // from the connection: the client has acknowledged this many more entries of the session history
     Closed,                   // from the connection: it has closed
@@ -93,10 +94,11 @@ pub enum EditorMsg {
 // Input kept while the terminal is away.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Typed {
-    Char(char), // a character of input
-    EraseChar,  // the connection's command to erase the last character
-    EraseLine,  // the connection's command to erase the input line
-    Interrupt,  // the connection's command to interrupt what is being done
+    Char(char),  // a character of input
+    EraseChar,   // the connection's command to erase the last character
+    EraseLine,   // the connection's command to erase the input line
+    Interrupt,   // the connection's command to interrupt what is being done
+    AbortOutput, // the client's request to abort all output up to here
 }
 
 // What the editor of a connection is attached to: a login in progress, or a session.  (Input lines go to it.)
@@ -169,6 +171,7 @@ pub struct EditorInner {
     pub out: Mutex<String>,                                    // output for the connection which hasn't been sent to it yet
     pub closing: AtomicBool,                                   // connection being closed?
     pub gone: AtomicBool,                                      // connection closed, or closing, and no longer to be attached to anything?
+    pub aborting: AtomicUsize,                                 // how many times output has been aborted, and is still to be dropped
     pub submitted: AtomicBool,                                 // input line submitted, and still displayed?
     pub submitted_echo: AtomicBool,                            // was input being echoed when the line was submitted?
     pub data: Mutex<Vec<char>>,                                // input data (allocated block)
@@ -209,6 +212,7 @@ impl Editor {
             out: Mutex::new(String::new()),
             closing: AtomicBool::new(false),
             gone: AtomicBool::new(false),
+            aborting: AtomicUsize::new(0),
             submitted: AtomicBool::new(false),
             submitted_echo: AtomicBool::new(false),
             data: Mutex::new(vec![NULL; Self::INPUT_SIZE]), // Allocate input line buffer.
@@ -416,6 +420,7 @@ impl Editor {
             EditorMsg::EraseChar => self.typed(Typed::EraseChar),
             EditorMsg::EraseLine => self.typed(Typed::EraseLine),
             EditorMsg::Interrupt => self.typed(Typed::Interrupt),
+            EditorMsg::AbortOutput => self.abort_output(),
             EditorMsg::Resized(width, height) => {
                 if self.has_terminal() {
                     self.set_new_width(width);
@@ -434,6 +439,30 @@ impl Editor {
             EditorMsg::Output(_) | EditorMsg::Text(_) => {}
         }
         false
+    }
+
+    // The client has aborted all output up to now.  The connection drops it until it is told that this was the last of it.
+    //
+    // This takes its place in the input: if a line is being processed, or others are waiting for that, the responses to them are
+    // dropped as well.
+    pub fn abort_output(&self) {
+        self.flush_output(false);
+        if let Some(connection) = self.connection() {
+            connection.send(ConnectionMsg::OutputAborted);
+        }
+        self.0.aborting.fetch_add(1, Ordering::Relaxed);
+        self.typed(Typed::AbortOutput);
+    }
+
+    // All of the aborted output has been dropped.  The prompt and the input line could have been among it, so they are displayed
+    // again on a new line.
+    fn output_aborted(&self) {
+        self.flush_output(false);
+        if self.0.aborting.fetch_sub(1, Ordering::Relaxed) == 1 {
+            self.output("\n");
+            self.set_undrawn(true);
+            self.redraw_input();
+        }
     }
 
     // Close the connection, after the output so far, or at once without it.  (The connection detaches the login or
@@ -494,6 +523,13 @@ impl Editor {
     // Send the output so far to the connection.
     pub fn flush_output(&self, acknowledge: bool) {
         let text = std::mem::take(&mut *self.0.out.lock());
+        if self.0.aborting.load(Ordering::Relaxed) > 0 {
+            // (Output which is dropped isn't waiting to be acknowledged.)
+            if acknowledge {
+                self.delivered(1);
+            }
+            return;
+        }
         if (acknowledge || !text.is_empty())
             && let Some(connection) = self.connection()
         {
@@ -1420,6 +1456,7 @@ impl Editor {
                     self.abort_input();
                 }
             }
+            Typed::AbortOutput => self.output_aborted(),
         }
     }
 

@@ -21,6 +21,7 @@ use crate::terminal::{Terminal, TerminalType};
 use async_backtrace::frame;
 use crossbeam_utils::atomic::AtomicCell;
 use parking_lot::{Mutex, MutexGuard};
+use socket2::SockRef;
 use std::collections::VecDeque;
 use std::fmt;
 use std::io::{self, ErrorKind, IoSlice};
@@ -186,12 +187,13 @@ impl Default for Select {
 // Output to a connection which hasn't been written yet.
 //
 // Commands are written before the data, except when part of a sequence of the data has been written, which is then finished
-// first.  (The system decides how much it takes at a time, so it can stop anywhere.)
+// first.  (The system decides how much it takes at a time, so it can stop anywhere.)  A Synch comes before the commands.
 #[derive(Debug, Default)]
 pub struct TelnetOutput {
     pub commands: VecDeque<u8>, // pending command output
     pub data: VecDeque<u8>,     // pending data output
     pub unfinished: usize,      // bytes at the start of the data which finish a sequence
+    pub synch: usize,           // bytes of a Synch which are still to be written
 }
 
 impl TelnetOutput {
@@ -199,9 +201,13 @@ impl TelnetOutput {
 
     const IAC: u8 = TelnetCommand::IAC as u8;
 
+    // The Synch signal makes the client skip what it hasn't displayed yet, up to the Data Mark.  It is written as urgent data, so
+    // the client hears about it before it gets there.
+    const SYNCH: [u8; 2] = [Self::IAC, TelnetCommand::DataMark as u8];
+
     // Is there nothing to write?
     pub fn is_empty(&self) -> bool {
-        self.commands.is_empty() && self.data.is_empty()
+        self.commands.is_empty() && self.data.is_empty() && self.synch == 0
     }
 
     // Queue a character of data, as it is sent.
@@ -225,13 +231,32 @@ impl TelnetOutput {
         *self = Self::default();
     }
 
-    // Destroy the data, except for the rest of a sequence which has been started.
-    pub fn clear_data(&mut self) {
+    // Abort the data: destroy it, except for the rest of a sequence which has been started, and send a Synch.  Returns how many
+    // timing marks were destroyed.
+    pub fn abort(&mut self) -> usize {
+        let mut timing_marks = 0;
+        let mut pos = self.unfinished;
+        while pos < self.data.len() {
+            let len = Self::sequence_len(&self.data, pos);
+            timing_marks += usize::from(len == 3);
+            pos += len;
+        }
         self.data.truncate(self.unfinished);
+        self.synch = if self.synch == 1 { 1 } else { Self::SYNCH.len() };
+        timing_marks
     }
 
-    // Write what comes next, as much of it as is taken.  Returns None if there is nothing to write.
-    pub fn write(&mut self, write: impl FnOnce(&[IoSlice<'_>]) -> io::Result<usize>) -> Option<io::Result<usize>> {
+    // Write what comes next, as much of it as is taken.  (This is told whether it is urgent.)  Returns None if there is nothing to
+    // write.
+    pub fn write(&mut self, write: impl FnOnce(&[IoSlice<'_>], bool) -> io::Result<usize>) -> Option<io::Result<usize>> {
+        if self.synch > 0 && self.unfinished == 0 {
+            let result = write(&[IoSlice::new(&Self::SYNCH[Self::SYNCH.len() - self.synch..])], true);
+            if let Ok(written) = result {
+                self.synch -= written;
+            }
+            return Some(result);
+        }
+
         let commands = self.unfinished == 0 && !self.commands.is_empty();
         let output = if commands { &mut self.commands } else { &mut self.data };
         let len = if self.unfinished > 0 { self.unfinished } else { output.len() };
@@ -242,7 +267,7 @@ impl TelnetOutput {
         let (front, back) = output.as_slices();
         let front = &front[..len.min(front.len())];
         let back = &back[..len - front.len()];
-        let result = write(&[IoSlice::new(front), IoSlice::new(back)]);
+        let result = write(&[IoSlice::new(front), IoSlice::new(back)], false);
         if let Ok(written) = result {
             if self.unfinished > 0 {
                 self.unfinished -= written;
@@ -261,14 +286,19 @@ impl TelnetOutput {
     fn missing(data: &VecDeque<u8>, written: usize) -> usize {
         let mut pos = 0;
         while pos < written {
-            pos += match data[pos] {
-                Self::IAC if data[pos + 1] == Self::IAC => 2,
-                Self::IAC => 3, // (TIMING-MARK is the only option which is sent among the data.)
-                byte if byte == RETURN as u8 => 2,
-                _ => 1,
-            };
+            pos += Self::sequence_len(data, pos);
         }
         pos - written
+    }
+
+    // Get the length of the sequence of the data which starts here.
+    fn sequence_len(data: &VecDeque<u8>, pos: usize) -> usize {
+        match data[pos] {
+            Self::IAC if data[pos + 1] == Self::IAC => 2,
+            Self::IAC => 3, // (TIMING-MARK is the only option which is sent among the data.)
+            byte if byte == RETURN as u8 => 2,
+            _ => 1,
+        }
     }
 }
 
@@ -310,6 +340,7 @@ pub struct TelnetInner {
     pub naws_width: AtomicI32,                    // NAWS negotiated screen width
     pub naws_height: AtomicI32,                   // NAWS negotiated screen height
     pub output: Mutex<TelnetOutput>,              // pending output
+    pub aborting: AtomicUsize,                    // how many times output from the editor has been aborted, of which more could come
     pub outstanding: AtomicI32,                   // outstanding acknowledgement count
     pub state: AtomicU8,                          // input state (0/\r/IAC/WILL/WONT/DO/DONT/SB)
     pub unwritten: AtomicUsize,                   // entries to acknowledge when the output has been written
@@ -730,6 +761,7 @@ impl Telnet {
             naws_width: AtomicI32::new(0),  // No NAWS subnegotiation yet.
             naws_height: AtomicI32::new(0), // No NAWS subnegotiation yet.
             output: Mutex::new(TelnetOutput::default()),
+            aborting: AtomicUsize::new(0),
             outstanding: AtomicI32::new(0),
             state: AtomicU8::new(TelnetState::Data as u8), // telnet input state = 0 (data)
             unwritten: AtomicUsize::new(0),
@@ -806,6 +838,15 @@ impl Telnet {
     // Act on a message.
     pub fn handle(&self, msg: ConnectionMsg) {
         match msg {
+            ConnectionMsg::Output { acknowledge, .. } if self.0.aborting.load(Ordering::Relaxed) > 0 => {
+                // (There is nothing for the client to acknowledge.)
+                if acknowledge {
+                    self.editor().send(EditorMsg::Delivered(1));
+                }
+            }
+            ConnectionMsg::OutputAborted => {
+                self.0.aborting.fetch_sub(1, Ordering::Relaxed);
+            }
             ConnectionMsg::Output { text, acknowledge } => {
                 self.output(&text);
                 if acknowledge {
@@ -912,8 +953,7 @@ impl Telnet {
             match state {
                 TelnetState::IAC => match TelnetCommand::try_from(byte) {
                     Ok(TelnetCommand::AbortOutput) => {
-                        // Abort all output data.
-                        self.pending().clear_data();
+                        self.abort_output();
                         self.set_state(TelnetState::Data);
                     }
                     Ok(TelnetCommand::AreYouThere) => {
@@ -1250,9 +1290,27 @@ impl Telnet {
         self.editor().input(input);
     }
 
+    // Abort all output up to now, as far as it hasn't been displayed.  What the editor has sent already is dropped as well, until it
+    // says that there is no more of it.  It then displays the input line again.
+    fn abort_output(&self) {
+        let timing_marks = self.pending().abort();
+        for _ in 0..timing_marks {
+            self.decrement_outstanding(); // (The client won't see it, so it won't answer.)
+        }
+        if self.acknowledge() && timing_marks > 0 {
+            self.editor().send(EditorMsg::Delivered(timing_marks));
+        }
+        self.0.aborting.fetch_add(1, Ordering::Relaxed);
+        self.flush_input();
+        self.editor().send(EditorMsg::AbortOutput);
+        self.write_select();
+    }
+
     // Write some of the output to the connection, if there is any.
     fn write_pending(&self, stream: &TcpStream) -> Option<io::Result<usize>> {
-        self.pending().write(|output| stream.try_write_vectored(output))
+        self.pending().write(|output, urgent| {
+            if urgent { stream.try_io(Interest::WRITABLE, || SockRef::from(stream).send_out_of_band(&output[0])) } else { stream.try_write_vectored(output) }
+        })
     }
 
     // Telnet stream can output data.
@@ -1440,7 +1498,7 @@ mod tests {
     fn write_pieces(output: &mut TelnetOutput, sizes: impl IntoIterator<Item = usize>) -> Vec<u8> {
         let mut written = Vec::new();
         for size in sizes {
-            let result = output.write(|slices| {
+            let result = output.write(|slices, _urgent| {
                 let bytes: Vec<u8> = slices.iter().flat_map(|slice| slice.iter().copied()).take(size).collect();
                 written.extend(&bytes);
                 Ok(bytes.len())
@@ -1496,18 +1554,37 @@ mod tests {
         }
     }
 
-    // Without the data, the rest of a sequence which was cut is still written.
+    // When the data is aborted, the rest of a sequence which was cut is still written, followed by a Synch, which is urgent.
     #[test]
-    fn test_clear_data() {
-        for (text, cut, expected) in [("a\nb", 1, &b"a"[..]), ("a\nb", 2, b"a\r\n"), ("a\nb", 3, b"a\r\n"), ("\u{ff}b", 1, &[255, 255])] {
-            let mut output = TelnetOutput::default();
-            text.chars().for_each(|c| output.push(c));
-            let mut written = write_pieces(&mut output, [cut]);
-            output.clear_data();
-            written.extend(write_pieces(&mut output, [100, 100]));
-            assert_eq!(written, expected);
-            assert!(output.is_empty());
+    fn test_abort() {
+        for (cut, expected) in [(0, &b""[..]), (1, b"a"), (2, b"a\r\n"), (3, b"a\r\n"), (5, b"a\r\n\xff\xfd\x06"), (8, b"a\r\n\xff\xfd\x06\xff\xff")] {
+            for size in 1..4 {
+                let mut output = TelnetOutput::default();
+                "a\n".chars().for_each(|c| output.push(c));
+                output.timing_mark();
+                "\u{ff}b".chars().for_each(|c| output.push(c));
+                output.timing_mark();
+
+                let mut written = if cut > 0 { write_pieces(&mut output, [cut]) } else { Vec::new() };
+                assert_eq!(output.abort(), if cut < 4 { 2 } else { 1 });
+                output.commands.push_back(b'!');
+                output.push('c');
+                written.extend(write_pieces(&mut output, std::iter::repeat_n(size, 100)));
+                assert_eq!(written, [expected, b"\xff\xf2!c"].concat(), "cut {cut}, size {size}");
+                assert!(output.is_empty());
+            }
         }
+
+        // Only the Synch is urgent.
+        let mut output = TelnetOutput::default();
+        output.abort();
+        output.push('a');
+        let mut urgent = Vec::new();
+        while let Some(Ok(_)) = output.write(|slices, synch| {
+            urgent.push(synch);
+            Ok(slices.iter().map(|slice| slice.len()).sum())
+        }) {}
+        assert_eq!(urgent, [true, false]);
     }
 
     // The codes are those of the protocol (RFC 854, 856, 857, 858, 860 and 1073).  All others are left as bytes.

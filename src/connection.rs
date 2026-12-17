@@ -32,6 +32,7 @@ static CONNECTION_COUNTER: AtomicUsize = AtomicUsize::new(1); // Next connection
 pub enum ConnectionMsg {
     // Output from the editor.  If it is to be acknowledged, it is (or completes) an entry of the session history.
     Output { text: String, acknowledge: bool },
+    OutputAborted,         // from the editor: this was the last of the output which the client has aborted
     Close { drain: bool }, // close the connection, after sending the output so far or at once
     TimedOut,              // stop waiting for a closing connection to acknowledge the last output
 }
